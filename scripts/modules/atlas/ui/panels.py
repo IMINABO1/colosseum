@@ -1,0 +1,1101 @@
+"""Side panels, headers and menus. Every field writes to the design file through a command."""
+from __future__ import annotations
+
+import copy
+import re
+import textwrap
+import time
+from pathlib import Path
+
+import bpy
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, StringProperty
+
+from ..doc import CommandError
+from ..elec.library import fmt, parse_value
+from ..mech.commands import _members
+from . import chat, edit3d, scene
+from .edit3d import num
+from .state import S, VIEW_OF, example, home, redraw, settings, view_of
+
+_queue: list = []
+_filling = False
+ICONS = {"error": "CANCEL", "warning": "ERROR"}
+
+
+def _edited(self, context):
+    if not _filling:
+        _queue.append((self.target, self.key, self.value))
+
+
+class AtlasField(bpy.types.PropertyGroup):
+    label: StringProperty()
+    unit: StringProperty()
+    target: StringProperty()
+    key: StringProperty()
+    group: StringProperty()
+    value: StringProperty(update=_edited)
+
+
+def _style(self, context):
+    scene.apply_style()
+
+
+def _explode(self, context):
+    scene.sync()
+
+
+def _touch(self, context):
+    redraw()
+
+
+def _provider(self, context):
+    self["model"] = 0
+    self["effort"] = 0
+
+
+class AtlasSettings(bpy.types.PropertyGroup):
+    fields: CollectionProperty(type=AtlasField)
+    sheet_style: EnumProperty(name="Sheet", update=_touch, items=[("sheet", "Red on white", ""), ("kicad", "Cream", ""), ("print", "Black and white", ""), ("dark", "Dark", "")])
+    ansi: BoolProperty(name="Zigzag resistors", description="ANSI symbols instead of IEC", update=_touch)
+    show_flow: BoolProperty(name="Current", description="Show charge moving where current really flows", default=True, update=_touch)
+    show_values: BoolProperty(name="Values", description="Show solved voltages and currents", default=True, update=_touch)
+    layer_view: EnumProperty(name="Copper", update=_touch, items=[("both", "Both", ""), ("top", "Top", ""), ("bottom", "Bottom", "")])
+    track_width: FloatProperty(name="Track", default=.3, min=.1, max=10, precision=2)
+    style3d: EnumProperty(name="Look", items=scene.STYLES, update=_style)
+    explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=_explode, description="Pull the assembly apart the way it really comes apart")
+    show_connectors: BoolProperty(name="Connectors", description="Show where parts can be joined", update=_touch)
+    joint_type: EnumProperty(name="Joint", items=[(k, k.capitalize(), d) for k, d in (("rigid", "Fixed"), ("revolute", "Turns about its axis"), ("slider", "Slides along its axis"),
+                                                                                     ("cylindrical", "Turns and slides"), ("planar", "Slides on a plane"), ("ball", "Swivels"))])
+    provider: EnumProperty(name="Assistant", items=chat.provider_items, update=_provider)
+    model: EnumProperty(name="Model", items=chat.model_items)
+    effort: EnumProperty(name="Effort", items=chat.effort_items)
+    feature: StringProperty()
+    new_dim: StringProperty(name="Name")
+    new_dim_value: StringProperty(name="Value", default="10")
+
+
+def _leaves(prefix, v):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            yield from _leaves(f"{prefix}.{k}" if prefix else str(k), x)
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            yield from _leaves(f"{prefix}.{i}", x)
+    else:
+        yield prefix, v
+
+
+def _set_path(obj, path, value):
+    *head, last = path.split(".")
+    for h in head:
+        obj = obj[int(h)] if isinstance(obj, list) else obj[h]
+    if isinstance(obj, list):
+        obj[int(last)] = value
+    else:
+        obj[last] = value
+
+
+def _text(v):
+    return f"{v:g}" if isinstance(v, float) else str(v)
+
+
+XYZ = {"0": "X", "1": "Y", "2": "Z"}
+
+
+def refill():
+    """List the editable values of whatever is selected."""
+    global _filling
+    if S.design is None:
+        return
+    rows = []
+    add = lambda group, label, target, key, value, unit="": rows.append((group, label, target, key, _text(value), unit))
+    d = S.data
+    for k, v in d["params"].items():
+        add("dims", k, "param", k, v, "mm")
+    kind, key = S.active or ("", "")
+    if kind == "part":
+        kind = "symbol"
+    if kind == "symbol" and key in d["circuit"]["symbols"]:
+        from ..elec.library import props_of
+        sym, dev = d["circuit"]["symbols"][key], S.ctx.ckt.devices[key]
+        add("sel", "Name", "rename", key, key)
+        for k, v in props_of(dev, sym).items() if dev else ():
+            if isinstance(v, dict):
+                used = [p.name for p in dev.pins if p.type == "bidirectional" and len(S.ctx.ckt.pins_on(S.ctx.ckt.net_of[f"{key}.{p.name}"])) > 1]
+                for p in used:
+                    add("sel", f"Pin {p}", f"pinmode:{key}", p, v.get(p, "input"))
+            else:
+                u = dev.units.get(k, "")
+                shown = fmt(v, "", 6).replace(" ", "") if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+                add("sel", k.replace("_", " ").capitalize(), f"prop:{key}", k, shown, u)
+        if key in d["pcb"].get("placement", {}):
+            p = d["pcb"]["placement"][key]
+            for i in (0, 1):
+                add("sel", f"Board {XYZ[str(i)]}", f"place:{key}", f"at.{i}", p["at"][i], "mm")
+            add("sel", "Board turn", f"place:{key}", "rot", p.get("rot", 0), "°")
+    elif kind == "wire" and key in d["circuit"]["wires"]:
+        w = d["circuit"]["wires"][key]
+        for k, u in (("awg", "AWG"), ("color", ""), ("length_mm", "mm")):
+            add("sel", {"awg": "Gauge", "color": "Colour", "length_mm": "Length"}[k], f"wire:{key}", k, w.get(k, ""), u)
+    elif kind == "label" and key in d["circuit"]["labels"]:
+        add("sel", "Net", f"label:{key}", "net", d["circuit"]["labels"][key]["net"])
+    elif kind == "track" and key in d["pcb"].get("tracks", {}):
+        add("sel", "Width", f"track:{key}", "w", d["pcb"]["tracks"][key]["w"], "mm")
+    elif kind == "joint" and key in d["assembly"]["joints"]:
+        _joint_rows(add, key, d["assembly"]["joints"][key])
+    elif kind == "component" and key in d["assembly"]["components"]:
+        c = d["assembly"]["components"][key]
+        spec = d["parts"][c["part"]]
+        if "library" in spec:
+            for k, v in spec.get("params", {}).items():
+                add("feat", k.capitalize(), f"bought:{c['part']}", k, v)
+        else:
+            f = next((f for f in spec["features"] if f["id"] == S.opts.feature), None)
+            if f:
+                if f["type"] == "sketch" and f.get("constraints"):
+                    for i, q in enumerate(f["constraints"]):
+                        if "value" in q:
+                            add("feat", f"{q['type'].replace('_', ' ').capitalize()}  {' '.join(x for x in q['of'] if x != 'o')}", f"feature:{c['part']}:{f['id']}", f"constraints.{i}.value", q["value"], "°" if q["type"] == "angle" else "mm")
+                else:
+                    for path, v in _leaves("", {k: v for k, v in f.items() if k not in ("id", "type")}):
+                        head, _, tail = path.rpartition(".")
+                        lab = f"{head.replace('.', ' ')} {XYZ.get(tail, tail)}".strip() if head else path
+                        add("feat", lab.replace("_", " ").capitalize(), f"feature:{c['part']}:{f['id']}", path, v)
+        held = [(k, j) for k, j in d["assembly"]["joints"].items() if key in _members(j)]
+        for k, j in held[:3]:
+            if j["type"] != "fastener":
+                _joint_rows(add, k, j)
+        if not held or c.get("ground"):
+            for g, u in (("at", "mm"), ("rot", "°")):
+                v = c.get(g, [0, 0, 0])
+                for i in range(3):
+                    add("place", f"{'Position' if g == 'at' else 'Turn'} {XYZ[str(i)]}", f"component:{key}", f"{g}.{i}", v[i], u)
+    _filling = True
+    try:
+        fs = S.opts.fields
+        same = len(fs) == len(rows) and all((f.target, f.key) == (r[2], r[3]) for f, r in zip(fs, rows))
+        if not same:
+            fs.clear()
+        for i, r in enumerate(rows):
+            f = fs[i] if same else fs.add()
+            f.group, f.label, f.target, f.key, f.unit = r[0], r[1], r[2], r[3], r[5]
+            if f.value != r[4]:
+                f.value = r[4]
+    finally:
+        _filling = False
+
+
+refill.on_select = True
+
+
+def _joint_rows(add, k, j):
+    add("joint", f"{k}: type", f"joint:{k}", "type", j["type"])
+    if j["type"] == "fastener":
+        add("joint", "Pull on it", f"joint:{k}", "load_n", j.get("load_n", ""), "N")
+        return
+    add("joint", "Gap", f"joint:{k}", "offset", j.get("offset", 0), "mm")
+    add("joint", "Twist", f"joint:{k}", "angle", j.get("angle", 0), "°")
+    if j["type"] != "rigid":
+        lim = j.get("limits") or ["", ""]
+        add("joint", "Position", f"joint:{k}", "value", j.get("value", 0), "mm" if j["type"] in ("slider", "cylindrical") else "°")
+        add("joint", "From", f"joint:{k}", "limits.0", lim[0])
+        add("joint", "To", f"joint:{k}", "limits.1", lim[1])
+        add("joint", "Motor torque", f"joint:{k}", "torque_nm", j.get("torque_nm", ""), "N·m")
+
+
+def run_edits():
+    """Apply typed values outside the callback that reported them."""
+    while _queue:
+        target, key, text = _queue.pop(0)
+        kind, _, ref = target.partition(":")
+        d, v = S.data, num(text) if text.strip() else None
+        ok = True
+        if kind == "param":
+            ok = S.do({"do": "set_param", "name": key, "value": v}, note=f"{key} = {text}")
+        elif kind == "rename":
+            ok = S.do({"do": "rename_symbol", "ref": key, "to": text.strip()})
+            if ok:
+                S.select(f"symbol:{text.strip()}")
+        elif kind == "prop":
+            old = S.ctx.props(ref).get(key)
+            val = text.strip().lower() in ("true", "yes", "on", "1") if isinstance(old, bool) else text.strip()
+            ok = S.do({"do": "set_props", "ref": ref, "props": {key: val}}, note=f"{ref} {key} = {text}")
+        elif kind == "pinmode":
+            ok = S.do({"do": "set_props", "ref": ref, "props": {"pins": {**d["circuit"]["symbols"][ref]["props"].get("pins", {}), key: text.strip().lower()}}})
+        elif kind == "place":
+            p = copy.deepcopy(d["pcb"]["placement"][ref])
+            p.setdefault("rot", 0)
+            _set_path(p, key, v or 0)
+            ok = S.do({"do": "place_part", "ref": ref, **p})
+        elif kind == "wire":
+            val = v if key == "color" else int(v or 22) if key == "awg" else v
+            ok = S.do({"do": "set_wire", "wire": ref, key: val})
+        elif kind == "label":
+            ok = S.do({"do": "set_label", "id": ref, "net": text.strip()})
+        elif kind == "track":
+            t = d["pcb"]["tracks"][ref]
+            ok = S.do({"do": "delete_track", "id": ref}, {"do": "add_track", "net": t["net"], "pts": t["pts"], "layer": t["layer"], "w": v or t["w"], "id": ref}, note="track width")
+        elif kind == "joint":
+            j = d["assembly"]["joints"][ref]
+            if key.startswith("limits."):
+                lim = list(j.get("limits") or [0, 0])
+                end = int(key[-1])
+                lim[end] = v or 0
+                if lim[0] > lim[1]:
+                    lim[1 - end] = lim[end]
+                key, v = "limits", lim
+            ok = S.do({"do": "set_joint", "id": ref, "changes": {key: v}}, note=f"{ref} {key}")
+        elif kind == "component":
+            c = d["assembly"]["components"][ref]
+            box = {g: list(c.get(g, [0, 0, 0])) for g in ("at", "rot")}
+            _set_path(box, key, v or 0)
+            ok = S.do({"do": "move_component", "id": ref, **box})
+        elif kind == "bought":
+            ok = S.do({"do": "set_part", "name": ref, "params": {key: v}})
+        elif kind == "feature":
+            part, _, fid = ref.partition(":")
+            f = copy.deepcopy(next(f for f in d["parts"][part]["features"] if f["id"] == fid))
+            _set_path(f, key, v)
+            top = key.partition(".")[0]
+            ok = S.do({"do": "edit_feature", "part": part, "id": fid, "changes": {top: f[top]}}, note=f"{fid} {key} = {text}")
+        if ok is None:
+            refill()
+
+
+def rows(layout, group):
+    any_ = False
+    col = layout.column(align=True)
+    for f in S.opts.fields:
+        if f.group == group:
+            any_ = True
+            sp = col.split(factor=.46, align=True)
+            sp.label(text=f.label)
+            r = sp.row(align=True)
+            r.prop(f, "value", text="")
+            if f.unit:
+                r.label(text=f.unit)
+    return any_
+
+
+def paragraphs(layout, context, text, icon="NONE", drop=0):
+    k = context.preferences.system.ui_scale
+    n = max(18, int((context.region.width - 50 * k) / (6.6 * k)) - drop)
+    col = layout.column(align=True)
+    col.scale_y = .8
+    for i, line in enumerate(textwrap.wrap(text, n)):
+        col.label(text=line, icon=icon if i == 0 else ("BLANK1" if icon != "NONE" else "NONE"))
+
+
+class Side:
+    bl_region_type = "UI"
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and (context.space_data.type == "VIEW_3D" or view_of(context) in ("schematic", "wiring", "board"))
+
+
+class SelectionPanel(Side):
+    bl_label, bl_category, bl_order = "Selected", "Design", 0
+
+    def draw(self, context):
+        la = self.layout
+        kind, key = S.active or ("", "")
+        if len(S.selected) > 1:
+            la.label(text=f"{len(S.selected)} selected. Showing the last one")
+        if not kind:
+            la.label(text="Nothing selected")
+            return
+        if scene.where(f"{kind}:{key}"):
+            la.operator("atlas.look", icon="ZOOM_SELECTED").what = "model"
+        d = S.data
+        if kind == "part":
+            kind = "symbol"
+        if kind == "symbol" and key in d["circuit"]["symbols"]:
+            dev = S.ctx.ckt.devices[key]
+            la.label(text=dev.title if dev else key, icon="PLUGIN")
+            st = S.report.device_state.get(key)
+            if st:
+                bad = st["state"] != "working"
+                paragraphs(la, context, f"{st['state'].capitalize()}: {st['why']}", "CANCEL" if bad else "CHECKMARK")
+            rows(la, "sel")
+            if view_of(context) != "board" and d["pcb"].get("outline") and key not in d["pcb"].get("placement", {}):
+                la.operator("atlas.to_board", icon="MESH_GRID").ref = key
+            if dev and dev.source:
+                la.operator("wm.url_open", text="Datasheet", icon="URL").url = dev.source
+        elif kind == "component" and key in d["assembly"]["components"]:
+            self._component(la, context, d, key)
+        else:
+            la.label(text=f"{kind.capitalize()} {key}")
+            if not rows(la, "sel"):
+                rows(la, "joint")
+
+    def _component(self, la, context, d, key):
+        c = d["assembly"]["components"][key]
+        spec = d["parts"][c["part"]]
+        m = scene.model()
+        row = la.row()
+        row.label(text=key, icon="CUBE")
+        if key in m.components:
+            row.label(text=f"{m.components[key].mass:.1f} g")
+        la.label(text=f"{spec.get('title', c['part'])}, {m.components[key].material if key in m.components else spec.get('material', '')}")
+        if "library" not in spec:
+            col = la.column(align=True)
+            for f in spec["features"]:
+                r = col.row(align=True)
+                r.alignment = "LEFT"
+                op = r.operator("atlas.feature", text=f"{f['id']}   {f['type']}", icon="TRIA_DOWN" if f["id"] == S.opts.feature else "TRIA_RIGHT", emboss=f["id"] == S.opts.feature)
+                op.id = f["id"]
+                if f["id"] == S.opts.feature:
+                    r.operator("atlas.delete_feature", text="", icon="X").part = c["part"]
+                    rows(col.box(), "feat")
+        else:
+            rows(la, "feat")
+        if any(f.group == "joint" for f in S.opts.fields):
+            la.label(text="Held by", icon="LINKED")
+            rows(la, "joint")
+        rows(la, "place")
+
+
+class DimsPanel(Side):
+    bl_label, bl_category, bl_order = "Dimensions", "Design", 1
+
+    def draw(self, context):
+        la = self.layout
+        if not rows(la, "dims"):
+            paragraphs(la, context, "Name a dimension, then type =name in any field to use it.")
+        r = la.row(align=True)
+        r.prop(S.opts, "new_dim", text="")
+        r.prop(S.opts, "new_dim_value", text="")
+        r.operator("atlas.add_dim", text="", icon="ADD")
+
+
+class PartsPanel(Side):
+    bl_label, bl_category, bl_order = "Assembly", "Design", 2
+
+    @classmethod
+    def poll(cls, context):
+        return Side.poll.__func__(cls, context) and context.space_data.type == "VIEW_3D"
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        joints = S.data["assembly"]["joints"]
+        if S.hidden:
+            col.operator("atlas.hide", text=f"Show {len(S.hidden)} hidden", icon="HIDE_OFF").what = "all"
+        for k, c in S.data["assembly"]["components"].items():
+            r = col.row(align=True)
+            r.alignment = "LEFT"
+            eye = r.operator("atlas.hide", text="", icon="HIDE_ON" if k in S.hidden else "HIDE_OFF", emboss=False)
+            eye.what, eye.id = "toggle", k
+            op = r.operator("atlas.select_tag", text=k, icon="PINNED" if c.get("ground") else "CUBE", emboss=f"component:{k}" in S.selected)
+            op.tag = f"component:{k}"
+        if joints:
+            self.layout.separator()
+            col = self.layout.column(align=True)
+            for k, j in joints.items():
+                r = col.row(align=True)
+                r.alignment = "LEFT"
+                op = r.operator("atlas.select_tag", text=f"{k}   {j['type']}", icon="LINKED" if j["type"] != "fastener" else "MOD_SCREW", emboss=f"joint:{k}" in S.selected)
+                op.tag = f"joint:{k}"
+
+
+class ChecksPanel(Side):
+    bl_label, bl_category, bl_order = "Checks", "Checks", 0
+
+    def draw(self, context):
+        la, r = self.layout, S.report
+        if r is None:
+            return
+        n, w = len(r.errors), len(r.warnings)
+        la.label(text=f"{n} problem{'s' * (n != 1)}, {w} warning{'s' * (w != 1)}" if n or w else "Every rule passes", icon="CANCEL" if n else "ERROR" if w else "CHECKMARK")
+        if S.stale:
+            la.label(text="Checking the assembly…", icon="SORTTIME")
+        if came := S.data.get("imported"):
+            b = la.box()
+            top = b.row()
+            top.label(text=f"Imported from {came['from']}", icon="IMPORT")
+            top.operator("atlas.dismiss_notes", text="", icon="X")
+            for note in came["notes"]:
+                paragraphs(b, context, note, "DOT", 3)
+        for f in r.findings:
+            if f.waived:
+                continue
+            b = la.box()
+            top = b.row()
+            top.label(text=f.title, icon=ICONS.get(f.severity, "INFO"))
+            op = top.operator("atlas.show_finding", text="", icon="VIEWZOOM")
+            op.key = f.key
+            top.operator("atlas.accept", text="", icon="CHECKBOX_DEHLT").key = f.key
+            paragraphs(b, context, f.message)
+            if f.fix:
+                paragraphs(b, context, f.fix, "FORWARD", 3)
+        waived = [f for f in r.findings if f.waived]
+        if waived:
+            la.label(text=f"{len(waived)} accepted by you")
+            for f in waived:
+                la.label(text=f"{f.title}: {f.waived}", icon="CHECKBOX_HLT")
+
+
+def _pair(cls, idname):
+    out = []
+    for space in ("VIEW_3D", "NODE_EDITOR"):
+        out.append(type(f"ATLAS_PT_{idname}_{space.lower()}", (cls, bpy.types.Panel), {"bl_idname": f"ATLAS_PT_{idname}_{space.lower()}", "bl_space_type": space, "bl_label": cls.bl_label,
+                                                                                    "bl_category": cls.bl_category, "bl_order": cls.bl_order, "bl_region_type": "UI"}))
+    return out
+
+
+class ATLAS_OT_select_tag(bpy.types.Operator):
+    """Select this"""
+    bl_idname, bl_label, bl_options = "atlas.select_tag", "Select", {"INTERNAL"}
+    tag: StringProperty()
+
+    def execute(self, context):
+        S.select(self.tag)
+        return {"FINISHED"}
+
+
+class ATLAS_OT_feature(bpy.types.Operator):
+    """Edit this step"""
+    bl_idname, bl_label, bl_options = "atlas.feature", "Feature", {"INTERNAL"}
+    id: StringProperty()
+
+    def execute(self, context):
+        S.opts.feature = "" if S.opts.feature == self.id else self.id
+        refill()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_delete_feature(bpy.types.Operator):
+    """Remove this step from the part"""
+    bl_idname, bl_label, bl_options = "atlas.delete_feature", "Delete step", {"INTERNAL"}
+    part: StringProperty()
+
+    def execute(self, context):
+        S.do({"do": "delete_feature", "part": self.part, "id": S.opts.feature}, note=f"delete {S.opts.feature}")
+        return {"FINISHED"}
+
+
+class ATLAS_OT_add_dim(bpy.types.Operator):
+    """Add a named dimension"""
+    bl_idname, bl_label = "atlas.add_dim", "Add dimension"
+
+    def execute(self, context):
+        if S.do({"do": "set_param", "name": S.opts.new_dim.strip(), "value": num(S.opts.new_dim_value)}, note="new dimension"):
+            S.opts.new_dim = ""
+        return {"FINISHED"}
+
+
+class ATLAS_OT_to_board(bpy.types.Operator):
+    """Put this part's footprint on the circuit board"""
+    bl_idname, bl_label = "atlas.to_board", "Put on the board"
+    ref: StringProperty()
+
+    def execute(self, context):
+        x0, y0, x1, y1 = S.ctx.board.bounds
+        S.do({"do": "place_part", "ref": self.ref, "at": [(x0 + x1) / 2, (y0 + y1) / 2]}, note=f"place {self.ref}")
+        return {"FINISHED"}
+
+
+class ATLAS_OT_new_board(bpy.types.Operator):
+    """Start a circuit board for this circuit"""
+    bl_idname, bl_label = "atlas.new_board", "New board"
+    kind: EnumProperty(name="Shape", items=[("rect", "Rectangle", ""), ("arduino_uno", "Arduino Uno shield", "")])
+    w: FloatProperty(name="Width", default=60, min=5)
+    h: FloatProperty(name="Height", default=40, min=5)
+    pour: BoolProperty(name="Fill the bottom with ground", default=True)
+    home: BoolProperty(name="I'll etch it at home", description="Wider tracks, gaps and holes than a board factory needs", default=False)
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None
+
+    @staticmethod
+    def was_home():
+        from ..elec.board import HOME
+        return HOME.items() <= S.data["pcb"].get("rules", {}).items()
+
+    def invoke(self, context, event):
+        self.home = self.was_home()
+        return context.window_manager.invoke_props_dialog(self, width=280)
+
+    def draw(self, context):
+        la = self.layout
+        la.prop(self, "kind")
+        if self.kind == "rect":
+            la.prop(self, "w")
+            la.prop(self, "h")
+        la.prop(self, "pour")
+        la.prop(self, "home")
+
+    def execute(self, context):
+        c = {"do": "set_board", "pours": [{"net": "GND", "layer": "bottom"}] if self.pour else []}
+        c.update({"size": [self.w, self.h]} if self.kind == "rect" else {"outline": "arduino_uno"})
+        if self.home != self.was_home():
+            c["made"] = "home" if self.home else "factory"
+        S.do(c, note="new board")
+        return {"FINISHED"}
+
+
+_led = 0.0
+
+
+def show_scope(asked=True):
+    """Put the graphs on screen, on the tab that is open if it has a drawing, or on the Schematic tab."""
+    global _led
+    from . import edit2d
+    win = bpy.context.window or bpy.context.window_manager.windows[0]
+    at = lambda *kinds: [a for a in win.screen.areas if a.type == "NODE_EDITOR" and VIEW_OF.get(a.spaces.active.tree_type) in kinds]
+    if not at("scope"):
+        home = max(at("schematic", "wiring", "board"), key=lambda a: a.width * a.height, default=None)
+        if home is None:
+            if not asked and time.time() - _led < 300:      # taking someone off their tab again and again would be a nuisance
+                return S.say("The assistant simulated the circuit. The graphs are on the Schematic tab.")
+            _led = time.time()
+            win.workspace = bpy.data.workspaces["Schematic"]
+            bpy.app.timers.register(lambda: show_scope(asked) if at("scope", "schematic") else None, first_interval=.15)     # its panes have no size until it has been drawn once
+            return
+        before = set(win.screen.areas)
+        with bpy.context.temp_override(window=win, screen=win.screen, area=home, region=next(r for r in home.regions if r.type == "WINDOW")):
+            bpy.ops.screen.area_split(direction="HORIZONTAL", factor=.5)
+        low = next(a for a in win.screen.areas if a not in before)      # a split at half makes the new pane at the bottom
+        low.spaces.active.tree_type = "AtlasScopeTree"
+        low.spaces.active.show_region_ui = False
+    for a in at("scope"):
+        a.spaces.active.show_region_toolbar = False
+    for key, v in edit2d.VIEWS.items():
+        if key[1] == "AtlasScopeTree":
+            v.k = 0
+    redraw()
+
+
+NEEDS = {"time": ("seconds", "start", "show"), "frequency": ("source", "low", "high", "show"), "spectrum": ("hz", "show"), "sweep": ("part", "from_", "to", "show"), "temperature": ("cold", "hot", "show"),
+         "spread": ("percent", "show"), "sensitivity": ("show",), "noise": ("source", "out", "low", "high"), "transfer": ("source", "out"), "poles": ("source", "out"), "truth": ("inputs", "show")}
+
+
+class ATLAS_OT_simulate(bpy.types.Operator):
+    """See how the circuit's voltages and currents change over time, how it treats each frequency, and more"""
+    bl_idname, bl_label = "atlas.simulate", "Simulate"
+    kind: EnumProperty(name="Show", items=[
+        ("time", "Over time", "What happens after switch-on, or while it runs, like an oscilloscope"), ("frequency", "Over frequency", "How much of a signal gets through at each frequency"),
+        ("spectrum", "Spectrum and distortion", "Which frequencies a signal is made of"), ("sweep", "Changing a part", "How the answer moves as one part's value or a supply's volts change"),
+        ("temperature", "Changing the temperature", "How the answer moves from cold to hot"), ("spread", "Parts that aren't exact", "Many builds with real tolerances, and the worst build there could be"),
+        ("sensitivity", "Which parts matter most", "How far the answer moves when each part changes by 1%"), ("noise", "Noise", "The hiss the parts make themselves"),
+        ("transfer", "Gain and resistance", "Gain from a source to a point, and the resistance at both ends"), ("poles", "Poles and zeros", "Whether the circuit rings, settles or is unstable"),
+        ("truth", "Truth table", "Every combination of the inputs, and the logic it makes")])
+    seconds: StringProperty(name="How long", description="For example 20 ms, 500 us, or 2 s", default="20 ms")
+    start: EnumProperty(name="Start", items=[("off", "Switching on", "Everything is off, then the power comes on"), ("settled", "Already running", "It has been on for a long time")])
+    source: StringProperty(name="Signal from", description="The battery, supply or generator that carries the signal")
+    low: StringProperty(name="From", default="10 Hz")
+    high: StringProperty(name="To", default="1 MHz")
+    hz: StringProperty(name="Main frequency", description="Empty takes it from the signal generator")
+    part: StringProperty(name="Part", description="For example R1, PS1 or Q1.beta")
+    from_: StringProperty(name="From", default="100")
+    to: StringProperty(name="To", default="10k")
+    cold: FloatProperty(name="From °C", default=-20)
+    hot: FloatProperty(name="To °C", default=80)
+    percent: FloatProperty(name="Resistors off by up to %", default=5, min=.01, max=50, description="Capacitors and coils count as 20% off")
+    out: StringProperty(name="Read at", description="A net or a pin, such as OUT or U1.OUT")
+    inputs: StringProperty(name="Inputs", description="Empty takes the switches, or the gate inputs nothing drives. Or name them: SW1; U1.A")
+    show: StringProperty(name="Signals", description="Empty shows what changes most. Or name nets, pins, parts, currents or power: OUT; U1.OUT; C1; I(R1); P(R1)")
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None
+
+    def invoke(self, context, event):
+        last, symbols = S.scope or {}, S.data["circuit"]["symbols"]
+        self.kind = last["kind"] if last.get("kind") in NEEDS else "time"
+        self.show = "; ".join(last.get("show", []))
+        if self.kind == "time" and last:
+            self.seconds, self.start = fmt(last["seconds"], "s", 6), last["start"]
+        elif self.kind == "frequency":
+            self.source, self.low, self.high = last["source"], fmt(last["low"], "Hz", 6), fmt(last["high"], "Hz", 6)
+        feeds = lambda r, kinds: (d := S.ctx.ckt.devices.get(r)) and any(m[0] in kinds for m in d.model) if S.ctx else False
+        if self.source not in symbols:
+            self.source = next((r for kinds in (("WAVE",), ("V",)) for r in symbols if feeds(r, kinds)), "")
+        if self.part.partition(".")[0] not in symbols:
+            self.part = next((t[7:] for t in reversed(S.selected) if t.startswith("symbol:")), "") or next((r for r, s in symbols.items() if s["type"] == "R"), "")
+        return context.window_manager.invoke_props_dialog(self, width=360)
+
+    def draw(self, context):
+        la = self.layout
+        la.prop(self, "kind")
+        for k in NEEDS[self.kind]:
+            la.prop(self, k)
+
+    def execute(self, context):
+        split = lambda text: [s.strip() for s in text.split(";") if s.strip()]
+        kind, show = self.kind, split(self.show)
+        band = lambda: {"low": parse_value(self.low), "high": parse_value(self.high)}
+        if kind in ("noise", "transfer", "poles") and not self.out.strip():
+            S.say("Say where to read it, such as OUT or U1.OUT.", True)
+            return {"CANCELLED"}
+        try:
+            if kind == "time":
+                drive = (S.scope or {}).get("drive", {})
+                ask = {"seconds": parse_value(self.seconds), "start": self.start, "drive": {k: v for k, v in drive.items() if k.partition(".")[0] in S.data["circuit"]["symbols"]}}
+            elif kind == "frequency":
+                ask = {"source": self.source.strip(), **band()}
+            elif kind == "spectrum":
+                ask = {"hz": parse_value(self.hz) if self.hz.strip() else None}
+            elif kind == "sweep":
+                ask = {"part": self.part.strip(), "low": parse_value(self.from_), "high": parse_value(self.to), "points": 41}
+            elif kind == "temperature":
+                kind, ask = "sweep", {"part": "temperature", "low": self.cold, "high": self.hot}
+            elif kind == "spread":
+                ask = {"tolerance": {"R": self.percent / 100}}
+            elif kind == "truth":
+                ask = {"inputs": split(self.inputs)}
+            else:
+                ask = {} if kind == "sensitivity" else {"source": self.source.strip(), "out": self.out.strip(), **(band() if kind == "noise" else {})}
+        except ValueError as e:
+            S.say(str(e), True)
+            return {"CANCELLED"}
+        if "show" in NEEDS[self.kind]:
+            ask["show"] = show
+        S.simulate(show_scope, kind, **ask)
+        return {"FINISHED"}
+
+
+SCREEN = {"elec": "Schematic", "board": "Board", "mech": "Model"}
+
+
+class ATLAS_OT_show_finding(bpy.types.Operator):
+    """Go to where the problem is"""
+    bl_idname, bl_label, bl_options = "atlas.show_finding", "Show", {"INTERNAL"}
+    key: StringProperty()
+
+    def execute(self, context):
+        f = next((f for f in S.report.findings if f.key == self.key), None)
+        if f is None:
+            return {"CANCELLED"}
+        w = f.where
+        tags = [f"component:{p}" for p in w.get("parts", ())] + [f"wire:{x}" for x in w.get("wires", ())] + [f"symbol:{s}" for s in w.get("symbols", ())]
+        tags += [f"symbol:{p.partition('.')[0]}" for p in w.get("pins", ())] if not tags else []
+        tags += [f"joint:{j}" for j in w.get("joints", ())] if not tags else []
+        if unseen := [p for p in w.get("parts", ()) if p in S.hidden]:
+            S.show(show=unseen)
+        S.choose(t for t in tags if S.exists(t))
+        ws = bpy.data.workspaces.get(SCREEN[f.domain])
+        here = view_of(context)
+        if ws and not (f.domain == "elec" and here in ("schematic", "wiring")):
+            context.window.workspace = ws
+        bpy.app.timers.register(lambda: _go(f), first_interval=.1)
+        return {"FINISHED"}
+
+
+def _go(f):
+    from .edit2d import view_for
+    want = {"elec": "schematic", "board": "board"}.get(f.domain)
+    for win in bpy.context.window_manager.windows:
+        for a in win.screen.areas:
+            if want and a.type == "NODE_EDITOR":
+                kind = VIEW_OF.get(a.spaces.active.tree_type)
+                if kind not in (want, "wiring") or kind == "chat":
+                    continue
+                d = S.drawing(kind)
+                p = f.where.get("point") if kind == "board" else None
+                b = (p[0] - 6, p[1] - 6, p[0] + 6, p[1] + 6) if p else d.box(set(S.selected) | {f"pad:{i}" for i in f.where.get("items", ())})
+                region = next(r for r in a.regions if r.type == "WINDOW")
+                if b:
+                    m = 6 * d.unit
+                    view_for(a).fit(region, (b[0] - m, b[1] - m, b[2] + m, b[3] + m))
+                a.tag_redraw()
+
+
+def show_tab(name):
+    for win in bpy.context.window_manager.windows:
+        for a in win.screen.areas:
+            if a.type == "VIEW_3D" or a.type == "NODE_EDITOR" and VIEW_OF.get(a.spaces.active.tree_type) in ("schematic", "wiring", "board"):
+                a.spaces.active.show_region_ui = True
+                ui = next(r for r in a.regions if r.type == "UI")
+                try:
+                    ui.active_panel_category = name
+                except (TypeError, AttributeError):
+                    pass
+                a.tag_redraw()
+
+
+class ATLAS_OT_open_checks(bpy.types.Operator):
+    """List what the rules found"""
+    bl_idname, bl_label, bl_options = "atlas.open_checks", "Checks", {"INTERNAL"}
+
+    def execute(self, context):
+        show_tab("Checks")
+        return {"FINISHED"}
+
+
+class ATLAS_OT_accept(bpy.types.Operator):
+    """Accept this finding and say why, so it stops counting as a problem"""
+    bl_idname, bl_label = "atlas.accept", "Accept"
+    key: StringProperty(options={"HIDDEN"})
+    why: StringProperty(name="Why")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=360)
+
+    def execute(self, context):
+        if self.why.strip():
+            S.do({"do": "waive", "finding": self.key, "reason": self.why}, note="accept a finding")
+        return {"FINISHED"}
+
+
+class ATLAS_OT_open(bpy.types.Operator):
+    """Open a design folder"""
+    bl_idname, bl_label = "atlas.open", "Open design"
+    directory: StringProperty(subtype="DIR_PATH")
+    path: StringProperty(options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        if self.path:
+            return self.execute(context)
+        self.directory = str(home())
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        root = Path(self.path or self.directory)
+        if not (root / "design.atlas.json").exists():
+            S.say(f"{root.name} has no design.atlas.json in it.", True)
+            return {"CANCELLED"}
+        open_design(root)
+        return {"FINISHED"}
+
+
+class ATLAS_OT_import_design(bpy.types.Operator):
+    """Bring in a whole KiCad project as a new design: parts, wiring and board. For Altium, Eagle and others, open the project in KiCad and save it there first"""
+    bl_idname, bl_label = "atlas.import_design", "Import design"
+    filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
+    filter_glob: StringProperty(default="*.kicad_pro;*.kicad_sch;*.kicad_pcb", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        from .. import importers
+        try:
+            name = importers.whole(self.filepath)[0]["name"]
+        except CommandError as e:
+            S.say(f"{e}.", True)
+            return {"CANCELLED"}
+        root, k = folder_for(name), 2
+        while root.exists():
+            root, k = folder_for(f"{name} {k}"), k + 1
+        root.mkdir(parents=True)
+        open_design(root)
+        if S.do({"do": "import_design", "file": self.filepath}, note=f"import {name}") is None:
+            return {"CANCELLED"}
+        framed.clear()
+        c, pcb = S.data["circuit"], S.data["pcb"]
+        S.say(f"{name} is in: {len(c['symbols'])} parts, {len(pcb.get('placement', {}))} of them on the board. The Checks tab says what to know about it.")
+        show_tab("Checks")
+        return {"FINISHED"}
+
+
+class ATLAS_OT_dismiss_notes(bpy.types.Operator):
+    """Hide these notes"""
+    bl_idname, bl_label, bl_options = "atlas.dismiss_notes", "Hide notes", {"INTERNAL"}
+
+    def execute(self, context):
+        S.do({"do": "dismiss_import_notes"}, note="hide the import notes")
+        return {"FINISHED"}
+
+
+def folder_for(name: str) -> Path:
+    return home() / (re.sub(r"[^\w\- ]", "", name).strip().replace(" ", "_").lower() or "design")
+
+
+class ATLAS_OT_new(bpy.types.Operator):
+    """Start an empty design in Documents, Atlas"""
+    bl_idname, bl_label = "atlas.new", "New design"
+    name: StringProperty(name="Name", default="My design")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=300)
+
+    def execute(self, context):
+        root = folder_for(self.name)
+        if (root / "design.atlas.json").exists():
+            S.say(f"{root.name} already exists. Pick another name.", True)
+            return {"CANCELLED"}
+        root.mkdir(parents=True, exist_ok=True)
+        open_design(root)
+        S.do({"do": "set_name", "name": self.name.strip()})
+        return {"FINISHED"}
+
+
+framed: set = set()       # panes already set up for the open design
+
+
+was_empty = False
+
+
+def settle(area):
+    """The first time a pane is seen, fit the design in it and show the Design tab. A design's first part is fitted too."""
+    global was_empty
+    empty = not S.data["assembly"]["components"] if S.design else True
+    if was_empty and not empty and area.type == "VIEW_3D":
+        framed.discard(area.as_pointer())
+    if area.type == "VIEW_3D":
+        was_empty = empty
+    key = area.as_pointer()
+    region = next((r for r in area.regions if r.type == "WINDOW"), None)
+    if key in framed or region is None or region.width < 60:
+        return
+    framed.add(key)
+    ui = next((r for r in area.regions if r.type == "UI"), None)
+    if area.type == "VIEW_3D":
+        area.spaces.active.show_region_tool_header = False
+        edit3d.frame_all(area)
+        scene.apply_style()
+    if ui and ui.width > 1:
+        try:
+            ui.active_panel_category = "Design"
+        except (TypeError, AttributeError):
+            framed.discard(key)     # its tabs haven't been drawn yet
+
+
+def open_design(root):
+    from . import edit2d
+    S.open(root)
+    edit2d.VIEWS.clear()
+    framed.clear()
+
+
+class ATLAS_OT_export(bpy.types.Operator):
+    """Write STEP, STL, Gerber, drill, an etching sheet, a parts list and the code's pins file into the design's export folder"""
+    bl_idname, bl_label = "atlas.export", "Export for making"
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None
+
+    def execute(self, context):
+        from ..export import everything
+        if S.report.errors:
+            S.say(f"Exported with {len(S.report.errors)} open problems. Look at Checks before you make it.", True)
+        files = everything(S.design)
+        if not S.report.errors:
+            S.say(f"Wrote {len(files)} files to {files[0].parent}")
+        return {"FINISHED"}
+
+
+class ATLAS_OT_example(bpy.types.Operator):
+    """Open your own copy of an example"""
+    bl_idname, bl_label, bl_options = "atlas.example", "Open example", {"INTERNAL"}
+    name: StringProperty()
+
+    def execute(self, context):
+        open_design(example(self.name))
+        return {"FINISHED"}
+
+
+class ATLAS_MT_examples(bpy.types.Menu):
+    bl_label = "Examples"
+
+    def draw(self, context):
+        for name, text in (("solar_monitor", "Solar monitor: circuit, Uno shield and case"), ("solar_wiring", "Solar wiring: ready-made boards and jumper wires"),
+                           ("nightlight", "Nightlight: designed by the assistant from nothing")):
+            self.layout.operator("atlas.example", text=text).name = name
+
+
+class ATLAS_MT_file(bpy.types.Menu):
+    bl_label = "File"
+
+    def draw(self, context):
+        la = self.layout
+        la.operator("atlas.new", icon="FILE_NEW")
+        la.operator_context = "INVOKE_DEFAULT"
+        la.operator("atlas.open", text="Open…", icon="FILE_FOLDER")
+        la.operator("atlas.import_design", text="Import design…", icon="IMPORT")
+        la.menu("ATLAS_MT_examples", icon="ASSET_MANAGER")
+        rec = [r for r in settings().get("recent", []) if Path(r).exists()]
+        if rec:
+            la.separator()
+            for r in rec[:6]:
+                la.operator("atlas.open", text=Path(r).name).path = r
+        la.separator()
+        la.operator("atlas.export", icon="EXPORT")
+        la.separator()
+        la.operator("wm.quit_blender", text="Quit", icon="QUIT")
+
+
+class ATLAS_MT_edit(bpy.types.Menu):
+    bl_label = "Edit"
+
+    def draw(self, context):
+        self.layout.operator("atlas.undo", text="Undo", icon="LOOP_BACK").redo = False
+        self.layout.operator("atlas.undo", text="Redo", icon="LOOP_FORWARDS").redo = True
+        self.layout.separator()
+        self.layout.operator("screen.userpref_show", text="Preferences…", icon="PREFERENCES")
+
+
+class ATLAS_MT_add(bpy.types.Menu):
+    bl_label = "Add"
+
+    def draw(self, context):
+        la = self.layout
+        la.operator_context = "INVOKE_DEFAULT"
+        la.operator("atlas.new_part", icon="MESH_CUBE")
+        la.operator("atlas.bought_part", icon="PACKAGE")
+        la.separator()
+        la.operator("atlas.join", icon="LINKED").screw = False
+        la.operator("atlas.join", text="Screw", icon="MOD_SCREW").screw = True
+
+
+class ATLAS_MT_face(bpy.types.Menu):
+    bl_label = "Face"
+
+    def draw(self, context):
+        la = self.layout
+        la.operator_context = "INVOKE_DEFAULT"
+        for s, t in (("rect", "Sketch a rectangle"), ("circle", "Sketch a circle"), ("line", "Sketch an outline")):
+            op = la.operator("atlas.sketch", text=t, icon="GREASEPENCIL")
+            op.shape, op.part = s, ""
+        la.separator()
+        la.operator("atlas.hole", icon="MESH_CIRCLE")
+        la.operator("atlas.boss", icon="MESH_CYLINDER")
+        la.operator("atlas.edge", icon="MOD_BEVEL")
+        la.operator("atlas.shell", icon="MOD_SOLIDIFY")
+        la.operator("atlas.connector", icon="EMPTY_ARROWS")
+
+
+def view3d_header(self, context):
+    la, o = self.layout, S.opts
+    la.template_header()
+    la.menu("ATLAS_MT_add")
+    r = la.row()
+    r.enabled = edit3d.Picked.poll.__func__(edit3d.Picked, context)
+    r.menu("ATLAS_MT_face")
+    la.menu("VIEW3D_MT_view")
+    r = la.row(align=True)
+    r.operator("atlas.join", text="Join", icon="LINKED").screw = False
+    r.prop(o, "joint_type", text="")
+    la.operator("atlas.join", text="Screw", icon="MOD_SCREW").screw = True
+    la.separator_spacer()
+    r = la.row(align=True)
+    r.operator("atlas.hide", icon="HIDE_ON").what = "hide"
+    if S.hidden:
+        r.operator("atlas.hide", text=f"Show {len(S.hidden)} hidden", icon="HIDE_OFF").what = "all"
+    la.prop(o, "show_connectors", toggle=True, icon="EMPTY_ARROWS", text="")
+    r = la.row()
+    r.ui_units_x = 7
+    r.prop(o, "explode", slider=True)
+    la.prop(o, "style3d", text="")
+
+
+def node_header(self, context):
+    kind = view_of(context)
+    if kind is None:
+        return _old_node_header(self, context)
+    la, o = self.layout, S.opts
+    if kind == "chat":
+        return chat.header(la, context)
+    la.template_header()
+    if kind == "scope":
+        la.operator("atlas.simulate", icon="PLAY")
+        la.separator_spacer()
+        big = context.screen.show_fullscreen
+        la.operator("atlas.enlarge", text="Back" if big else "Enlarge", icon="FULLSCREEN_EXIT" if big else "FULLSCREEN_ENTER")
+        return
+    if kind != "board":
+        la.operator("atlas.add_device", text="Device", icon="ADD")
+        if kind == "schematic":
+            la.operator("atlas.import_part", text="Import", icon="IMPORT")
+        la.operator("atlas.wire", text="Wire", icon="NODE")
+        if kind == "schematic":
+            la.operator("atlas.add_label", text="Net", icon="TAG").net = "GND"
+            la.operator("atlas.arrange", text="Arrange selected" if any(t.startswith("symbol:") for t in S.selected) else "Arrange", icon="SNAP_GRID")
+            la.operator("atlas.simulate", icon="GRAPH")
+    else:
+        la.operator("atlas.new_board", text="Board", icon="ADD")
+        la.operator("atlas.track", text="Track", icon="NODE")
+        r = la.row()
+        r.ui_units_x = 5
+        r.prop(o, "track_width")
+        la.operator("atlas.autoroute", icon="AUTO")
+    la.separator_spacer()
+    if kind != "board":
+        la.prop(o, "show_flow", toggle=True, icon="PLAY")
+        la.prop(o, "show_values", toggle=True)
+    else:
+        la.prop(o, "layer_view", text="")
+    if kind == "schematic":
+        la.prop(o, "ansi", toggle=True, text="ANSI")
+        la.prop(o, "sheet_style", text="")
+    la.operator("atlas.view_all", text="", icon="FULLSCREEN_ENTER")
+
+
+def topbar(self, context):
+    la, region = self.layout, context.region
+    if region.alignment == "RIGHT":
+        if S.design and S.report:
+            n = len(S.report.errors)
+            r = la.row()
+            r.alert = bool(n)
+            r.operator("atlas.open_checks", text=f"{n} problem{'s' * (n != 1)}" if n else "Checking…" if S.stale else "All rules pass",
+                       icon="CANCEL" if n else "SORTTIME" if S.stale else "CHECKMARK", emboss=bool(n))
+        return
+    la.menu("ATLAS_MT_file")
+    la.menu("ATLAS_MT_edit")
+    if context.screen.show_fullscreen:
+        la.operator("screen.back_to_previous", text="Back", icon="SCREEN_BACK")
+        return
+    la.separator()
+    la.template_ID_tabs(context.window, "workspace", new="workspace.add", menu="TOPBAR_MT_workspace_menu")
+    la.separator()
+    if S.design:
+        la.operator("atlas.simulate", icon="PLAY")
+        la.label(text=S.data["name"])
+
+
+_old_node_header = None
+_hidden: list = []
+_saved: list = []
+CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_open_checks,
+           ATLAS_OT_accept, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_face]
+PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks")]
+
+
+def _swap(cls, fn):
+    _saved.append((cls, cls.draw))
+    cls.draw = fn
+
+
+def _hide_defaults():
+    """Blender's own sidebar tabs are for animation and sculpting."""
+    for c in list(bpy.types.Panel.__subclasses__()):
+        if getattr(c, "bl_space_type", "") in ("VIEW_3D", "NODE_EDITOR") and getattr(c, "bl_region_type", "") == "UI" and getattr(c, "is_registered", False) \
+                and not c.__name__.startswith("ATLAS"):
+            try:
+                bpy.utils.unregister_class(c)
+                _hidden.append(c)
+            except RuntimeError:
+                pass
+
+
+def register():
+    global _old_node_header
+    _hide_defaults()
+    for c in [*CLASSES, *PANELS]:
+        bpy.utils.register_class(c)
+    bpy.types.WindowManager.atlas = bpy.props.PointerProperty(type=AtlasSettings)
+    _old_node_header = bpy.types.NODE_HT_header.draw
+    _swap(bpy.types.NODE_HT_header, node_header)
+    _swap(bpy.types.VIEW3D_HT_header, view3d_header)
+    _swap(bpy.types.TOPBAR_HT_upper_bar, topbar)
+    S.listeners.append(refill)
+
+
+def unregister():
+    for cls, fn in _saved:
+        cls.draw = fn
+    _saved.clear()
+    del bpy.types.WindowManager.atlas
+    for c in reversed([*CLASSES, *PANELS]):
+        bpy.utils.unregister_class(c)
+    while _hidden:
+        try:
+            bpy.utils.register_class(_hidden.pop())
+        except (RuntimeError, ValueError):
+            pass

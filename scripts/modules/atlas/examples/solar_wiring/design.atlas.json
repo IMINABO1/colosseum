@@ -1,0 +1,190 @@
+{
+ "name": "Solar monitor wiring",
+ "rev": 0,
+ "params": {},
+ "parts": {},
+ "assembly": {
+  "components": {},
+  "joints": {}
+ },
+ "circuit": {
+  "symbols": {
+   "PV1": {
+    "type": "PV",
+    "at": [
+     0,
+     0
+    ],
+    "rot": 270,
+    "mirror": false,
+    "props": {}
+   },
+   "U1": {
+    "type": "INA169_BREAKOUT",
+    "at": [
+     14,
+     10
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {}
+   },
+   "LD1": {
+    "type": "LAMP",
+    "at": [
+     28,
+     -10
+    ],
+    "rot": 270,
+    "mirror": false,
+    "props": {
+     "ohms": 20.0
+    }
+   },
+   "U2": {
+    "type": "F031-06",
+    "at": [
+     40,
+     0
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {},
+    "unused": [
+     "VCC"
+    ]
+   },
+   "A1": {
+    "type": "ARDUINO_UNO",
+    "at": [
+     60,
+     8
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {
+     "usb": true
+    }
+   }
+  },
+  "labels": {
+   "L_1": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     0,
+     -6
+    ],
+    "rot": 0
+   },
+   "L_2": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     22,
+     5
+    ],
+    "rot": 0
+   },
+   "L_3": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     28,
+     -16
+    ],
+    "rot": 0
+   },
+   "L_4": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     34,
+     -4
+    ],
+    "rot": 0
+   },
+   "L_5": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     46,
+     -4
+    ],
+    "rot": 0
+   },
+   "L_6": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     52,
+     0
+    ],
+    "rot": 0
+   }
+  },
+  "junctions": {},
+  "wires": {
+   "W1": {
+    "from": "PV1.+",
+    "to": "U1.VIN+"
+   },
+   "W2": {
+    "from": "U1.VIN-",
+    "to": "LD1.1"
+   },
+   "W3": {
+    "from": "LD1.1",
+    "to": "U2.+"
+   },
+   "W4": {
+    "from": "U1.VOUT",
+    "to": "A1.A0"
+   },
+   "W5": {
+    "from": "U2.S",
+    "to": "A1.A1"
+   },
+   "W6": {
+    "from": "U1.VCC",
+    "to": "A1.5V"
+   },
+   "W7": {
+    "from": "L_1",
+    "to": "PV1.-"
+   },
+   "W8": {
+    "from": "L_2",
+    "to": "U1.GND"
+   },
+   "W9": {
+    "from": "L_3",
+    "to": "LD1.2"
+   },
+   "W10": {
+    "from": "L_4",
+    "to": "U2.GND"
+   },
+   "W11": {
+    "from": "L_5",
+    "to": "U2.-"
+   },
+   "W12": {
+    "from": "L_6",
+    "to": "A1.GND"
+   }
+  },
+  "devices": {}
+ },
+ "wiring": {
+  "modules": {},
+  "routes": {}
+ },
+ "pcb": {},
+ "rules": {
+  "severity": {},
+  "waive": {},
+  "asserts": {},
+  "limits": {}
+ }
+}

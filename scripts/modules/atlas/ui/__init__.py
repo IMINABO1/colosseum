@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+import time
+import traceback
+
+import bpy
+
+from . import chat, edit2d, edit3d, look, panels, parts, scene
+from .state import S, redraw, start_project, view_of  # noqa: F401
+
+_last = [0.0]
+
+
+def tick():
+    """Runs all the time: picks up edits from agents, typed values, chat text, and keeps the current moving."""
+    try:
+        panels.run_edits()
+        S.tick()
+        if chat.C.pump():
+            redraw()
+        scene.moved_by_hand()
+        scene.selected_by_hand()
+        look.follow()
+        live = False
+        for win in bpy.context.window_manager.windows:
+            for a in win.screen.areas:
+                kind = view_of_area(a)
+                if S.design and (kind or a.type == "VIEW_3D"):
+                    panels.settle(a)
+                bad = a.type == "VIEW_3D" and S.report and any(f.domain == "mech" and f.severity == "error" and not f.waived for f in S.report.findings)
+                if kind in ("schematic", "wiring") and S.design and (S.opts.show_flow or S.report.errors) or kind == "board" and S.report and S.report.errors or bad:
+                    a.tag_redraw()
+                    live = True
+                elif kind == "chat" and (chat.C.busy or chat.C.focus) and time.time() - _last[0] > .25:
+                    a.tag_redraw()
+        if time.time() - _last[0] > .25:
+            _last[0] = time.time()
+        return .04 if live else .1
+    except Exception:
+        traceback.print_exc()
+        return 1.0
+
+
+def view_of_area(a):
+    from .state import VIEW_OF
+    return VIEW_OF.get(a.spaces.active.tree_type) if a.type == "NODE_EDITOR" else None
+
+
+def begin():
+    """Open the last design once the window exists."""
+    if S.design is None and not bpy.app.background:
+        try:
+            bpy.context.preferences.view.show_navigate_ui = False  # ATLAS_GGT_view draws these buttons
+            panels.open_design(start_project())
+            scene.apply_style()
+        except Exception:
+            traceback.print_exc()
+    return None
+
+
+def register():
+    for m in (edit2d, parts, edit3d, chat, look, panels, scene):
+        m.register()
+    bpy.app.timers.register(tick, first_interval=.5, persistent=True)
+    bpy.app.timers.register(begin, first_interval=.2, persistent=True)
+
+
+def unregister():
+    for fn in (tick, begin):
+        if bpy.app.timers.is_registered(fn):
+            bpy.app.timers.unregister(fn)
+    for m in (scene, panels, look, chat, edit3d, parts, edit2d):
+        m.unregister()

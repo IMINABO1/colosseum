@@ -1157,7 +1157,7 @@ bool WM_file_read(bContext *C,
 static struct {
   char app_template[64];
   bool override;
-} wm_init_state_app_template = {{0}};
+} wm_init_state_app_template = {"Atlas", true};
 
 void WM_init_state_app_template_set(const char *app_template)
 {

@@ -1,0 +1,458 @@
+"""Mechanical rules. Each mirrors an electrical one: two solids in one place is a short circuit, a part
+nothing holds is an open circuit, a motor that can't lift its load is an undervoltage."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from ..rules import WARNING, found, rule
+from .model import MATERIALS, _aabb, _mat, _touch, material, material_name
+from .part import THREADS
+
+SCREW_PROOF_MPA = 450.0  # A2-70 stainless, 0.2 % proof
+
+
+@rule("M01", "Two parts in the same space", "mech", overlap_mm3=0.05)
+def interference(ctx):
+    """Solid parts can't pass through each other. A screw's thread in its own tapped hole is the one exception."""
+    for o in ctx.model.overlaps():
+        if o["volume"] < ctx.limit("M01", "overlap_mm3"):
+            continue
+        size = [o["box"][i + 3] - o["box"][i] for i in range(3)]
+        ax = int(np.argmin(size))
+        yield found(f"{o['a']} and {o['b']} overlap by {o['volume']:.2f} mm³, up to {size[ax]:.2f} mm deep along {'XYZ'[ax]}.",
+                    f"Move one of them {size[ax]:.2f} mm along {'XYZ'[ax]}, or cut a pocket for it.", measured=round(o["volume"], 3),
+                    limit=ctx.limit("M01", "overlap_mm3"), unit="mm³", parts=[o["a"], o["b"]], box=o["box"])
+
+
+@rule("M02", "Nothing holds this part", "mech", touch_mm=0.2, clearance_mm=0.5)
+def floating(ctx):
+    """A component with no joint path to the grounded one is hanging in mid-air. So is one whose joint spans empty space,
+    and a screw that ends in no thread holds nothing."""
+    m = ctx.model
+    grounded = [k for k, c in ctx.data["assembly"]["components"].items() if c.get("ground")]
+    if m.components and not grounded:
+        yield found("No component is grounded, so nothing has a fixed position.", "Ground the base part.")
+        return
+    for c in m.floating:
+        yield found(f"{c} isn't joined to anything that leads back to {grounded[0]}.", "Join it with a joint or a fastener.", parts=[c])
+    yield from _across_a_gap(ctx, m)
+    for j in m.joints.values():
+        if j.type == "fastener" and not j.data.get("into") and m.components[j.ends[0][0]].placed and not _nut_on(m, j):
+            sc = j.ends[0][0]
+            yield found(f"{sc} goes through {', '.join(j.data['through'])} and ends in nothing threaded, so it clamps nothing.",
+                        "Give it a tapped hole to end in (into), or put a nut on its end.", title="Screw holds nothing", joints=[j.id], parts=[sc])
+
+
+def _across_a_gap(ctx, m):
+    """Joints whose two parts neither touch nor stand on something that touches both."""
+    touching = {}
+    for j in m.joints.values():
+        if j.type == "fastener":
+            continue
+        a, b = j.ends[0][0], j.ends[1][0]
+        if a == b or not (m.components[a].placed and m.components[b].placed):
+            continue
+        tol = ctx.limit("M02", "touch_mm" if j.type == "rigid" else "clearance_mm")
+        if tol not in touching:
+            touching[tol] = m.touching(tol)
+        seen, todo = {a}, [a]
+        while todo:
+            for o in touching[tol][todo.pop()] - seen:
+                seen.add(o)
+                todo.append(o)
+        if b not in seen:
+            gap = m.components[a].shape.distance_to(m.components[b].shape)
+            yield found(f"{j.id} holds {b} {gap:.1f} mm away from {a} with nothing in between.", "Close the gap, or put a spacer, standoff or bearing there.",
+                        title="Joined across empty space", measured=round(gap, 2), limit=tol, unit="mm", joints=[j.id], parts=[a, b])
+
+
+def _nut_on(m, j) -> bool:
+    sc, scon = j.ends[0]
+    s, axis = m.components[sc].connector(scon), m.components[sc].world(scon)
+    for c in m.components.values():
+        if c.id == sc or not c.placed:
+            continue
+        for name, k in c.built.connectors.items():
+            if k.kind == "hole" and k.thread and k.thread == s.thread:
+                p = (axis.inverse() * c.world(name)).position
+                if math.hypot(p.X, p.Y) < .2 and 0 < p.Z <= (s.depth or 0) + .01:
+                    return True
+    return False
+
+
+@rule("M03", "Joint doesn't fit together", "mech", align_mm=0.05, tilt_deg=0.2)
+def mismatch(ctx):
+    """The two sides of a joint must match: hole and shaft size, thread, and position."""
+    m = ctx.model
+    for jid, why in m.joint_errors.items():
+        yield found(f"{jid}: {why}", "Pick connectors that exist on both parts.", joints=[jid])
+    for j in m.joints.values():
+        if j.type == "fastener":
+            yield from _fastener_fit(ctx, j)
+            continue
+        (ac, an), (bc, bn) = j.ends
+        A, B = m.components[ac].connector(an), m.components[bc].connector(bn)
+        kinds = {A.kind, B.kind}
+        if kinds == {"hole", "shaft"}:
+            (hole, hn), (shaft, sn) = ((A, f"{ac}.{an}"), (B, f"{bc}.{bn}")) if A.kind == "hole" else ((B, f"{bc}.{bn}"), (A, f"{ac}.{an}"))
+            gap = hole.d - shaft.d
+            if hole.thread and shaft.thread and hole.thread != shaft.thread:
+                yield found(f"{sn} is {shaft.thread} and {hn} is {hole.thread}.", "Use the same thread.", joints=[j.id], parts=[ac, bc])
+            elif j.type == "rigid" and gap > .3001 and not hole.thread:
+                yield found(f"{sn} (Ø{shaft.d:g}) is loose in {hn} (Ø{hole.d:g}): {gap:.2f} mm of play and nothing locks it.",
+                            "Tighten the hole, or add a set screw or clamp.", severity=WARNING, title="Loose fit", measured=round(gap, 3), limit=.3, unit="mm",
+                            joints=[j.id], parts=[ac, bc])
+            elif j.type != "rigid" and gap < .02:
+                yield found(f"{sn} (Ø{shaft.d:g}) can't turn or slide in {hn} (Ø{hole.d:g}); it needs a clearance fit.",
+                            f"Open the hole to Ø{shaft.d + .1:g}.", measured=round(gap, 3), limit=.02, unit="mm", joints=[j.id], parts=[ac, bc])
+        elif A.kind == B.kind and A.kind in ("hole", "shaft") and not (A.kind == "hole" and j.type == "rigid"):
+            yield found(f"{j.id} joins a {A.kind} to a {B.kind}.", "Join a shaft to a hole.", joints=[j.id], parts=[ac, bc])
+        yield from _closes(ctx, j)
+
+
+def _closes(ctx, j):
+    """A joint the solver didn't use to place anything must still line up."""
+    m = ctx.model
+    (ac, an), (bc, bn) = j.ends
+    if j.id in (m.components[ac].via, m.components[bc].via) or not (m.components[ac].placed and m.components[bc].placed):
+        return
+    want, got = m.components[ac].world(an) * m.transform(j), m.components[bc].world(bn)
+    off = (want.inverse() * got)
+    p = np.array(tuple(off.position))
+    free = {"slider": (2,), "cylindrical": (2,), "planar": (0, 1)}.get(j.type, ())
+    gap = float(np.linalg.norm([v for i, v in enumerate(p) if i not in free]))
+    tilt = math.degrees(math.acos(max(-1, min(1, _mat(off)[2, 2]))))
+    if gap > ctx.limit("M03", "align_mm") or (tilt > ctx.limit("M03", "tilt_deg") and j.type != "ball"):
+        yield found(f"{j.id} can't close: its two ends are {gap:.2f} mm and {tilt:.1f}° apart once everything else is in place.",
+                    "Change a dimension so both joints agree, or remove one of them.", title="Joints disagree", measured=round(gap, 3),
+                    limit=ctx.limit("M03", "align_mm"), unit="mm", joints=[j.id], parts=[ac, bc])
+
+
+def _fastener_fit(ctx, j):
+    m = ctx.model
+    sc, scon = j.ends[0]
+    if not m.components[sc].placed:
+        return
+    s = m.components[sc].connector(scon)
+    if not s.thread:
+        yield found(f"{sc} isn't a screw.", "Use a screw part.", joints=[j.id], parts=[sc])
+        return
+    major = float(s.thread[1:])
+    axis = m.components[sc].world(scon)
+    for comp, con in j.ends[1:]:
+        c = m.components[comp].connector(con)
+        last = bool(j.data.get("into")) and (comp, con) == j.ends[-1]
+        where = {"joints": [j.id], "parts": [sc, comp]}
+        rel = axis.inverse() * m.components[comp].world(con)
+        off = math.hypot(rel.position.X, rel.position.Y)
+        if last:
+            if c.thread != s.thread:
+                yield found(f"{sc} is {s.thread} but {comp}.{con} is {'threaded ' + c.thread if c.thread else f'a plain Ø{c.d or 0:g} hole'}.",
+                            f"Tap {comp}.{con} {s.thread}, or use a matching screw.", title="Wrong thread", **where)
+            if off > ctx.limit("M03", "align_mm") * 2:
+                yield found(f"{sc} misses {comp}.{con} by {off:.2f} mm.", "Line the two holes up.", title="Holes don't line up", measured=round(off, 3),
+                            limit=.1, unit="mm", **where)
+        elif c.kind != "hole" or not c.d:
+            yield found(f"{comp}.{con} isn't a hole.", "Pick a hole connector.", **where)
+        elif c.d < major:
+            yield found(f"{sc} ({s.thread}, Ø{major:g}) can't pass through {comp}.{con} (Ø{c.d:g}).", f"Drill it Ø{THREADS[s.thread][1]:g}.", measured=c.d,
+                        limit=major, unit="mm", **where)
+        elif off > (c.d - major) / 2 + .01:
+            yield found(f"{comp}.{con} is {off:.2f} mm off the screw's axis and only has {(c.d - major) / 2:.2f} mm to spare.", "Line the holes up.",
+                        title="Holes don't line up", measured=round(off, 3), limit=round((c.d - major) / 2, 3), unit="mm", **where)
+
+
+@rule("M04", "Free to move, or held twice", "mech")
+def mobility(ctx):
+    """Counts the freedom the joints leave. Motion no joint asks for means something isn't fixed."""
+    m = ctx.model
+    if not m.components or m.floating or m.joint_errors:
+        return
+    from .model import FREEDOM
+    meant = sum(len(FREEDOM[j.type].split()) for j in m.joints.values() if j.type != "fastener")
+    f = m.freedom()
+    if f["dof"] < meant and meant:
+        yield found(f"The joints should allow {meant} independent motions but only {f['dof']} remain: some joints fight each other.",
+                    "Remove a joint, or replace one rigid joint with a looser type.", severity=WARNING, title="Over-constrained", measured=f["dof"], limit=meant)
+
+
+@rule("M05", "Hits something as it moves", "mech")
+def sweep(ctx):
+    """Moves each joint through its limits, or as far as it can go if it has none, and looks for collisions."""
+    m = ctx.model
+    rest = {frozenset((o["a"], o["b"])) for o in m.overlaps(exact=False)}
+    for j in m.joints.values():
+        if j.type not in ("revolute", "slider", "cylindrical"):
+            continue
+        carried = m.moved_by(j)
+        if not carried:
+            continue
+        unit, lim = "°" if j.type == "revolute" else " mm", j.data.get("limits")
+        if lim and not lim[0] <= j.value <= lim[1]:
+            yield found(f"{j.id} is posed at {j.value:g}{unit}, outside its limits {lim[0]:g} to {lim[1]:g}{unit}.", "Change its position or its limits.",
+                        severity=WARNING, title="Posed outside its limits", measured=j.value, joints=[j.id])
+        hits = _collisions(m, j, carried, rest, lim)
+        if not hits:
+            continue
+        v, a, b = min(hits, key=lambda h: abs(h[0] - j.value))
+        ends = sorted(h[0] for h in hits)
+        room = f"between {ends[0]:.0f} and {ends[1]:.0f}{unit}" if len(ends) > 1 else f"{'above' if v < j.value else 'below'} {v:.0f}{unit}"
+        yield found(f"{a} hits {b} when {j.id} reaches {v:.0f}{unit}." + ("" if lim else " The joint has no limits, so nothing stops it."), f"Keep {j.id} {room}, or clear the space.",
+                    measured=round(v, 1), unit=unit.strip(), joints=[j.id], parts=[a, b])
+
+
+def _collisions(m, j, carried, rest, lim) -> list[tuple[float, str, str]]:
+    """The first collision each way from where the joint is now: (joint value, moving part, what it hits).
+
+    Two parts a distance g apart can't meet before one of them has moved g, so each step can be that long and nothing
+    thin is jumped over. Parts already in contact are followed in steps of half a millimetre."""
+    place, axis = m.motion(j, carried)
+    origin, along = axis[:, 3], axis[:, 2]
+    turn = j.type == "revolute"
+    here = {k: c.mesh.transform(_mat(c.loc)) for k, c in m.components.items() if c.placed}
+    points = {k: mesh.to_mesh().vert_properties[:, :3] for k, mesh in here.items()}
+    span = {k: ((p - origin) @ along) for k, p in points.items()}
+    radius = {k: float(np.linalg.norm((p - origin) - np.outer(span[k], along), axis=1).max()) for k, p in points.items()}
+    fixed = [k for k in here if k not in carried]
+    start = min(max(j.value, lim[0]), lim[1]) if lim else j.value
+    out = []
+    for way in (1, -1):
+        best = None
+        for a in carried:
+            for b in fixed:
+                if frozenset((a, b)) in rest:
+                    continue
+                if turn:
+                    if span[a].min() > span[b].max() or span[b].min() > span[a].max():
+                        continue
+                    per_mm, end = math.degrees(1 / max(min(radius[a], radius[b]), .5)), start + way * 360
+                else:
+                    per_mm = 1.0
+                    end = start + way * max(0.0, (span[b].max() - span[a].min()) if way > 0 else (span[a].max() - span[b].min()))
+                if lim:
+                    end = lim[1] if way > 0 else lim[0]
+                if best:
+                    end = max(end, best[0]) if way < 0 else min(end, best[0])
+                v = _first_touch(here[a], here[b], place, start, end, way, per_mm)
+                if v is not None:
+                    best = (v, a, b)
+        if best and best[0] not in [h[0] for h in out]:
+            out.append(best)
+    return out
+
+
+def _first_touch(a, b, place, start, end, way, per_mm):
+    solid = .1 + 1e-4 * min(a.surface_area(), b.surface_area())
+    box, v = b.bounding_box(), start
+    while True:
+        now = a.transform(place(v))
+        gap = 0.0
+        if _touch(now.bounding_box(), box):
+            if (now ^ b).volume() > solid:
+                return v
+        else:
+            mine = now.bounding_box()
+            gap = math.sqrt(sum(max(mine[i] - box[i + 3], box[i] - mine[i + 3], 0) ** 2 for i in range(3)))
+        if gap < 5:
+            gap = max(gap, now.min_gap(b, 20))
+        if (end - v) * way <= 1e-9:
+            return None
+        v += way * max(gap, .5) * per_mm
+        if (v - end) * way > 0:
+            v = end
+
+
+@rule("M06", "Screw length is wrong", "mech", min_engagement_d=1.0)
+def engagement(ctx):
+    """A screw needs about one diameter of thread, and room below its tip."""
+    m = ctx.model
+    for j in m.joints.values():
+        if j.type != "fastener" or not j.data.get("into") or not m.components[j.ends[0][0]].placed:
+            continue
+        sc, comp = j.ends[0][0], j.ends[-1][0]
+        s = m.components[sc].connector(j.ends[0][1])
+        into = m.components[comp].connector(j.ends[-1][1])
+        if not s.thread or not into.thread:
+            continue
+        d = float(s.thread[1:])
+        got, avail = m.engagement(j)
+        need = ctx.limit("M06", "min_engagement_d") * d
+        where = {"joints": [j.id], "parts": [sc, comp]}
+        rel = m.components[comp].world(j.ends[-1][1]).inverse() * (m.components[sc].world(j.ends[0][1]))
+        reach = (s.depth or 0) - rel.position.Z
+        if got < need - .01:
+            yield found(f"{sc} only grips {got:.1f} mm of thread in {comp}; {s.thread} needs {need:.1f} mm.",
+                        f"Use a screw about {math.ceil(s.depth + need - got)} mm long." if avail >= need else "Deepen the thread.",
+                        measured=round(got, 2), limit=need, unit="mm", **where)
+        elif not into.through and avail and reach > avail + .05:
+            yield found(f"{sc} is {reach - avail:.1f} mm too long and hits the bottom of the hole in {comp} before it clamps.",
+                        f"Use a screw {math.floor(s.depth - (reach - avail))} mm long or shorter.", title="Screw bottoms out", measured=round(reach, 2),
+                        limit=round(avail, 2), unit="mm", **where)
+
+
+@rule("M07", "Wall too thin", "mech", WARNING, printed_mm=1.2, machined_mm=0.8)
+def walls(ctx):
+    """Measures wall thickness by casting rays into the part."""
+    from .model import part_built, triangles
+    for name, spec in ctx.data["parts"].items():
+        if "library" in spec or name in ctx.model.part_errors:
+            continue
+        top = ctx.limit("M07", "printed_mm" if "print" in spec.get("process", "3D print") else "machined_mm")
+        v, f = triangles(part_built(ctx.data, ctx.params, name).solid, .1, .4)
+        t, at = _thinnest(v, f)
+        if t < top - .01:
+            yield found(f"{name} is only {t:.2f} mm thick near ({at[0]:.0f}, {at[1]:.0f}, {at[2]:.0f}); a {spec.get('process', '3D print')} needs {top:g} mm.",
+                        "Thicken the wall there.", measured=round(t, 2), limit=top, unit="mm", parts=[name], point=[float(x) for x in at])
+
+
+def _thinnest(v, f, rays=260):
+    a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
+    n = np.cross(b - a, c - a)
+    area = np.linalg.norm(n, axis=1)
+    ok = area > .5
+    a, b, c, n, area = a[ok], b[ok], c[ok], n[ok] / area[ok][:, None], area[ok]
+    if not len(a):
+        return 1e9, np.zeros(3)
+    pick = np.argsort(-area)[:rays]
+    o, d = (a[pick] + b[pick] + c[pick]) / 3 - n[pick] * 1e-3, -n[pick]
+    e1, e2 = b - a, c - a
+    best, where = 1e9, o[0]
+    for oi, di in zip(o, d):
+        h = np.cross(di, e2)
+        det = (e1 * h).sum(1)
+        with np.errstate(all="ignore"):
+            inv = 1 / det
+            s = oi - a
+            u = (s * h).sum(1) * inv
+            q = np.cross(s, e1)
+            w = (q @ di) * inv
+            t = (e2 * q).sum(1) * inv
+            hit = t[(np.abs(det) > 1e-9) & (u >= 0) & (w >= 0) & (u + w <= 1) & (t > 1e-3) & ((n @ di) > .7)]
+        if len(hit) and hit.min() < best:
+            best, where = float(hit.min()), oi
+    return best, where
+
+
+@rule("M08", "Part doesn't build", "mech")
+def broken(ctx):
+    """A feature failed, or the result isn't a valid solid."""
+    from .model import part_built
+    from .part import FeatureError
+    for name, spec in ctx.data["parts"].items():
+        try:
+            b = part_built(ctx.data, ctx.params, name)
+        except FeatureError as e:
+            yield found(f"{name}: {e}", "Fix or remove that feature.", parts=[name], features=[e.feature] if e.feature else [])
+            continue
+        n = len(b.solid.solids())
+        if not n:
+            yield found(f"{name} has no solid yet.", "Add a box, cylinder or extrude.", parts=[name], severity=WARNING)
+        elif n > 1 and "library" not in spec:
+            yield found(f"{name} is {n} separate pieces.", "Join them, or make them separate parts.", parts=[name])
+        for fid, s in b.sketches.items():
+            r = s["solved"]
+            if r and r.dof:
+                yield found(f"Sketch {fid} in {name} can still move in {r.dof} way{'s' if r.dof > 1 else ''}.", "Add dimensions until nothing can move.",
+                            severity=WARNING, title="Sketch not fully constrained", measured=r.dof, limit=0, parts=[name], features=[fid])
+            if r and r.redundant:
+                yield found(f"Sketch {fid} in {name} has {len(r.redundant)} dimension{'s' if len(r.redundant) > 1 else ''} that repeat what others already say.",
+                            "Delete the repeated ones.", severity=WARNING, title="Sketch over-constrained", parts=[name], features=[fid])
+
+
+@rule("M09", "Can't be put together", "mech")
+def assemblable(ctx):
+    """Takes the finished assembly apart along straight paths. What can't come out could never have gone in."""
+    m = ctx.model
+    if len(m.components) < 2 or m.floating or m.part_errors or m.joint_errors or any(o["volume"] > .05 for o in m.overlaps()):
+        return
+    m.order = m.removal_order()
+    if m.stuck:
+        yield found(f"There is no straight path to insert {', '.join(m.stuck[:6])}: other parts are in the way.",
+                    "Split a part, open one side, or change the direction it goes in.", parts=m.stuck)
+
+
+@rule("M10", "Motor too weak for its load", "mech", margin=1.5)
+def torque(ctx):
+    """The weight beyond a driven joint, times its distance, against what the motor delivers."""
+    m = ctx.model
+    for j in m.joints.values():
+        have = j.data.get("torque_nm")
+        if have is None or j.type != "revolute":
+            continue
+        load = m.moved_by(j)
+        if not load:
+            continue
+        place, axis = m.motion(j, load)
+        o, z = axis[:, 3], axis[:, 2]
+        lim = j.data.get("limits") or [j.value, j.value + 360]
+        mass = sum(m.components[k].mass for k in load) / 1000
+        com = sum(_centre(m.components[k]) * m.components[k].mass / 1000 for k in load) / mass
+        worst = max(abs(float(np.cross((place(float(v)) @ np.append(com, 1) - o) / 1000, [0, 0, -9.80665 * mass]) @ z)) for v in np.linspace(lim[0], lim[1], 73))
+        need = worst * ctx.limit("M10", "margin")
+        if have < need:
+            yield found(f"{j.id} has to hold {worst:.3g} N·m against gravity and its motor gives {have:g} N·m, so it sags or stalls.",
+                        f"Use a motor or gearbox with at least {need:.3g} N·m, or shorten the arm.", measured=round(worst, 3), limit=have, unit="N·m",
+                        joints=[j.id], parts=load)
+
+
+def _centre(c) -> np.ndarray:
+    return _mat(c.loc) @ np.append(np.array(tuple(c.built.solid.center())), 1)
+
+
+@rule("M11", "Screw overloaded", "mech", margin=2.0)
+def bolt_load(ctx):
+    """The pull on a screw against its proof strength, and against stripping the thread it sits in."""
+    m = ctx.model
+    for j in m.joints.values():
+        load = j.data.get("load_n")
+        if j.type != "fastener" or not load:
+            continue
+        s = m.components[j.ends[0][0]].connector(j.ends[0][1])
+        if not s.thread:
+            continue
+        bolt = THREADS[s.thread][2] * SCREW_PROOF_MPA
+        limit, what = bolt, "the screw stretches"
+        if j.data.get("into"):
+            host = m.components[j.ends[-1][0]]
+            strip = math.pi * float(s.thread[1:]) * m.engagement(j)[0] * .5 * material(host.material)[1] * .577
+            if strip < bolt:
+                limit, what = strip, f"the thread strips out of {host.id}"
+        limit /= ctx.limit("M11", "margin")
+        if load > limit:
+            yield found(f"{j.id} carries {load:g} N; above {limit:.0f} N {what}.", "Use a larger screw, more screws, or a metal insert.", measured=load,
+                        limit=round(limit), unit="N", joints=[j.id], parts=[j.ends[0][0]])
+
+
+@rule("M12", "Tips over", "mech")
+def tipping(ctx):
+    """The centre of mass has to sit above the footprint of what stands on the ground."""
+    m = ctx.model
+    total = sum(c.mass for c in m.components.values())
+    feet = [c for c in m.components.values() if ctx.data["assembly"]["components"][c.id].get("ground")]
+    if not feet or total == 0 or m.floating:
+        return
+    com = sum(_centre(c) * c.mass for c in m.components.values()) / total
+    low = min(_aabb(c)[2] for c in feet)
+    pts = np.vstack([p[p[:, 2] < low + .2][:, :2] for c in feet for p in [c.mesh.transform(_mat(c.loc)).to_mesh().vert_properties[:, :3]]])
+    if len(pts) < 3:
+        return
+    from scipy.spatial import ConvexHull, QhullError
+    try:
+        hull = ConvexHull(pts)
+    except QhullError:
+        return
+    out = float((hull.equations[:, :2] @ com[:2] + hull.equations[:, 2]).max())
+    if out > 0:
+        yield found(f"The centre of mass is {out:.0f} mm outside the base, so it falls over.", "Widen the base or move the weight inward.",
+                    measured=round(out, 1), limit=0, unit="mm", parts=[c.id for c in feet])
+
+
+@rule("M13", "Unknown material", "mech")
+def unknown_material(ctx):
+    """Weight, balance and strength all come from the material, so a made-up one makes them guesses."""
+    for c in {c.part: c for c in ctx.model.components.values()}.values():
+        if material_name(c.material) is None:
+            yield found(f"{c.part} is made of {c.material!r}, which isn't in the materials table, so its weight and strength are guesses.",
+                        f"Use one of {', '.join(MATERIALS)}.", parts=[c.id])

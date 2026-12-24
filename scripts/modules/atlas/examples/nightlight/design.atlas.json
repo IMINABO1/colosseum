@@ -1,0 +1,1138 @@
+{
+ "name": "Desk Nightlight",
+ "rev": 14,
+ "params": {
+  "wall": 2.4,
+  "floor": 2.4,
+  "in_x": 68,
+  "in_y": 72,
+  "in_h": 24,
+  "out_x": "=in_x + 2*wall",
+  "out_y": "=in_y + 2*wall",
+  "out_h": "=in_h + floor",
+  "post_h": 6,
+  "lid_t": 2.4,
+  "bat_l": 48.5,
+  "bat_w": 26.5,
+  "bat_h": 17.5
+ },
+ "parts": {
+  "board": {
+   "title": "board",
+   "library": "pcb",
+   "params": {}
+  },
+  "base": {
+   "title": "Case base",
+   "material": "PETG",
+   "process": "3D print",
+   "features": [
+    {
+     "id": "body",
+     "type": "box",
+     "size": [
+      "=out_x",
+      "=out_y",
+      "=out_h"
+     ],
+     "r": 3
+    },
+    {
+     "id": "shell",
+     "type": "shell",
+     "open": ">Z",
+     "wall": "=wall"
+    },
+    {
+     "id": "lidboss",
+     "type": "boss",
+     "face": {
+      "dir": ">Z",
+      "near": [
+       0,
+       0,
+       2.4
+      ]
+     },
+     "at": [
+      [
+       -30.5,
+       -32.5
+      ],
+      [
+       30.5,
+       -32.5
+      ],
+      [
+       -30.5,
+       32.5
+      ],
+      [
+       30.5,
+       32.5
+      ]
+     ],
+     "d": 7,
+     "h": "=in_h",
+     "hole": "M3",
+     "hole_depth": 10
+    },
+    {
+     "id": "post",
+     "type": "boss",
+     "face": {
+      "dir": ">Z",
+      "near": [
+       0,
+       0,
+       2.4
+      ]
+     },
+     "at": [
+      [
+       -13.5,
+       -23.5
+      ],
+      [
+       29.5,
+       -23.5
+      ],
+      [
+       -13.5,
+       -0.5
+      ],
+      [
+       29.5,
+       -0.5
+      ]
+     ],
+     "d": 6,
+     "h": "=post_h",
+     "hole": "M3",
+     "hole_depth": 6
+    },
+    {
+     "id": "divider",
+     "type": "box",
+     "size": [
+      "=bat_l",
+      2,
+      8
+     ],
+     "at": [
+      0,
+      5,
+      "=floor"
+     ]
+    },
+    {
+     "id": "stop_l",
+     "type": "box",
+     "size": [
+      2,
+      10,
+      6
+     ],
+     "at": [
+      -25.5,
+      20.25,
+      "=floor"
+     ]
+    },
+    {
+     "id": "stop_r",
+     "type": "box",
+     "size": [
+      2,
+      10,
+      6
+     ],
+     "at": [
+      25.5,
+      20.25,
+      "=floor"
+     ]
+    },
+    {
+     "id": "sw_slot",
+     "type": "box",
+     "size": [
+      8,
+      10,
+      5
+     ],
+     "at": [
+      34.5,
+      -12,
+      9.5
+     ],
+     "op": "cut"
+    },
+    {
+     "id": "bat_seat",
+     "type": "connector",
+     "name": "bat_seat",
+     "origin": [
+      0,
+      20.25,
+      2.4
+     ],
+     "z": [
+      0,
+      0,
+      1
+     ]
+    },
+    {
+     "id": "rim",
+     "type": "connector",
+     "name": "rim",
+     "origin": [
+      0,
+      0,
+      "=out_h"
+     ],
+     "z": [
+      0,
+      0,
+      1
+     ]
+    }
+   ],
+   "color": [
+    0.2,
+    0.22,
+    0.25
+   ]
+  },
+  "battery_9v": {
+   "title": "9 V PP3 battery",
+   "material": "Steel",
+   "process": "bought",
+   "features": [
+    {
+     "id": "body",
+     "type": "box",
+     "size": [
+      "=bat_l",
+      "=bat_w",
+      "=bat_h"
+     ],
+     "r": 1.5
+    },
+    {
+     "id": "bottom",
+     "type": "connector",
+     "name": "bottom",
+     "origin": [
+      0,
+      0,
+      0
+     ],
+     "z": [
+      0,
+      0,
+      -1
+     ]
+    }
+   ],
+   "color": [
+    0.15,
+    0.15,
+    0.15
+   ]
+  },
+  "lid": {
+   "title": "Case lid",
+   "material": "PETG",
+   "process": "3D print",
+   "features": [
+    {
+     "id": "plate",
+     "type": "box",
+     "size": [
+      "=out_x",
+      "=out_y",
+      "=lid_t"
+     ],
+     "r": 3
+    },
+    {
+     "id": "h",
+     "type": "hole",
+     "face": ">Z",
+     "at": [
+      [
+       -30.5,
+       -32.5
+      ],
+      [
+       30.5,
+       -32.5
+      ],
+      [
+       -30.5,
+       32.5
+      ],
+      [
+       30.5,
+       32.5
+      ]
+     ],
+     "size": "M3",
+     "kind": "clearance"
+    },
+    {
+     "id": "led",
+     "type": "hole",
+     "face": ">Z",
+     "at": [
+      [
+       -2,
+       -5
+      ],
+      [
+       8,
+       -5
+      ],
+      [
+       18,
+       -5
+      ]
+     ],
+     "size": 6,
+     "kind": "simple"
+    },
+    {
+     "id": "under",
+     "type": "connector",
+     "name": "under",
+     "origin": [
+      0,
+      0,
+      0
+     ],
+     "z": [
+      0,
+      0,
+      -1
+     ]
+    }
+   ],
+   "color": [
+    0.92,
+    0.92,
+    0.9
+   ]
+  },
+  "screw_M3x6": {
+   "title": "Screw M3 × 6",
+   "library": "screw",
+   "params": {
+    "size": "M3",
+    "length": 6
+   }
+  },
+  "screw_M3x8": {
+   "title": "Screw M3 × 8",
+   "library": "screw",
+   "params": {
+    "size": "M3",
+    "length": 8
+   }
+  }
+ },
+ "assembly": {
+  "components": {
+   "pcb": {
+    "part": "board"
+   },
+   "base": {
+    "part": "base",
+    "ground": true
+   },
+   "battery": {
+    "part": "battery_9v"
+   },
+   "lid": {
+    "part": "lid"
+   },
+   "screw_1": {
+    "part": "screw_M3x6"
+   },
+   "screw_2": {
+    "part": "screw_M3x6"
+   },
+   "screw_3": {
+    "part": "screw_M3x6"
+   },
+   "screw_4": {
+    "part": "screw_M3x6"
+   },
+   "screw_5": {
+    "part": "screw_M3x8"
+   },
+   "screw_6": {
+    "part": "screw_M3x8"
+   },
+   "screw_7": {
+    "part": "screw_M3x8"
+   },
+   "screw_8": {
+    "part": "screw_M3x8"
+   }
+  },
+  "joints": {
+   "j_bat": {
+    "type": "rigid",
+    "a": "base.bat_seat",
+    "b": "battery.bottom"
+   },
+   "j_pcb": {
+    "type": "rigid",
+    "a": "base.post.1",
+    "b": "pcb.under.1"
+   },
+   "j_lid": {
+    "type": "rigid",
+    "a": "base.rim",
+    "b": "lid.under"
+   },
+   "bolt_1": {
+    "type": "fastener",
+    "screw": "screw_1.seat",
+    "through": [
+     "pcb.hole.1"
+    ],
+    "into": "base.post.1"
+   },
+   "bolt_2": {
+    "type": "fastener",
+    "screw": "screw_2.seat",
+    "through": [
+     "pcb.hole.2"
+    ],
+    "into": "base.post.2"
+   },
+   "bolt_3": {
+    "type": "fastener",
+    "screw": "screw_3.seat",
+    "through": [
+     "pcb.hole.3"
+    ],
+    "into": "base.post.3"
+   },
+   "bolt_4": {
+    "type": "fastener",
+    "screw": "screw_4.seat",
+    "through": [
+     "pcb.hole.4"
+    ],
+    "into": "base.post.4"
+   },
+   "bolt_5": {
+    "type": "fastener",
+    "screw": "screw_5.seat",
+    "through": [
+     "lid.h.1"
+    ],
+    "into": "base.lidboss.1"
+   },
+   "bolt_6": {
+    "type": "fastener",
+    "screw": "screw_6.seat",
+    "through": [
+     "lid.h.2"
+    ],
+    "into": "base.lidboss.2"
+   },
+   "bolt_7": {
+    "type": "fastener",
+    "screw": "screw_7.seat",
+    "through": [
+     "lid.h.3"
+    ],
+    "into": "base.lidboss.3"
+   },
+   "bolt_8": {
+    "type": "fastener",
+    "screw": "screw_8.seat",
+    "through": [
+     "lid.h.4"
+    ],
+    "into": "base.lidboss.4"
+   }
+  }
+ },
+ "circuit": {
+  "symbols": {
+   "BT1": {
+    "type": "BATTERY",
+    "at": [
+     -14,
+     0
+    ],
+    "rot": 270,
+    "mirror": false,
+    "props": {
+     "volts": 9.0,
+     "capacity_mah": 550.0
+    }
+   },
+   "J1": {
+    "type": "TERMINAL_2",
+    "at": [
+     -6,
+     0
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {}
+   },
+   "SW1": {
+    "type": "SWITCH",
+    "at": [
+     6,
+     6
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {},
+    "footprint": "PinHeader_1x03"
+   },
+   "R1": {
+    "type": "R",
+    "at": [
+     14,
+     6
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {
+     "ohms": 560.0
+    }
+   },
+   "R2": {
+    "type": "R",
+    "at": [
+     14,
+     0
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {
+     "ohms": 560.0
+    }
+   },
+   "R3": {
+    "type": "R",
+    "at": [
+     14,
+     -6
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {
+     "ohms": 560.0
+    }
+   },
+   "D1": {
+    "type": "LED",
+    "at": [
+     20,
+     6
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {
+     "color": "white",
+     "vf": 3.1,
+     "i_ref": 0.02,
+     "amps_max": 0.03
+    }
+   },
+   "D2": {
+    "type": "LED",
+    "at": [
+     20,
+     0
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {
+     "color": "white",
+     "vf": 3.1,
+     "i_ref": 0.02,
+     "amps_max": 0.03
+    }
+   },
+   "D3": {
+    "type": "LED",
+    "at": [
+     20,
+     -6
+    ],
+    "rot": 0,
+    "mirror": false,
+    "props": {
+     "color": "white",
+     "vf": 3.1,
+     "i_ref": 0.02,
+     "amps_max": 0.03
+    }
+   }
+  },
+  "labels": {
+   "L_1": {
+    "net": "VSW",
+    "kind": "signal",
+    "at": [
+     10,
+     8
+    ],
+    "rot": 0
+   },
+   "L_2": {
+    "net": "VSW",
+    "kind": "signal",
+    "at": [
+     11,
+     6
+    ],
+    "rot": 180
+   },
+   "L_3": {
+    "net": "VSW",
+    "kind": "signal",
+    "at": [
+     11,
+     0
+    ],
+    "rot": 180
+   },
+   "L_4": {
+    "net": "VSW",
+    "kind": "signal",
+    "at": [
+     11,
+     -6
+    ],
+    "rot": 180
+   },
+   "L_5": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     24,
+     4
+    ],
+    "rot": 0
+   },
+   "L_6": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     24,
+     -2
+    ],
+    "rot": 0
+   },
+   "L_7": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     24,
+     -8
+    ],
+    "rot": 0
+   },
+   "L_8": {
+    "net": "GND",
+    "kind": "ground",
+    "at": [
+     -3,
+     -4
+    ],
+    "rot": 0
+   }
+  },
+  "junctions": {},
+  "wires": {
+   "W1": {
+    "from": "BT1.+",
+    "to": "J1.1",
+    "awg": 24,
+    "color": "red"
+   },
+   "W2": {
+    "from": "BT1.-",
+    "to": "J1.2",
+    "awg": 24,
+    "color": "black"
+   },
+   "W3": {
+    "from": "J1.1",
+    "to": "SW1.1"
+   },
+   "W4": {
+    "from": "L_1",
+    "to": "SW1.2"
+   },
+   "W5": {
+    "from": "L_2",
+    "to": "R1.1"
+   },
+   "W6": {
+    "from": "L_3",
+    "to": "R2.1"
+   },
+   "W7": {
+    "from": "L_4",
+    "to": "R3.1"
+   },
+   "W8": {
+    "from": "R1.2",
+    "to": "D1.A"
+   },
+   "W9": {
+    "from": "R2.2",
+    "to": "D2.A"
+   },
+   "W10": {
+    "from": "R3.2",
+    "to": "D3.A"
+   },
+   "W11": {
+    "from": "L_5",
+    "to": "D1.K"
+   },
+   "W12": {
+    "from": "L_6",
+    "to": "D2.K"
+   },
+   "W13": {
+    "from": "L_7",
+    "to": "D3.K"
+   },
+   "W14": {
+    "from": "L_8",
+    "to": "J1.2"
+   }
+  },
+  "devices": {}
+ },
+ "wiring": {
+  "modules": {},
+  "routes": {}
+ },
+ "pcb": {
+  "outline": [
+   [
+    0,
+    0
+   ],
+   [
+    50.0,
+    0
+   ],
+   [
+    50.0,
+    30.0
+   ],
+   [
+    0,
+    30.0
+   ]
+  ],
+  "holes": [
+   {
+    "at": [
+     3.5,
+     3.5
+    ],
+    "d": 3.2
+   },
+   {
+    "at": [
+     46.5,
+     3.5
+    ],
+    "d": 3.2
+   },
+   {
+    "at": [
+     3.5,
+     26.5
+    ],
+    "d": 3.2
+   },
+   {
+    "at": [
+     46.5,
+     26.5
+    ],
+    "d": 3.2
+   }
+  ],
+  "thickness": 1.6,
+  "pours": [
+   {
+    "net": "GND",
+    "layer": "bottom"
+   }
+  ],
+  "placement": {
+   "D1": {
+    "at": [
+     15.0,
+     22.0
+    ],
+    "rot": 0
+   },
+   "D2": {
+    "at": [
+     25.0,
+     22.0
+    ],
+    "rot": 0
+   },
+   "D3": {
+    "at": [
+     35.0,
+     22.0
+    ],
+    "rot": 0
+   },
+   "R1": {
+    "at": [
+     15.0,
+     14.0
+    ],
+    "rot": 180
+   },
+   "R2": {
+    "at": [
+     25.0,
+     14.0
+    ],
+    "rot": 180
+   },
+   "R3": {
+    "at": [
+     35.0,
+     14.0
+    ],
+    "rot": 180
+   },
+   "J1": {
+    "at": [
+     7.0,
+     15.0
+    ],
+    "rot": 90
+   },
+   "SW1": {
+    "at": [
+     47.5,
+     15.0
+    ],
+    "rot": 90
+   }
+  },
+  "tracks": {
+   "T1": {
+    "net": "N-D1.A",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      14.05,
+      22.0
+     ],
+     [
+      13.97,
+      22.098
+     ],
+     [
+      13.97,
+      13.97
+     ],
+     [
+      14.05,
+      14.0
+     ]
+    ]
+   },
+   "T2": {
+    "net": "N-D2.A",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      24.05,
+      22.0
+     ],
+     [
+      24.13,
+      22.098
+     ],
+     [
+      24.13,
+      13.97
+     ],
+     [
+      24.05,
+      14.0
+     ]
+    ]
+   },
+   "T3": {
+    "net": "N-D3.A",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      34.05,
+      22.0
+     ],
+     [
+      34.036,
+      22.098
+     ],
+     [
+      34.036,
+      13.97
+     ],
+     [
+      34.05,
+      14.0
+     ]
+    ]
+   },
+   "T4": {
+    "net": "GND",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      15.95,
+      22.0
+     ],
+     [
+      16.002,
+      22.098
+     ],
+     [
+      15.748,
+      22.098
+     ],
+     [
+      14.732,
+      23.114
+     ],
+     [
+      10.16,
+      23.114
+     ],
+     [
+      7.112,
+      20.066
+     ],
+     [
+      7.0,
+      20.08
+     ]
+    ]
+   },
+   "T5": {
+    "net": "GND",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      25.95,
+      22.0
+     ],
+     [
+      25.908,
+      22.098
+     ],
+     [
+      25.654,
+      22.098
+     ],
+     [
+      24.638,
+      23.114
+     ],
+     [
+      17.272,
+      23.114
+     ],
+     [
+      16.256,
+      22.098
+     ]
+    ]
+   },
+   "T6": {
+    "net": "GND",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      35.95,
+      22.0
+     ],
+     [
+      36.068,
+      22.098
+     ],
+     [
+      35.814,
+      22.098
+     ],
+     [
+      34.798,
+      23.114
+     ],
+     [
+      27.178,
+      23.114
+     ],
+     [
+      26.162,
+      22.098
+     ]
+    ]
+   },
+   "T7": {
+    "net": "VSW",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      15.95,
+      14.0
+     ],
+     [
+      16.002,
+      13.97
+     ],
+     [
+      22.352,
+      13.97
+     ],
+     [
+      23.622,
+      12.7
+     ],
+     [
+      24.638,
+      12.7
+     ],
+     [
+      25.908,
+      13.97
+     ],
+     [
+      25.95,
+      14.0
+     ]
+    ]
+   },
+   "T8": {
+    "net": "VSW",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      35.95,
+      14.0
+     ],
+     [
+      36.068,
+      13.97
+     ],
+     [
+      34.798,
+      12.7
+     ],
+     [
+      27.432,
+      12.7
+     ],
+     [
+      26.162,
+      13.97
+     ]
+    ]
+   },
+   "T9": {
+    "net": "VSW",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      47.5,
+      17.54
+     ],
+     [
+      47.498,
+      17.526
+     ],
+     [
+      43.942,
+      13.97
+     ],
+     [
+      36.322,
+      13.97
+     ]
+    ]
+   },
+   "T10": {
+    "net": "N-BT1.+",
+    "layer": "top",
+    "w": 0.3,
+    "pts": [
+     [
+      7.0,
+      15.0
+     ],
+     [
+      7.112,
+      14.986
+     ],
+     [
+      11.176,
+      14.986
+     ],
+     [
+      14.224,
+      11.938
+     ],
+     [
+      44.45,
+      11.938
+     ],
+     [
+      47.498,
+      14.986
+     ],
+     [
+      47.5,
+      15.0
+     ]
+    ]
+   }
+  },
+  "vias": {}
+ },
+ "rules": {
+  "severity": {},
+  "waive": {},
+  "asserts": {},
+  "limits": {}
+ }
+}

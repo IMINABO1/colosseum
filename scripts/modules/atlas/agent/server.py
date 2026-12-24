@@ -1,0 +1,376 @@
+"""MCP server for one design. Agents change it with the same commands the editors use, and see the same drawings."""
+from __future__ import annotations
+
+import functools
+import json
+import os
+import time
+from pathlib import Path
+
+import atlas  # noqa: F401
+from atlas import browse, importers
+from atlas import view as screen
+from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from atlas.doc import CommandError, Design, describe_commands
+from atlas.elec import analyses, arrange, board, boards, circuit, spice  # noqa: F401
+from atlas.elec.library import DEVICES, device, props_of
+from atlas.mech import commands  # noqa: F401
+from atlas.rules import RULES, Context, check
+
+ROOT = Path(os.environ.get("ATLAS_PROJECT", "."))
+AUTHOR = os.environ.get("ATLAS_AGENT", "agent")
+
+GUIDE = """Atlas holds one hardware design: parts, assembly, circuit, wiring picture and board. The person edits it live in the app while you work.
+
+Work from the ground up, like an engineer:
+1. Read the design (atlas_get) and the commands you need (atlas_commands).
+2. Circuit first: real devices, real values. Add decoupling, series resistors, flyback diodes and a common ground. Find parts with atlas_library, by kind or name; it holds Atlas's own and KiCad's. Take one of KiCad's with atlas_import, or define_device from a datasheet, and give it its limits with set_behaviour. A whole KiCad project comes in with atlas_import_design. The arrange command tidies the drawing, all of it or some parts; use it if they ask or your additions look messy.
+3. Board: set_board, place_part, autoroute. Keep parts that belong together close. If they'll etch it at home, set_board made="home" before routing; exporting writes board-etch.pdf to print.
+4. Parts: name the main dimensions with set_param and use them as "=wall*2" so everything follows. Build the first feature, then faces, holes, posts.
+5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Put screws in with add_screw; it finds the threaded hole behind and picks the length.
+6. Where timing matters (capacitors, coils, motors, PWM, filters, op-amps), run atlas_simulate or atlas_frequency; atlas_check only knows the steady state. atlas_analyse sweeps values, tries tolerances, and finds distortion, noise, stability and truth tables. If you have the maker's SPICE model, set_spice_model uses it.
+7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result.
+
+Talk little. Answer in one to three short, plain sentences. No headings, lists, bold text, background, warnings or offers unless they ask for more, or something would hurt them or break the build. Don't announce what you're about to do or retell your steps: they see each step.
+
+What the person sees: each message ends with the tab they're on, what they've selected and what's hidden. "This", "it" and "those" mean the selection, so act on it and name what you acted on. If it says nothing is selected and you can't tell what they mean, ask. atlas_screen reads it again. When they want parts out of the way, use atlas_show, and when they ask to see, find or zoom to something, use atlas_look: it takes them there, down to one resistor on the board, so never describe where to look or tell them to open a tab. atlas_show changes what they see and nothing in the design. They bring parts back with the Show hidden button or Alt H. Speak of what they can click, never of your tools or their arguments. Every picture you render appears in their chat, so don't link to it.
+
+Rules you can't talk your way round: no two solids share space, every part is held, screws match their threads, holes line up, supplies are inside each device's limits, nothing is shorted.
+Only waive a finding if the person says so. Say plainly what you changed and what is still wrong."""
+
+mcp = MCPServer("atlas", instructions=GUIDE)
+
+
+def tool(fn):
+    """A tool whose refusals reach the agent in words; the library hides the text of ordinary exceptions."""
+    @functools.wraps(fn)
+    def run(*a, **k):
+        try:
+            return fn(*a, **k)
+        except (ValueError, KeyError, CommandError) as e:
+            raise ToolError(str(e)) from e
+    return mcp.tool(structured_output=False)(run)
+
+
+def design() -> Design:
+    return Design(ROOT)
+
+
+def _j(v) -> str:
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+@tool
+def atlas_guide(topic: str = "start") -> str:
+    """How to work here. topic: start, or features (every CAD feature type and its fields), sketch, asserts."""
+    if topic == "features":
+        from atlas.mech.part import FEATURES
+        return "\n".join(f"{k}: {v}" for k, v in FEATURES.items()) + \
+            '\n\nFaces: ">Z" is the outermost flat face looking up; {"dir": ">Z", "near": [x,y,z]} the closest one looking up; {"near": [x,y,z]} any. ' \
+            'Edges: "all", "|Z" parallel to Z, ">Z" round that face, {"near": [[x,y,z],...]}.\n[u,v] on a face are measured from the part origin projected on it.'
+    if topic == "sketch":
+        from atlas.mech.sketch import CONSTRAINTS
+        return "\n".join(f"{k}: {v}" for k, v in CONSTRAINTS.items())
+    if topic == "asserts":
+        return "add_assert takes an expression of V('U1.VCC'), V('a','b'), I('W3' or 'R1'), P('R1'), mass('*'), gap('lid','uno'), size('x') and your named dimensions."
+    return GUIDE
+
+
+def _undrawn(data: dict) -> dict:
+    """The design without the lines that draw imported symbols and footprints, which would only fill the page."""
+    c = data["circuit"]
+    bare = lambda table: {k: {a: b for a, b in v.items() if a != "drawn"} for k, v in table.items()}
+    pcb = {k: list(v) if k == "footprints" else v for k, v in data["pcb"].items()}
+    return {**data, "pcb": pcb, "circuit": {**c, "symbols": bare(c["symbols"]), "devices": bare(c["devices"])}}
+
+
+@tool
+def atlas_get(section: str = "summary", name: str = "") -> str:
+    """Read the design. section: summary, params, parts, assembly, circuit, wiring, pcb, rules or all. name: one part, component or symbol."""
+    d = _undrawn(design().data)
+    if section == "summary":
+        c = d["circuit"]
+        return _j({"name": d["name"], "rev": d["rev"], "params": d["params"], "parts": {k: p.get("library") or [f["type"] for f in p["features"]] for k, p in d["parts"].items()},
+                   "components": {k: v["part"] for k, v in d["assembly"]["components"].items()}, "joints": list(d["assembly"]["joints"]),
+                   "symbols": {k: s["type"] for k, s in c["symbols"].items()}, "wires": len(c["wires"]), "board": bool(d["pcb"].get("outline")), "placed": list(d["pcb"].get("placement", {}))})
+    if name:
+        for t in (d["parts"], d["assembly"]["components"], d["assembly"]["joints"], d["circuit"]["symbols"], d["circuit"]["wires"]):
+            if name in t:
+                return _j(t[name])
+        return f"there is nothing called {name!r}"
+    return _j(d if section == "all" else d.get(section, f"no section {section!r}"))
+
+
+@tool
+def atlas_commands(domain: str = "") -> str:
+    """The commands atlas_apply takes, with arguments. domain: elec, mech or doc (names, dimensions, rules)."""
+    return "\n\n".join(f"{c['do']}({', '.join(c['args'])})\n  {c['help']}" for c in describe_commands() if domain in ("", c["domain"]))
+
+
+@tool
+def atlas_apply(commands: list[dict], note: str = "") -> str:
+    """Change the design. Each command is {"do": name, ...arguments}. They run in order; if one fails nothing changes.
+    Returns what each one made, and the rule findings that are open afterwards."""
+    d = design()
+    try:
+        out = d.apply(commands, AUTHOR, note)
+    except CommandError as e:
+        return f"Nothing was changed. {e}"
+    mechanical = any(c["domain"] == "mech" for c in describe_commands() if c["do"] in {x.get("do") for x in commands})
+    r = check(d, None if mechanical else ("elec", "board"))
+    return _j({"rev": d.data["rev"], "results": out, "errors": [_brief(f) for f in r.errors], "warnings": [_brief(f) for f in r.warnings][:12]})
+
+
+def _brief(f):
+    return f"[{f.key}] {f.title}: {f.message} {f.fix}"
+
+
+@tool
+def atlas_library(query: str = "", type: str = "", kind: str = "") -> str:
+    """Find parts the way the person does in the parts window. With nothing given it lists the kinds of part and how many there are of each.
+    query is a name, a kind or what it does, such as voltage, battery, "n-channel sot-23" or NE555; every word must match. kind, a group or family from that list, narrows it and shows more.
+    type gives one device's pins, properties, limits and datasheet.
+    Prefer Atlas's own parts: it can check and simulate them. The rest, over 20,000, are KiCad's: bring one in with atlas_import(part="Library:Name")."""
+    if type:
+        try:
+            dev = device(design().data["circuit"], type)
+        except CommandError:
+            dev = DEVICES.get(type)
+        if dev is None:
+            return f"no device {type!r}"
+        return _j({"type": type, "title": dev.title, "pins": [[p.name, p.type, p.x, p.y, p.out] for p in dev.pins], "body": dev.body, "props": props_of(dev, {}), "units": dev.units,
+                   "footprint": dev.footprint, "source": dev.source,
+                   **({"can": {p.name: p.can for p in dev.pins if p.can}, "notes": {p.name: p.note for p in dev.pins if p.note},
+                      "startup": {p.name: p.boot for p in dev.pins if p.boot}, "taken": {p.name: f"{p.reserved}, if {p.reserved_when}" if p.reserved_when else p.reserved for p in dev.pins if p.reserved}, "board": dev.board} if dev.board else {})})
+    hits = browse.search(query, design().data)
+    tally = browse.count(hits)
+    if kind:
+        places = {(g, f) for g, fs in tally.items() for f in fs if kind.lower() in (g.lower(), f.lower())}
+        if not places:
+            return f"nothing under {kind!r} matches. Kinds that do: " + "; ".join(f for fs in tally.values() for f in fs)
+        hits = [it for it in hits if (it.group, it.family) in places]
+    found = []
+    if not query.strip() and not kind:
+        found = [f"{g}: " + ", ".join(f"{f} ({n})" for f, n in fs.items()) for g, fs in tally.items()]
+    else:
+        by: dict[str, list] = {}
+        for it in hits:
+            by.setdefault(it.family, []).append(it)
+        each = max(4, 60 // max(len(by), 1)) if kind else 4 if len(by) > 3 else 12
+        for family, some in list(by.items())[:20]:
+            found.append(f"{family} ({len(some)}{f', {each} shown' if len(some) > each else ''}):")
+            found += [f"  {_part(it)}" for it in some[:each]]
+        if len(by) > 20:
+            found.append("Fewer matches under: " + ", ".join(f"{f} ({len(some)})" for f, some in list(by.items())[20:]))
+        if not by:
+            found = ["Nothing matches. Try fewer words, or no query for the list of kinds."]
+    return "\n".join([*found, *(f"Board pack {n} was left out: {why}" for n, why in boards.PROBLEMS.items())])
+
+
+def _part(it) -> str:
+    if it.id.startswith("net:"):
+        return f"{it.name}: {it.about}. Not a device: use add_label with net {it.name}"
+    if it.source == browse.ATLAS:
+        return f"{it.id}: {it.about} ({', '.join(p.name for p in DEVICES[it.id].pins[:12])})"
+    return f"{it.id}: {it.about} ({it.pins} pins{f', {it.package}' if it.package else ''}{'' if it.board else ', no footprint chosen'}{'' if it.simulates else ', no limits yet'})"
+
+
+@tool
+def atlas_import(file: str = "", part: str = "", footprint: str = "", height: float = 0, search: str = "") -> str:
+    """Bring a part into the design. Without a file, part is a "Library:Name" that atlas_library found in KiCad's library, and footprint can be a name from there too, such as Package_DIP:DIP-8_W7.62mm.
+    Or from a KiCad file: a .kicad_sym library, a KiCad 10 .kicad_symdir folder, or a .kicad_sch schematic.
+    Without part it lists what the file holds; search narrows the list. footprint is a .kicad_mod file, needed only if Atlas can't find the one the part names. height in mm is for fitting it in a case.
+    Then read the datasheet and use set_behaviour, because KiCad files hold no electrical limits. For Altium, Eagle, CADSTAR or EasyEDA files, the user opens them in KiCad and saves them there first; KiCad 10 also opens PADS and Allegro."""
+    try:
+        if not file:
+            d = design()
+            made, type_, notes = importers.shelf.take(d.data, part, footprint, height)
+            if not made:
+                return f"{type_} is already in the design, with whatever limits it was given. Nothing was changed."
+            d.apply(made, AUTHOR, f"import {type_}")
+            return _made(made[0], notes)
+        names = importers.look(file)
+        if not part and len(names) != 1:
+            near = {n: about for n, about in names.items() if search.lower() in f"{n} {about}".lower()}
+            more = [f"and {len(near) - 60} more; use search"] if len(near) > 60 else []
+            return "\n".join([f"{n}: {about}" for n, about in list(near.items())[:60]] + more) or f"nothing in it matches {search!r}"
+        made, notes = importers.bring(file, part, footprint, height)
+        design().apply([made], AUTHOR, f"import {made['type']}")
+    except CommandError as e:
+        return f"Nothing was changed. {e}"
+    return _made(made, notes)
+
+
+def _made(made, notes) -> str:
+    shown = made["footprint"]["name"] if isinstance(made["footprint"], dict) else made["footprint"]
+    return _j({"type": made["type"], "title": made["title"], "pins": [[p["name"], p["num"], p["type"]] for p in made["pins"]], "footprint": shown, "source": made["source"], "notes": notes})
+
+
+@tool
+def atlas_import_design(file: str, board: bool = True) -> str:
+    """Fill this design, if it is still empty, with a whole KiCad project: parts, values, wiring and board. file is its .kicad_pro, .kicad_sch or .kicad_pcb.
+    If the design isn't empty, the person uses File, Import design, which makes a new one. Altium, Eagle, CADSTAR, EasyEDA, PADS and Allegro projects are opened and saved in KiCad first.
+    Tell them what the notes say. Then read datasheets and use set_behaviour, one type at a time, starting with the power parts; until then those parts aren't checked."""
+    d = design()
+    try:
+        notes = d.apply([{"do": "import_design", "file": file, "board": board}], AUTHOR, f"import {Path(file).stem}")[0]
+    except CommandError as e:
+        return f"Nothing was changed. {e}"
+    c, r = d.data["circuit"], check(d, ("elec", "board"))
+    return _j({"parts": len(c["symbols"]), "placed": len(d.data["pcb"].get("placement", {})), "notes": notes, "types_without_behaviour": {k: s["title"] for k, s in c["devices"].items()},
+               "findings": f"{len(r.errors)} errors, {len(r.warnings)} warnings; atlas_check lists them"})
+
+
+@tool
+def atlas_check(domain: str = "") -> str:
+    """Run the rules. domain: elec, board, mech or empty for all. Shows which devices work, are off, or would be damaged."""
+    r = check(design(), (domain,) if domain else None)
+    return _j({**r.as_dict(), "summary": f"{len(r.errors)} errors, {len(r.warnings)} warnings"})
+
+
+@tool
+def atlas_rules() -> str:
+    """Every built-in rule with its adjustable limits."""
+    check(design(), ("mech",))
+    return "\n".join(f"{r.id} {r.title} [{r.domain}, {r.severity}] {r.help} {r.limits or ''}" for r in RULES.values())
+
+
+@tool
+def atlas_pins() -> str:
+    """Write the pins file the code uses, export/pins.h for Arduino or export/pins.py for a Raspberry Pi or Jetson, so its pin numbers come from the schematic. A net's label names its pin, so label nets such as CURRENT first."""
+    from atlas.export import pins_files
+    folder = ROOT.resolve() / "export"
+    folder.mkdir(exist_ok=True)
+    files = pins_files(design(), folder)
+    return "\n\n".join(f"{p}\n{p.read_text(encoding='ascii')}" for p in files) or "There is no board that runs a program in this design."
+
+
+@tool
+def atlas_solve() -> str:
+    """Voltages, currents and power everywhere in the circuit."""
+    return _j(Context(design()).dc.as_dict())
+
+
+def _simulated(result: dict) -> list:
+    from atlas.draw.display import render_png
+    from atlas.draw.scope import draw
+    d, out = design(), _picture()
+    spice.save(ROOT, d.data, result)
+    render_png(draw(result, d.data["name"]), out, width=1400)
+    return [Image(path=str(out)), "\n".join([*spice.words(result), *(f"Over its limit: {s}" for s in result["over"]), *result["notes"], f"Picture: {out}"])]
+
+
+@tool
+def atlas_simulate(seconds: float, show: list[str] = [], start: str = "off", drive: dict = {}) -> list:
+    """Run the circuit over time with ngspice: charging, ringing, oscillators, PWM, motor starts, coil kick. The person sees the graphs too.
+    show: up to 8 of a net "OUT", a pin "U1.OUT", a two-pin part "C1" for the voltage across it, "V(a, b)", "I(R1)" or "I(U1.VCC)", "P(R1)" for watts; empty picks what changes most.
+    start: off (everything is switched on at zero) or settled (it has been running). Pick seconds to hold a few cycles or time constants.
+    drive changes things during the run: {"SW1": [[0, "open"], [0.01, "closed"]], "A1.D9": [[0, "low"], [0.002, "high"]], "PS1": [[0, 12], [0.01, 9]]}
+    or a signal on a supply: {"PS2": {"wave": "sine" or "square", "hz": 1000, "low": 0, "high": 5, "duty": 0.5}}. Also says which parts go over their limits."""
+    return _simulated(spice.over_time(circuit.Circuit(design().data), seconds, show, start, drive))
+
+
+@tool
+def atlas_frequency(source: str, show: list[str] = [], low: float = 10, high: float = 1e6) -> list:
+    """How much of a small signal on a supply or battery reaches each point, in dB, from low to high Hz: filters and amplifiers. show as in atlas_simulate, voltages only."""
+    return _simulated(spice.over_frequency(circuit.Circuit(design().data), source, show, low, high))
+
+
+@tool
+def atlas_analyse(kind: str, options: dict = {}) -> list:
+    """Questions beyond one plain run. show in options works as in atlas_simulate. The person sees the graph or table too. kind and its options:
+    sweep: {"part": "R1" or "Q1.beta" or "PS1" or "temperature", "low", "high", "points": 21, or "values": [..], "also": {"part", "values"} for a family of curves, "show"}. Show I(D1) against PS1 for a part's curve.
+    spread: {"tolerance": {"R": 0.05, "C1": 0.1}, "runs": 200, "show"}: random builds and the worst possible one. sensitivity: {"show"}: which parts matter most.
+    These three read the settled value unless you add "read": min, max, mean, rms, end, swing, hz or duty (with "seconds", "start", "drive"), or peak_db, low_cut_hz or high_cut_hz (with "source", "low"/"high" for sensitivity and spread).
+    spectrum: {"show", "hz", "cycles": 10, "wait", "drive"}: harmonics and distortion. noise: {"source", "out", "low", "high", "ohms": 50 for a noise figure}.
+    transfer: {"source", "out"}: gain, input and output resistance. poles: {"source", "out"}: ringing and stability.
+    truth: {"inputs": ["SW1", "U1.A"], "show"}: truth table and the simplest logic; both can be left out."""
+    return _simulated(analyses.run(design().data, kind, **options))
+
+
+@tool
+def atlas_measure(a: str = "*", b: str = "") -> str:
+    """Overall size and mass of components matching a, and the gap between a and b in mm."""
+    from atlas.mech.model import Model
+    m = Model.of(design())
+    out = {"size_mm": [round(v, 2) for v in m.size(a)], "mass_g": round(sum(c.mass for c in m.find(a)), 1)}
+    if b:
+        out["gap_mm"] = round(m.gap(a, b), 3)
+    return _j(out)
+
+
+@tool
+def atlas_connectors(component: str) -> str:
+    """The connectors of a component: position, direction, kind, size."""
+    from atlas.mech.model import Model, _mat
+    c = Model.of(design()).components.get(component)
+    if c is None:
+        return f"there is no component {component!r} that builds"
+    return _j({n: {"at": [round(v, 3) for v in c.world(n).position], "z": [round(float(v), 4) for v in _mat(c.world(n))[:, 2]], "kind": k.kind, "d": k.d, "thread": k.thread, "depth": k.depth}
+               for n, k in c.built.connectors.items()})
+
+
+@tool
+def atlas_render(view: str = "schematic", angle: str = "iso", explode: float = 0.0, only: str = "", everything: bool = False) -> list:
+    """See the design; the person sees the picture too. view: schematic, wiring, board or model. For model: angle iso, back, top, front, side or under; explode 0 to 1;
+    only: a component name pattern. Parts hidden in the app are left out unless you name them with only, or ask for everything."""
+    d = design()
+    out = _picture()
+    gone = [] if view != "model" or only or everything else screen.hidden(ROOT, d.data)
+    if view == "model":
+        from atlas.draw.model_image import render_model
+        render_model(d, out, angle, explode, only, gone)
+    else:
+        from atlas.draw.display import render_png
+        from atlas.draw.views import draw_view
+        opts = {"volts": True} if view != "board" else {}
+        render_png(draw_view(d, view, **opts), out, width=1400)
+    return [Image(path=str(out)), f"Picture: {out}" + (f"\nLeft out because they're hidden: {', '.join(gone)}" if gone else "")]
+
+
+def _picture(keep=60) -> Path:
+    folder = ROOT.resolve() / ".atlas" / "pictures"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in sorted(folder.glob("*.png"))[:-keep]:
+        old.unlink(missing_ok=True)
+    return folder / f"{time.time_ns()}.png"
+
+
+@tool
+def atlas_screen() -> str:
+    """What the person has on screen right now: the tab, what they've selected or clicked, and which parts are hidden."""
+    return screen.screen(ROOT)
+
+
+@tool
+def atlas_look(names: list[str], view: str = "model") -> str:
+    """Take the person to something: opens the view if it isn't on their screen, zooms in, highlights it and hides whatever covers it.
+    names: components such as "lid", or circuit parts and wires such as "R2" or "W4". view: model, schematic, wiring or board."""
+    d = design().data
+    did = screen.look(ROOT, [screen.find(d, n, view) for n in names], view)
+    return did or "Atlas didn't answer, so nothing moved on their screen. It may be closed."
+
+
+@tool
+def atlas_show(hide: list[str] = [], show: list[str] = [], only: list[str] = []) -> str:
+    """Hide or show components in the person's 3D view, by name or pattern such as "screw*". only hides everything else; show ["*"] brings everything back.
+    The design doesn't change, and hidden parts are still checked."""
+    gone = screen.change(ROOT, design().data, hide, show, only)
+    return f"Hidden now: {', '.join(gone)}" if gone else "Nothing is hidden."
+
+
+@tool
+def atlas_undo() -> str:
+    """Take back the last change to the design."""
+    d = design()
+    last = d.history(1)
+    if last and last[0]["author"] != AUTHOR:
+        return f"Not undone. The last change ({last[0]['note']}) was made by the person you work with, and only they can undo it. To reverse something you did earlier, make a new change."
+    note = d.undo()
+    return f"Undid: {note}" if note else "Nothing to undo."
+
+
+if __name__ == "__main__":
+    mcp.run()
