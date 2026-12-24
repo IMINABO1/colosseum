@@ -303,9 +303,9 @@ def rows(layout, group):
     return any_
 
 
-def paragraphs(layout, context, text, icon="NONE", drop=0):
+def paragraphs(layout, context, text, icon="NONE", drop=0, wide=None):
     k = context.preferences.system.ui_scale
-    n = max(18, int((context.region.width - 50 * k) / (6.6 * k)) - drop)
+    n = max(18, int(((wide or context.region.width) - 50 * k) / (6.6 * k)) - drop)
     col = layout.column(align=True)
     col.scale_y = .8
     for i, line in enumerate(textwrap.wrap(text, n)):
@@ -427,41 +427,59 @@ class PartsPanel(Side):
                 op.tag = f"joint:{k}"
 
 
+def list_checks(la, context, wide=None):
+    """What the rules found, with buttons to go there. wide is in pixels, for when it isn't in a side panel."""
+    r = S.report
+    if r is None:
+        return
+    n, w = len(r.errors), len(r.warnings)
+    top = la.row()
+    top.label(text=f"{n} problem{'s' * (n != 1)}, {w} warning{'s' * (w != 1)}" if n or w else "Every rule passes", icon="CANCEL" if n else "ERROR" if w else "CHECKMARK")
+    if wide:
+        shut = top.row()
+        shut.alignment = "RIGHT"
+        shut.operator("atlas.close_checks", text="Close", icon="X")
+    if S.stale:
+        la.label(text="Checking the assembly…", icon="SORTTIME")
+    if came := S.data.get("imported"):
+        b = la.box()
+        top = b.row()
+        top.label(text=f"Imported from {came['from']}", icon="IMPORT")
+        top.operator("atlas.dismiss_notes", text="", icon="X")
+        for note in came["notes"]:
+            paragraphs(b, context, note, "DOT", 3, wide)
+    for f in r.findings:
+        if f.waived:
+            continue
+        b = la.box()
+        top = b.row()
+        top.label(text=f.title, icon=ICONS.get(f.severity, "INFO"))
+        op = top.operator("atlas.show_finding", text="", icon="VIEWZOOM")
+        op.key = f.key
+        top.operator("atlas.accept", text="", icon="CHECKBOX_DEHLT").key = f.key
+        paragraphs(b, context, f.message, wide=wide)
+        if f.fix:
+            paragraphs(b, context, f.fix, "FORWARD", 3, wide)
+    waived = [f for f in r.findings if f.waived]
+    if waived:
+        la.label(text=f"{len(waived)} accepted by you")
+        for f in waived:
+            la.label(text=f"{f.title}: {f.waived}", icon="CHECKBOX_HLT")
+
+
 class ChecksPanel(Side):
     bl_label, bl_category, bl_order = "Checks", "Checks", 0
 
     def draw(self, context):
-        la, r = self.layout, S.report
-        if r is None:
-            return
-        n, w = len(r.errors), len(r.warnings)
-        la.label(text=f"{n} problem{'s' * (n != 1)}, {w} warning{'s' * (w != 1)}" if n or w else "Every rule passes", icon="CANCEL" if n else "ERROR" if w else "CHECKMARK")
-        if S.stale:
-            la.label(text="Checking the assembly…", icon="SORTTIME")
-        if came := S.data.get("imported"):
-            b = la.box()
-            top = b.row()
-            top.label(text=f"Imported from {came['from']}", icon="IMPORT")
-            top.operator("atlas.dismiss_notes", text="", icon="X")
-            for note in came["notes"]:
-                paragraphs(b, context, note, "DOT", 3)
-        for f in r.findings:
-            if f.waived:
-                continue
-            b = la.box()
-            top = b.row()
-            top.label(text=f.title, icon=ICONS.get(f.severity, "INFO"))
-            op = top.operator("atlas.show_finding", text="", icon="VIEWZOOM")
-            op.key = f.key
-            top.operator("atlas.accept", text="", icon="CHECKBOX_DEHLT").key = f.key
-            paragraphs(b, context, f.message)
-            if f.fix:
-                paragraphs(b, context, f.fix, "FORWARD", 3)
-        waived = [f for f in r.findings if f.waived]
-        if waived:
-            la.label(text=f"{len(waived)} accepted by you")
-            for f in waived:
-                la.label(text=f"{f.title}: {f.waived}", icon="CHECKBOX_HLT")
+        list_checks(self.layout, context)
+
+
+class ATLAS_PT_problems(bpy.types.Panel):
+    bl_idname, bl_label = "ATLAS_PT_problems", "Checks"
+    bl_space_type, bl_region_type, bl_options, bl_ui_units_x = "TOPBAR", "HEADER", {"INSTANCED"}, 22
+
+    def draw(self, context):
+        list_checks(self.layout, context, self.bl_ui_units_x * 20 * context.preferences.system.ui_scale)
 
 
 def _pair(cls, idname):
@@ -765,8 +783,16 @@ class ATLAS_OT_open_checks(bpy.types.Operator):
     bl_idname, bl_label, bl_options = "atlas.open_checks", "Checks", {"INTERNAL"}
 
     def execute(self, context):
-        show_tab("Checks")
-        return {"FINISHED"}
+        # The side panel isn't there on every tab, and may be closed.
+        return bpy.ops.wm.call_panel(name=ATLAS_PT_problems.bl_idname, keep_open=False)
+
+
+class ATLAS_OT_close_checks(bpy.types.Operator):
+    """Close this list. Esc does the same"""
+    bl_idname, bl_label, bl_options = "atlas.close_checks", "Close", {"INTERNAL"}
+
+    def execute(self, context):
+        return {"FINISHED"}     # pressing any button in the list closes it
 
 
 class ATLAS_OT_accept(bpy.types.Operator):
@@ -1107,9 +1133,9 @@ def topbar(self, context):
 _old_node_header = None
 _hidden: list = []
 _saved: list = []
-CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_open_checks,
+CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_open_checks, ATLAS_OT_close_checks,
            ATLAS_OT_accept, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_face]
-PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks")]
+PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), ATLAS_PT_problems]
 
 
 def _swap(cls, fn):

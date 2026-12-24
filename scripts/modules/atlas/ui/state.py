@@ -44,6 +44,7 @@ class State:
         self.scope: dict | None = None  # the last simulation, whoever ran it
         self._scope_at = 0
         self.scope_pane = None
+        self.scope_span: tuple[float, float] | None = None      # the part of the graphs on screen, None for all of it
         self.scope_mouse: float | None = None
         self.simulating: threading.Thread | None = None
         self.arranging: threading.Thread | None = None
@@ -212,7 +213,7 @@ class State:
             return False
         if at == self._scope_at:
             return False
-        self._scope_at, self.scope = at, spice.load(self.design.root)
+        self._scope_at, self.scope, self.scope_span = at, spice.load(self.design.root), None
         self.drawings.pop("scope", None)
         return True
 
@@ -345,9 +346,10 @@ class State:
     def drawing(self, view: str):
         o = self.opts
         if view == "scope":
-            if self.drawings.get(view, (None,))[0] != (self.version, self.scope_pane):
+            key = (self.version, self.scope_pane, self.scope_span)
+            if self.drawings.get(view, (None,))[0] != key:
                 from ..draw import scope
-                self.drawings[view] = ((self.version, self.scope_pane), scope.draw(self.scope, self.data["name"], bool(self.scope) and spice.stale(self.data, self.scope), self.scope_pane))
+                self.drawings[view] = (key, scope.draw(self.scope, self.data["name"], bool(self.scope) and spice.stale(self.data, self.scope), self.scope_pane, self.scope_span))
             return self.drawings[view][1]
         sel = tuple(self.selected) + tuple(f"part:{t[7:]}" for t in self.selected if t.startswith("symbol:")) + \
             tuple(f"symbol:{t[5:]}" for t in self.selected if t.startswith("part:"))

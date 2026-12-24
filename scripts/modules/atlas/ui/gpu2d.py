@@ -53,6 +53,32 @@ void main() {
 class Mesh:
     def __init__(self):
         self.pos, self.nrm, self.wid, self.col = [], [], [], []
+        self.done = []          # finished stretches as arrays, in painting order
+
+    def _close(self):
+        if self.pos:
+            self.done.append(tuple(np.array(v, np.float32) for v in (self.pos, self.nrm, self.wid, self.col)))
+            self.pos, self.nrm, self.wid, self.col = [], [], [], []
+
+    def _long_line(self, pts, w, c, joints):
+        """The same shapes as line(), worked out all at once: a graph has thousands of points and is drawn again at every step of a zoom."""
+        self._close()
+        p = np.array(pts, np.float64)
+        way = np.diff(p, axis=0)
+        far = np.hypot(way[:, 0], way[:, 1])
+        a, b, way = p[:-1][far > 1e-9], p[1:][far > 1e-9], way[far > 1e-9] / far[far > 1e-9, None]
+        n = np.stack([-way[:, 1], way[:, 0]], 1)
+        side = np.array([1, -1, 1, 1, -1, -1], np.float32)
+        pos, nrm = np.stack([a, a, b, b, a, b], 1).reshape(-1, 2), (n[:, None] * side[None, :, None]).reshape(-1, 2)
+        wid = np.stack([np.full(len(pos), w), np.tile(side, len(a))], 1)
+        if joints and w > 0 and c[3] > .9:
+            turn = 2 * np.pi * np.arange(11) / 10
+            ring = np.stack([np.cos(turn), np.sin(turn)], 1) * w / 2
+            fans = p[:, None] + np.stack([np.zeros((10, 2)), ring[:-1], ring[1:]], 1).reshape(1, 30, 2)
+            pos = np.concatenate([pos, fans.reshape(-1, 2)])
+            nrm = np.concatenate([nrm, np.zeros((len(p) * 30, 2))])
+            wid = np.concatenate([wid, np.tile([-1.0, 0.0], (len(p) * 30, 1))])
+        self.done.append(tuple(v.astype(np.float32) for v in (pos, nrm, wid, np.tile(c, (len(pos), 1)))))
 
     def _quad(self, a, b, n, w, c):
         P, m = self.pos, (-n[0], -n[1])
@@ -63,6 +89,8 @@ class Mesh:
             self.col.append(c)
 
     def line(self, pts, w, c, joints=True):
+        if len(pts) > 64:
+            return self._long_line(pts, w, c, joints)
         for a, b in zip(pts, pts[1:]):
             d = math.dist(a, b)
             if d > 1e-9:
@@ -110,10 +138,10 @@ class Mesh:
             self.poly(ring, o.color, o.edge, o.w)
 
     def batch(self):
-        if not self.pos:
+        self._close()
+        if not self.done:
             return None
-        f = lambda v: np.array(v, np.float32)
-        return batch_for_shader(shader(), "TRIS", {"pos": f(self.pos), "nrm": f(self.nrm), "wid": f(self.wid), "color": f(self.col)})
+        return batch_for_shader(shader(), "TRIS", dict(zip(("pos", "nrm", "wid", "color"), map(np.concatenate, zip(*self.done)))))
 
 
 def _convex(pts):
@@ -162,6 +190,7 @@ class View:
     def __init__(self):
         self.k = 0.0
         self.cx = self.cy = 0.0
+        self.scroll = self.beyond = 0.0       # graphs only: pixels scrolled down, and how many there are to scroll
         self.anim = None
 
     def to_px(self, region, p):

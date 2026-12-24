@@ -119,9 +119,8 @@ def linked() -> bool:
 
 
 def playhead(drawing) -> float | None:
-    """Where the moment on screen is along the graphs."""
-    strips = getattr(drawing, "strips", None)
-    return min(_play["now"] / film()["at"][-1], 1) * strips[0][4] if strips and _play["on"] and linked() else None
+    """The moment on screen, if the graphs show it too."""
+    return min(_play["now"], film()["at"][-1]) if getattr(drawing, "axis", None) and _play["on"] and linked() else None
 
 
 def on_screen() -> tuple[dict, str]:
@@ -431,7 +430,7 @@ class ATLAS_OT_scrub(bpy.types.Operator):
     def _to(self, context, event):
         from .edit2d import view_for
         x = view_for(context.area).to_unit(context.region, event.mouse_region_x, event.mouse_region_y)[0]
-        set_time(None, x / S.drawing("scope").strips[0][4] * film()["at"][-1])
+        set_time(None, S.drawing("scope").axis.value(x))
 
     @while_shown
     def modal(self, context, event):

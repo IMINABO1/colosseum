@@ -20,6 +20,8 @@ T0 = time.time()
 over: Drawing | None = None
 hint = ""
 BLUE = rgb("#2f7cf6")
+BAR, SCALE_INK = rgb("#5b6575"), rgb("#8b94a3")
+NOTCH = 1 / .925     # how much closer one step of the wheel goes, as in Blender's video editor
 
 
 def view_for(area) -> View:
@@ -43,26 +45,80 @@ def draw():
         return
     v = view_for(ctx.area)
     if kind == "scope":
+        from ..draw.scope import least
+        wide, tall, _ = _room(region)
         unit = 3.8 * ctx.preferences.system.ui_scale
-        pane = round((region.width - gpu2d._overlap(region) - 80) / unit, 1), round((region.height - 80) / unit, 1)
+        unit *= max(min(tall / unit / max(least(S.scope), 1), 1), .72)      # a little smaller before anything has to be scrolled to
+        pane = round(wide / unit, 1), round(tall / unit, 1)
         if pane != getattr(v, "pane", None):
             v.pane, v.k = pane, 0
         S.scope_pane = pane
     d = S.drawing(kind)
-    if not v.k:
+    if kind == "scope" and hasattr(d, "axis"):
+        _place_graphs(region, v, d, unit)
+    elif not v.k:
         v.fit(region, d.box() or (0, 0, 40, 25))
     extra = over if over and getattr(over, "area", None) == ctx.area.as_pointer() else _hover(d)
     reading = None
     if kind == "scope":
         from ..draw.scope import cursor
         from . import motion
-        at = motion.playhead(d) if ctx.workspace.name == motion.TAB else None
-        if (at is not None or S.scope_mouse is not None) and (got := cursor(S.scope, d, S.scope_mouse if at is None else at)):
+        playing = at = motion.playhead(d) if ctx.workspace.name == motion.TAB else None
+        if at is None and S.scope_mouse is not None and hasattr(d, "axis") and 0 <= S.scope_mouse <= d.axis.wide:
+            at = d.axis.value(S.scope_mouse)
+        if at is not None and (got := cursor(S.scope, d, at)):
             extra, reading = got
-            if at is not None:
+            if playing is not None:
                 reading += "    Drag to move through time. Space plays."
     gpu2d.paint(region, v, d, time.time() - T0, extra)
+    if kind == "scope" and hasattr(d, "axis"):
+        _edges(region, v, d)
     _status(region, kind, reading)
+
+
+def _room(region) -> tuple[float, float, float]:
+    """Width and height there is for graphs, and how high up they start: over the bar and the line of text at the bottom."""
+    s = bpy.context.preferences.system.ui_scale
+    foot = 12 + 22 * s
+    return region.width - gpu2d._overlap(region) - 40 * s, max(region.height - foot - 8 * s, 20), foot
+
+
+def _place_graphs(region, v, d, unit):
+    """Graphs keep their size when you zoom: only the part of the scale they show changes. Strips that don't fit are scrolled to."""
+    x0, y0, x1, y1 = d.box()
+    side = gpu2d._overlap(region)
+    wide, tall, foot = _room(region)
+    v.k = min(unit, wide / (x1 - x0))
+    v.beyond = max((y1 - y0) * v.k - tall, 0)
+    if v.beyond < 2:
+        v.beyond = 0
+    v.scroll = min(max(v.scroll, 0), v.beyond)
+    v.cx = (x0 + x1) / 2 + side / 2 / v.k
+    v.cy = y1 - (foot + tall - region.height / 2 + v.scroll) / v.k
+
+
+def _edges(region, v, d):
+    """The numbers of the bottom scale when it is scrolled out of sight, and thin bars that show which part you are looking at."""
+    ax, s = d.axis, bpy.context.preferences.system.ui_scale
+    left, right = v.to_px(region, (0, 0))[0], v.to_px(region, (ax.wide, 0))[0]
+    _, tall, foot = _room(region)
+    if v.beyond:
+        size = 1.7 * v.k * 1.35
+        gpu2d.box(region, 0, 0, region.width, foot + size, d.bg)
+        gpu2d.box(region, 0, foot + tall, region.width, region.height - foot - tall, d.bg)
+        for x, text in d.scale:
+            gpu2d.draw_text(v.to_px(region, (x, 0))[0], foot + size * .8, text, size, SCALE_INK, "c", "t")
+        seen = tall * tall / (tall + v.beyond)
+        gpu2d.box(region, region.width - gpu2d._overlap(region) - 6 * s, foot + (tall - seen) * (1 - v.scroll / v.beyond), 3 * s, seen, BAR, None, 1.5 * s)
+    if not ax.whole:
+        per = (right - left) / (ax.high - ax.low)
+        gpu2d.box(region, left, foot - 5 * s, right - left, 3 * s, fade(BAR, .3), None, 1.5 * s)
+        gpu2d.box(region, left + (ax.lo - ax.low) * per, foot - 5 * s, max((ax.hi - ax.lo) * per, 6 * s), 3 * s, BAR, None, 1.5 * s)
+
+
+def _graphs(context):
+    """The bottom scale of the graphs under the mouse, or None for a drawing or a table, which zoom like a picture."""
+    return getattr(S.drawing("scope"), "axis", None) if view_of(context) == "scope" else None
 
 
 def _hover(d):
@@ -88,7 +144,7 @@ def _status(region, kind, reading=None):
         "schematic": "Drag a part to move it. Drag from a pin to wire it. Shift A adds a device, R rotates, X deletes, E edits.",
         "wiring": "Drag a part to move it on the bench. Drag from a terminal to wire it.",
         "board": "Drag a part to move it. T draws a track, R rotates, X deletes.",
-        "scope": "Move the mouse over a graph to read it. Wheel zooms, middle button drags, Home shows all."}[kind]
+        "scope": "Move the mouse over a graph to read it. Wheel zooms in on it, middle button drags, Home shows all."}[kind]
     gpu2d.draw_text(14, 12, line, 13 * bpy.context.preferences.system.ui_scale, ink)
     msg, bad, at = S.message
     if msg and time.time() - at < (9 if bad else 4) and not (kind == "scope" and bpy.context.workspace.name == "Simulation"):      # the 3D view above says it
@@ -173,8 +229,18 @@ class ATLAS_OT_view_zoom(bpy.types.Operator):
             dy = event.mouse_y - event.mouse_prev_y
             chat.scroll(-dy / 40 if event.type == "TRACKPADPAN" else 1 if self.factor > 1 else -1)
         else:
-            f = 1.01 ** (event.mouse_x - event.mouse_prev_x) if event.type == "TRACKPADZOOM" else self.factor
-            view_for(context.area).zoom(context.region, event.mouse_region_x, event.mouse_region_y, f)
+            v, pinch = view_for(context.area), event.type == "TRACKPADZOOM"
+            f = 1.01 ** (event.mouse_x - event.mouse_prev_x) if pinch else self.factor
+            if (ax := _graphs(context)) is None:
+                v.zoom(context.region, event.mouse_region_x, event.mouse_region_y, f)
+            elif v.k:
+                step, up = 40 * context.preferences.system.ui_scale, 1 if f > 1 else -1
+                if event.ctrl and not pinch:
+                    S.scope_span = ax.moved(-up * step / v.k)
+                elif event.shift and not pinch:
+                    v.scroll -= up * step
+                else:
+                    S.scope_span = ax.zoomed(v.to_unit(context.region, event.mouse_region_x, 0)[0], f if pinch else NOTCH ** up)
         context.area.tag_redraw()
         return {"FINISHED"}
 
@@ -208,26 +274,37 @@ class ATLAS_OT_view_pan(Looks, bpy.types.Operator):
 
     def invoke(self, context, event):
         if event.type == "TRACKPADPAN":
-            v = view_for(context.area)
-            v.cx += (event.mouse_prev_x - event.mouse_x) / v.k
-            v.cy += (event.mouse_prev_y - event.mouse_y) / v.k
-            context.area.tag_redraw()
+            self._by(context, event.mouse_x - event.mouse_prev_x, event.mouse_y - event.mouse_prev_y)
             return {"FINISHED"}
         self.last = event.mouse_x, event.mouse_y
+        self.closer = event.mouse_region_x if event.ctrl and _graphs(context) else None
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
 
     @while_shown
     def modal(self, context, event):
         if event.type == "MOUSEMOVE":
-            v = view_for(context.area)
-            v.cx -= (event.mouse_x - self.last[0]) / v.k
-            v.cy -= (event.mouse_y - self.last[1]) / v.k
+            self._by(context, event.mouse_x - self.last[0], event.mouse_y - self.last[1])
             self.last = event.mouse_x, event.mouse_y
-            context.area.tag_redraw()
         elif event.value == "RELEASE":
             return {"FINISHED"}
         return {"RUNNING_MODAL"}
+
+    closer = None       # where a drag that zooms began
+
+    def _by(self, context, dx, dy):
+        v, ax = view_for(context.area), _graphs(context)
+        if not v.k:
+            return
+        if ax is None:
+            v.cx -= dx / v.k
+            v.cy -= dy / v.k
+        elif self.closer is not None:
+            S.scope_span = ax.zoomed(v.to_unit(context.region, self.closer, 0)[0], 1.01 ** dx)
+        else:
+            S.scope_span = ax.moved(-dx / v.k)
+            v.scroll += dy
+        context.area.tag_redraw()
 
 
 class ATLAS_OT_view_all(Looks, bpy.types.Operator):
@@ -235,6 +312,10 @@ class ATLAS_OT_view_all(Looks, bpy.types.Operator):
     bl_idname, bl_label = "atlas.view_all", "Show all"
 
     def execute(self, context):
+        if _graphs(context):
+            S.scope_span, view_for(context.area).scroll = None, 0
+            context.area.tag_redraw()
+            return {"FINISHED"}
         region = next(r for r in context.area.regions if r.type == "WINDOW")
         view_for(context.area).fit(region, S.drawing(view_of(context)).box() or (0, 0, 40, 25))
         context.area.tag_redraw()
