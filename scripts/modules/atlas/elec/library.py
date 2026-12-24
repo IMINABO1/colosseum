@@ -483,7 +483,14 @@ def check_spec(spec: dict, type_: str):
         if m[0] == "LOGIC":
             from .logic import CHIPS, chip
             ins, outs, name = args[2:]
-            if name not in CHIPS or not all(isinstance(x, (list, tuple)) for x in (ins, outs)) or (len(ins), len(outs)) != (len(chip(name).ins), len(chip(name).outs)):
+            if isinstance(name, str) and "\n" in name:
+                try:
+                    chip(name)
+                except ValueError as e:
+                    raise CommandError(f"these gates can't be read: {e}") from None
+            elif name not in CHIPS:
+                name = None
+            if name is None or not all(isinstance(x, (list, tuple)) for x in (ins, outs)) or (len(ins), len(outs)) != (len(chip(name).ins), len(chip(name).outs)):
                 raise CommandError(f"LOGIC takes VCC, GND, a list of inputs, a list of outputs and one of {', '.join(f'{c} ({len(chip(c).ins)} in, {len(chip(c).outs)} out)' for c in CHIPS)}")
             used, args = [*args[:2], *ins, *outs], args[:2]
         for p in used:

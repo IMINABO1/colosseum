@@ -53,10 +53,14 @@ def draw():
         v.fit(region, d.box() or (0, 0, 40, 25))
     extra = over if over and getattr(over, "area", None) == ctx.area.as_pointer() else _hover(d)
     reading = None
-    if kind == "scope" and S.scope_mouse is not None:
+    if kind == "scope":
         from ..draw.scope import cursor
-        if got := cursor(S.scope, d, S.scope_mouse):
+        from . import motion
+        at = motion.playhead(d) if ctx.workspace.name == motion.TAB else None
+        if (at is not None or S.scope_mouse is not None) and (got := cursor(S.scope, d, S.scope_mouse if at is None else at)):
             extra, reading = got
+            if at is not None:
+                reading += "    Drag to move through time. Space plays."
     gpu2d.paint(region, v, d, time.time() - T0, extra)
     _status(region, kind, reading)
 
@@ -87,7 +91,7 @@ def _status(region, kind, reading=None):
         "scope": "Move the mouse over a graph to read it. Wheel zooms, middle button drags, Home shows all."}[kind]
     gpu2d.draw_text(14, 12, line, 13 * bpy.context.preferences.system.ui_scale, ink)
     msg, bad, at = S.message
-    if msg and time.time() - at < (9 if bad else 4):
+    if msg and time.time() - at < (9 if bad else 4) and not (kind == "scope" and bpy.context.workspace.name == "Simulation"):      # the 3D view above says it
         s = 13 * bpy.context.preferences.system.ui_scale
         import blf
         blf.size(0, s)

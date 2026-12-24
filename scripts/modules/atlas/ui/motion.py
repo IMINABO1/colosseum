@@ -1,6 +1,7 @@
 """Simulating how the assembly moves, playing it on its own tab, and the surroundings it moves in."""
 from __future__ import annotations
 
+import atexit
 import bisect
 import re
 import time
@@ -11,6 +12,7 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 from mathutils import Matrix, Quaternion, Vector
 
+from ..doc import CommandError
 from ..elec.library import fmt, in_words, parse_value
 from ..mech import motion
 from ..mech.commands import _members
@@ -18,9 +20,10 @@ from ..mech.model import MATERIALS
 from ..mech.surroundings import DEFAULT, MEDIA, PLACES, edits, fluid, surroundings
 from . import scene
 from .edit3d import framing
-from .state import S, redraw
+from .state import S, on_canvas, redraw, view_of, while_shown
 
 TAB = "Simulation"
+_keys: list = []
 HOLD = 3.0      # seconds the last frame stays before it starts again
 SPEEDS = ((.001, "1000× slower"), (.01, "100× slower"), (.05, "20× slower"), (.1, "10× slower"), (.25, "4× slower"), (.5, "Half speed"), (1, "Real speed"), (2, "2× faster"), (5, "5× faster"), (10, "10× faster"))
 VIEWS = [("follow", "Follow", "Keep one thing in the middle, then show where every piece ended up"), ("all", "All pieces", "Keep every piece in view"), ("still", "Still", "Leave the view alone")]
@@ -77,6 +80,83 @@ def get_time(_) -> float:
 def set_time(_, value):
     if (got := film()) and _play["on"]:
         _play["paused"], _play["now"] = True, min(max(value, 0.0), got["at"][-1])
+
+
+def touched(self, context):
+    redraw()
+
+
+def _picked() -> str | None:
+    """The fragment that was selected last."""
+    kind, k = S.active or ("", "")
+    got = film() if kind == "fragment" else None
+    return k if got and k in got["pieces"] else None
+
+
+def get_name(_) -> str:
+    k = _picked()
+    return film()["pieces"][k]["name"] if k else ""
+
+
+def set_name(_, value):
+    k, got = _picked(), film()
+    if not k:
+        return
+    try:
+        motion.rename(S.design.root, S.data, got["pieces"][k]["name"], value)
+    except (CommandError, OSError) as e:
+        return S.say(str(e), True)
+    # The film on screen is the same one but for the name, so it plays on.
+    got["pieces"][k]["name"] = value.strip()
+    _play["read"] = (S.design.root / ".atlas" / motion.FILE).stat().st_mtime_ns, S.design.root
+    redraw()
+
+
+def linked() -> bool:
+    """Whether the graphs show the movement that is on screen."""
+    got = film()
+    return bool(got and S.scope and S.scope["kind"] == "motion" and abs(S.scope["x"]["high"] - got["at"][-1]) < .01)
+
+
+def playhead(drawing) -> float | None:
+    """Where the moment on screen is along the graphs."""
+    strips = getattr(drawing, "strips", None)
+    return min(_play["now"] / film()["at"][-1], 1) * strips[0][4] if strips and _play["on"] and linked() else None
+
+
+def on_screen() -> tuple[dict, str]:
+    """For the assistant: what each selected fragment is, and the moment of the simulation that is shown."""
+    got = film()
+    if got is None:
+        return {}, ""
+    mine = {t[9:] for t in S.selected if t.startswith("fragment:")}
+    words = {f"fragment:{x['id']}": "fragment " + motion.in_short(x) for x in motion.fragments(got) if x["id"] in mine} if mine else {}
+    words |= {f"fragment:{k}": f"fragment {got['pieces'][k]['name']}, which broke again later" for k in mine if f"fragment:{k}" not in words}
+    if not _play["on"]:
+        return words, ""
+    end = fmt(got["at"][-1], "s")
+    return words, f"The simulation is {'playing' if playing() else 'held at ' + fmt(min(_play['now'], got['at'][-1]), 's')}, of {end} in all."
+
+
+def visit(k: str) -> str:
+    """Take them to a fragment, where it ended up."""
+    got = film()
+    win = bpy.context.window or bpy.context.window_manager.windows[0]
+    if win.workspace.name != TAB:
+        win.workspace = bpy.data.workspaces[TAB]
+    _play.update(paused=True, now=got["at"][-1])
+    gone = got["frames"].get(k, [None])[-1] is None
+    if gone:
+        _play["now"] = got["pieces"][k]["from"]
+    _watch(k)
+    return f"Selected {got['pieces'][k]['name']} on the {TAB} tab, zoomed in to it and paused {'where it broke off, because it broke again later' if gone else 'at the end'}."
+
+
+def _watch(k: str | None):
+    _play["target"] = k
+    _closer(_size(film(), k) if k else 1.0)
+    S.opts.play_view = "follow"
+    redraw()
 
 
 def review(self, context):
@@ -194,15 +274,23 @@ def tick():
     n = k + 1 if k + 1 < len(at) and at[k + 1] not in got["drops_at"] else k
     part = (now - at[k]) / (at[n] - at[k]) if at[n] > at[k] else 0.0
     where = {c: _between(f[k], f[n], part) for c, f in got["frames"].items()}
+    bends = {b["id"]: b for b in got.get("bends", ()) if b["t"] <= now}
+    if now != _play.get("drawn"):
+        _play["drawn"] = now
+        for win in bpy.context.window_manager.windows:
+            for a in win.screen.areas:
+                if a.type == "NODE_EDITOR" and a.spaces.active.tree_type == "AtlasScopeTree":
+                    a.tag_redraw()
     f = got["follow"]
     if not f:
-        scene.pose(where)
+        scene.pose(where, bends)
         return scene.moment(now, None, [])
     spot = [a + (b - a) * part for a, b in zip(f["path"][k], f["path"][n])]
     middle = Vector(spot[:3])
     lumps = _play["lumps"] = _lumps(got, now, where, middle)
-    scene.pose(_apart(got, where, middle, now) if S.opts.play_explode else where)
-    target = lumps.get(_play["target"], (None, None, middle))[2]
+    scene.pose(_apart(got, where, middle, now) if S.opts.play_explode else where, bends)
+    k = _play["target"]
+    target = where[k] @ _play["middles"][k] if where.get(k) else middle
     resting = not _play["paused"] and _play["now"] > end and lumps and _play["target"] is None
     if S.opts.play_view == "all" or S.opts.play_view == "follow" and resting:
         _widen([middle, *(at for _, _, at, _ in lumps.values())], _play["size"])
@@ -210,7 +298,7 @@ def tick():
         _widen(None)
         if _play["far"] or _play["target"]:
             _follow(target - Vector(f["home"]))
-    scene.moment(now, middle, _words(got, now, spot), [(at, f"{c.partition(' (')[0].removeprefix('piece of ')}, {far}", trail) for c, far, at, trail in lumps.values()])
+    scene.moment(now, middle, _words(got, now, spot), [(at, f"{c.partition(' (')[0]}, {far}", trail) for c, far, at, trail in lumps.values()])
 
 
 def _lumps(got, now, where, middle) -> dict:
@@ -228,7 +316,7 @@ def _lumps(got, now, where, middle) -> dict:
 
 
 def _called(got, k) -> str:
-    return f"piece of {got['pieces'][k]['of']}" if k in got["pieces"] else k
+    return got["pieces"][k]["name"] if k in got["pieces"] else k
 
 
 def _trail(got, k, now, spot) -> list[Vector]:
@@ -311,13 +399,56 @@ class ATLAS_OT_watch(bpy.types.Operator):
     id: StringProperty()
 
     def execute(self, context):
-        _play["target"] = self.id or None
-        _closer(_size(film(), self.id) if self.id else 1.0)
-        S.opts.play_view = "follow"
         got = film()
-        if self.id and got and _play["now"] < got["loose"][self.id][0]:
-            _play["now"] = got["loose"][self.id][0]
-        redraw()
+        if self.id and got:
+            _play["now"] = max(_play["now"], got["loose"].get(self.id, (0,))[0], got["pieces"].get(self.id, {}).get("from", 0))
+            S.choose([scene.tag({"atlas_piece": self.id})])
+        elif not self.id:
+            S.choose(())
+        _watch(self.id or None)
+        return {"FINISHED"}
+
+
+class ATLAS_OT_scrub(bpy.types.Operator):
+    """Go to this moment of the simulation"""
+    bl_idname, bl_label, bl_options = "atlas.scrub", "Move through time", {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and view_of(context) == "scope" and context.workspace.name == TAB and _play["on"] and linked()
+
+    def leave(self, context):
+        _play["paused"] = self.paused
+
+    def invoke(self, context, event):
+        if not on_canvas(context, event):
+            return {"PASS_THROUGH"}
+        self.paused = _play["paused"]
+        self._to(context, event)
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def _to(self, context, event):
+        from .edit2d import view_for
+        x = view_for(context.area).to_unit(context.region, event.mouse_region_x, event.mouse_region_y)[0]
+        set_time(None, x / S.drawing("scope").strips[0][4] * film()["at"][-1])
+
+    @while_shown
+    def modal(self, context, event):
+        if event.type == "MOUSEMOVE":
+            self._to(context, event)
+        elif event.type == "LEFTMOUSE" and event.value == "RELEASE" or event.type == "ESC":
+            self.leave(context)
+            return {"FINISHED"}
+        return {"RUNNING_MODAL"}
+
+
+class ATLAS_OT_stop(bpy.types.Operator):
+    """Give up on this one. The last result stays"""
+    bl_idname, bl_label, bl_options = "atlas.stop", "Stop", {"INTERNAL"}
+
+    def execute(self, context):
+        S.stop()
         return {"FINISHED"}
 
 
@@ -345,6 +476,10 @@ class ATLAS_MT_speed(bpy.types.Menu):
 class ATLAS_OT_play(bpy.types.Operator):
     """Play it, or hold this moment"""
     bl_idname, bl_label, bl_options = "atlas.play", "Play", {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and context.workspace.name == TAB and view_of(context) != "chat"
 
     def execute(self, context):
         got = film()
@@ -486,7 +621,11 @@ def header(layout, tab=False):
     if not tab:
         r.operator("atlas.move", text="Simulate", icon="PHYSICS")
     r.operator("atlas.surroundings", text="", icon="WORLD")
-    if tab and film():
+    if tab and S.progress:
+        r = layout.row(align=True)
+        r.label(text=S.progress)
+        r.operator("atlas.stop", icon="CANCEL")
+    elif tab and film():
         r = layout.row(align=True)
         r.operator("atlas.rewind", text="", icon="REW")
         r.operator("atlas.play", text="Pause" if playing() else "Play", icon="PAUSE" if playing() else "PLAY")
@@ -574,6 +713,8 @@ class ATLAS_PT_playback(bpy.types.Panel):
         r.prop(o, "play_speed", text="Speed ×")
         r.menu("ATLAS_MT_speed", text="", icon="DOWNARROW_HLT")
         la.prop(o, "play_explode", slider=True)
+        if got.get("bends"):
+            la.prop(o, "play_bends")
         la.row(align=True).prop(o, "play_view", expand=True)
         col = la.column(align=True)
         col.scale_y = .8
@@ -586,7 +727,7 @@ class ATLAS_PT_playback(bpy.types.Panel):
 
 
 class ATLAS_PT_pieces(bpy.types.Panel):
-    bl_idname, bl_label, bl_order = "ATLAS_PT_pieces", "Where the pieces are", 1
+    bl_idname, bl_label, bl_order = "ATLAS_PT_pieces", "Fragments", 2
     bl_space_type, bl_region_type, bl_category = "VIEW_3D", "UI", TAB
 
     @classmethod
@@ -595,27 +736,66 @@ class ATLAS_PT_pieces(bpy.types.Panel):
 
     def draw(self, context):
         got, col = film(), self.layout.column(align=True)
-        if not got["loose"]:
-            col.label(text="Nothing came off.")
+        if not got["loose"] and not got["pieces"]:
+            col.label(text="Nothing broke or came off.")
             return
         r = col.row()
         r.operator("atlas.watch", text="The rest of it", icon="HOME", depress=_play["target"] is None).id = ""
         size = lambda k: got["pieces"][k]["mm3"] if k in got["pieces"] else 1e9
         lumps = _play["lumps"]
-        for k in sorted((k for k, (_, lead) in got["loose"].items() if lead == k and (k in lumps or got["loose"][k][0] > _play["now"])), key=size, reverse=True)[:20]:
-            text = f"{lumps[k][0]}, {lumps[k][1]} away" if k in lumps else f"{_called(got, k)}, comes off at {fmt(got['loose'][k][0], 's')}"
+        there = {k for k in got["pieces"] if got["frames"].get(k, [None])[-1]} | {k for k, (_, lead) in got["loose"].items() if lead == k and "~" not in k}
+        for k in sorted(there, key=size, reverse=True)[:30]:
+            when, lead = got["loose"].get(k, (None, None))
+            if k in lumps:
+                text = f"{lumps[k][0]}, {lumps[k][1]} away"
+            elif when is None:
+                text = f"{_called(got, k)}, still held on"
+            elif when > _play["now"]:
+                text = f"{_called(got, k)}, comes off at {fmt(when, 's')}"
+            else:
+                text = f"{_called(got, k)}, with {_called(got, lead)}"
             col.operator("atlas.watch", text=text, icon="VIEWZOOM", depress=_play["target"] == k).id = k
 
 
-CLASSES = [ATLAS_OT_light, ATLAS_OT_mouse, ATLAS_PT_playback, ATLAS_PT_pieces, ATLAS_OT_play, ATLAS_OT_rewind, ATLAS_OT_watch, ATLAS_OT_speed, ATLAS_MT_speed, ATLAS_OT_move, ATLAS_OT_surroundings]
+class ATLAS_PT_fragment(bpy.types.Panel):
+    bl_idname, bl_label, bl_order = "ATLAS_PT_fragment", "Selected fragment", 1
+    bl_space_type, bl_region_type, bl_category = "VIEW_3D", "UI", TAB
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and context.workspace.name == TAB and _picked() is not None
+
+    def draw(self, context):
+        k, got, col = _picked(), film(), self.layout.column()
+        p = got["pieces"][k]
+        col.prop(S.opts, "fragment_name")
+        size = np.ptp(np.array(p["v"]), 0)
+        rows = [f"Piece of {p['of']}", " × ".join(f"{x:.3g}" for x in size) + " mm" + (f", {p['g']:.3g} g" if p.get("g") else ""), f"Broke off at {fmt(p['from'], 's')}"]
+        rows += [f"{_play['lumps'][k][1]} away from the rest"] if k in _play["lumps"] else []
+        for text in rows:
+            col.label(text=text)
+        col.operator("atlas.watch", text="Go to it", icon="ZOOM_SELECTED", depress=_play["target"] == k).id = k
+
+
+CLASSES = [ATLAS_OT_scrub, ATLAS_OT_stop, ATLAS_PT_fragment, ATLAS_OT_light, ATLAS_OT_mouse, ATLAS_PT_playback, ATLAS_PT_pieces, ATLAS_OT_play, ATLAS_OT_rewind, ATLAS_OT_watch, ATLAS_OT_speed, ATLAS_MT_speed, ATLAS_OT_move, ATLAS_OT_surroundings]
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     S.listeners.append(tick)
+    atexit.register(S.stop)
+    if kc := bpy.context.window_manager.keyconfigs.addon:
+        km = kc.keymaps.new(name="Node Editor", space_type="NODE_EDITOR")
+        _keys.append((km, km.keymap_items.new("atlas.scrub", "LEFTMOUSE", "PRESS", head=True)))
+        km = kc.keymaps.new(name="Frames", space_type="EMPTY")      # where Blender keeps its own play key
+        _keys.append((km, km.keymap_items.new("atlas.play", "SPACE", "PRESS", head=True)))
 
 
 def unregister():
+    S.stop()
+    for km, it in _keys:
+        km.keymap_items.remove(it)
+    _keys.clear()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

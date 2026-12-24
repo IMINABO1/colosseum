@@ -177,6 +177,13 @@ class Stress:
         u = self.solver.solve(x)[self.at]
         return u - self.rigid @ (self.back @ (self.heavy.T @ u)), whole
 
+    def settle(self, lasting: np.ndarray) -> np.ndarray:
+        """How each node moves (mm) when the material has stretched for good by this much: brick, spot, 3 x 3."""
+        e = np.stack([lasting[..., i, i] for i in range(3)] + [2 * lasting[..., i, j] for i, j in ((0, 1), (1, 2), (2, 0))], -1)
+        share = self.grid.size.prod(1) * self.grid.full * self.modulus / e.shape[1]
+        push = np.einsum("nsij,nsi->nj", self.read[self.which], e) * share[:, None]
+        return self.solve(np.bincount(self.dof.ravel(), push.ravel(), 3 * len(self.grid.nodes)))[0].reshape(-1, 3)
+
     def stress(self, u: np.ndarray) -> np.ndarray:
         """Stress tensors in MPa: brick, spot, 3 x 3."""
         s = np.einsum("nsij,nj->nsi", self.read[self.which], u[self.dof]) * self.modulus

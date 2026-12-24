@@ -66,6 +66,8 @@ class AtlasSettings(bpy.types.PropertyGroup):
     explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=_explode, description="Pull the assembly apart the way it really comes apart")
     play_speed: FloatProperty(name="Speed", description="1 is real speed, 0.1 is ten times slower, 4 is four times faster", default=1, min=.0005, max=1000, soft_min=.001, soft_max=100, precision=3, step=10)
     play_time: FloatProperty(name="Time", description="Drag to any moment. It pauses there", unit="NONE", precision=4, step=.1, get=motion.get_time, set=motion.set_time)
+    play_bends: FloatProperty(name="Bends ×", description="Draw lasting bends this many times larger than they are, because most are too small to see", default=1, min=1, max=200, soft_max=50, precision=0, step=100, update=motion.touched)
+    fragment_name: StringProperty(name="Name", description="What this piece is called, here and for the assistant", get=motion.get_name, set=motion.set_name)
     play_view: EnumProperty(name="View", items=motion.VIEWS, update=motion.review)
     play_explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=motion.spread, description="Pull this moment of the simulation apart, pieces and all")
     show_connectors: BoolProperty(name="Connectors", description="Show where parts can be joined", update=_touch)
@@ -636,6 +638,9 @@ class ATLAS_OT_simulate(bpy.types.Operator):
         return S.design is not None
 
     def invoke(self, context, event):
+        if context.workspace.name == "Chip":
+            bpy.ops.atlas.chip_run() if bpy.ops.atlas.chip_run.poll() else S.say("Make a chip first, with New chip.")
+            return {"CANCELLED"}
         if context.workspace.name in (SCREEN["mech"], motion.TAB) and bpy.ops.atlas.move.poll():
             bpy.ops.atlas.move("INVOKE_DEFAULT")
             return {"CANCELLED"}
@@ -693,7 +698,7 @@ class ATLAS_OT_simulate(bpy.types.Operator):
         return {"FINISHED"}
 
 
-SCREEN = {"elec": "Schematic", "board": "Board", "mech": "Model"}
+SCREEN = {"elec": "Schematic", "board": "Board", "mech": "Model", "chip": "Chip"}
 
 
 class ATLAS_OT_show_finding(bpy.types.Operator):
@@ -712,6 +717,9 @@ class ATLAS_OT_show_finding(bpy.types.Operator):
         if unseen := [p for p in w.get("parts", ()) if p in S.hidden]:
             S.show(show=unseen)
         S.choose(t for t in tags if S.exists(t))
+        if "chips" in w:
+            from . import chips
+            chips.show(w["chips"][0])
         ws = bpy.data.workspaces.get(SCREEN[f.domain])
         here = view_of(context)
         if ws and not (f.domain == "elec" and here in ("schematic", "wiring")):
@@ -1112,7 +1120,7 @@ def _swap(cls, fn):
 def _hide_defaults():
     """Blender's own sidebar tabs are for animation and sculpting."""
     for c in list(bpy.types.Panel.__subclasses__()):
-        if getattr(c, "bl_space_type", "") in ("VIEW_3D", "NODE_EDITOR") and getattr(c, "bl_region_type", "") == "UI" and getattr(c, "is_registered", False) \
+        if getattr(c, "bl_space_type", "") in ("VIEW_3D", "NODE_EDITOR", "TEXT_EDITOR") and getattr(c, "bl_region_type", "") == "UI" and getattr(c, "is_registered", False) \
                 and not c.__name__.startswith("ATLAS"):
             try:
                 bpy.utils.unregister_class(c)

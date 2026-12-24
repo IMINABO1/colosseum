@@ -31,7 +31,8 @@ Work from the ground up, like an engineer:
 4. Parts: name the main dimensions with set_param and use them as "=wall*2" so everything follows. Build the first feature, then faces, holes, posts.
 5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Put screws in with add_screw; it finds the threaded hole behind and picks the length.
 6. Where timing matters (capacitors, coils, motors, PWM, filters, op-amps), run atlas_simulate or atlas_frequency; atlas_check only knows the steady state. atlas_analyse sweeps values, tries tolerances, and finds distortion, noise, stability and truth tables. If you have the maker's SPICE model, set_spice_model uses it.
-   For how the assembly moves, falls, slides, balances or floats, and whether it survives being dropped, run atlas_motion. It is an ordinary room on Earth unless set_surroundings says otherwise.
+   For how the assembly moves, falls, slides, balances or floats, and whether it survives being dropped, run atlas_motion. It is an ordinary room on Earth unless set_surroundings says otherwise. Its broken pieces have names such as base_frag_1, which the person can select and rename: atlas_fragments lists and renames them, and atlas_look goes to one.
+   If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
 7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result.
 
 Talk little. Answer in one to three short, plain sentences. No headings, lists, bold text, background, warnings or offers unless they ask for more, or something would hurt them or break the build. Don't announce what you're about to do or retell your steps: they see each step.
@@ -80,9 +81,9 @@ def atlas_guide(topic: str = "start") -> str:
 
 
 def _undrawn(data: dict) -> dict:
-    """The design without the lines that draw imported symbols and footprints, which would only fill the page."""
+    """The design without the lines that draw imported symbols and footprints and without the gates of its chips, which would only fill the page."""
     c = data["circuit"]
-    bare = lambda table: {k: {a: b for a, b in v.items() if a != "drawn"} for k, v in table.items()}
+    bare = lambda table: {k: {a: [["LOGIC", "made from its Verilog"] if m[0] == "LOGIC" and "\n" in m[-1] else m for m in b] if a == "model" else b for a, b in v.items() if a != "drawn"} for k, v in table.items()}
     pcb = {k: list(v) if k == "footprints" else v for k, v in data["pcb"].items()}
     return {**data, "pcb": pcb, "circuit": {**c, "symbols": bare(c["symbols"]), "devices": bare(c["devices"])}}
 
@@ -120,7 +121,7 @@ def atlas_apply(commands: list[dict], note: str = "") -> str:
     except CommandError as e:
         return f"Nothing was changed. {e}"
     mechanical = any(c["domain"] == "mech" for c in describe_commands() if c["do"] in {x.get("do") for x in commands})
-    r = check(d, None if mechanical else ("elec", "board"))
+    r = check(d, None if mechanical else ("elec", "board", "chip"))
     return _j({"rev": d.data["rev"], "results": out, "errors": [_brief(f) for f in r.errors], "warnings": [_brief(f) for f in r.warnings][:12]})
 
 
@@ -295,7 +296,45 @@ def atlas_motion(seconds: float | None = None, show: list[str] = [], release: bo
     result = motion.simulate(d.data, d.params, seconds, show, release, lift, drive, push, throw, damage=damage, drops=drops, land=land)
     motion.save(ROOT, d.data, result)
     render_png(draw(result, d.data["name"]), out, width=1400)
-    return [Image(path=str(out)), "\n".join([*spice.words(result), *result["over"], *result["notes"], f"Picture: {out}"])]
+    return [Image(path=str(out)), "\n".join([*spice.words(result), *result["over"], *result["notes"], *_broken(result), f"Picture: {out}"])]
+
+
+def _broken(film) -> list[str]:
+    from atlas.mech import motion
+    rows = motion.fragments(film)
+    return ["Fragments, by the names the person sees:", *map(motion.in_short, rows[:40])] if rows else []
+
+
+@tool
+def atlas_fragments(rename: dict[str, str] = {}) -> str:
+    """The pieces that parts broke into in the last movement simulation: name, size, mass, when each broke off and where it ended up. The person sees the same names, can select a fragment and rename it.
+    rename: {"base_frag_2": "corner"} to rename some."""
+    from atlas.mech import motion
+    d = design()
+    for old, new in rename.items():
+        motion.rename(ROOT, d.data, old, new)
+    film = motion.load(ROOT)
+    if film is None:
+        return "Nothing has been simulated yet. Run atlas_motion."
+    old = "" if film["design"] == motion.fingerprint(d.data) else "The design has changed since this was simulated.\n"
+    return old + ("\n".join(_broken(film)) or "Nothing broke.") + "\n" + "\n".join([*film["over"], *film["notes"]])
+
+
+@tool
+def atlas_chip(name: str, verilog: str = "", test: str = "", top: str = "") -> list:
+    """Design a digital chip of their own and test it before it is made. With verilog it makes or changes the chip, with test it changes the test, and it always runs the test and shows the signals. The person sees them too, on the Chip tab.
+    A test is lines of text: "clock clk 1 MHz", "rst_n=0 en=1" sets inputs, "wait 5" counts clocks, "check q=5" compares an output. Work the expected values out from what the chip should do, never from what it did.
+    Registers are unknown until something sets them, as in a real chip, so give it a reset. Then put it in the circuit with add_symbol, type is its name, and atlas_simulate runs it with everything around it.
+    No tri-state or inout pins, delays or files. This is the logic only: it doesn't lay the chip out or know how fast it would really run."""
+    from atlas.elec import chips
+    d = design()
+    if verilog:
+        d.apply({"do": "design_chip", "name": name, "verilog": verilog, "top": top, **({"test": test} if test else {})}, AUTHOR, f"chip {name}")
+    elif test:
+        d.apply({"do": "set_chip_test", "name": name, "test": test}, AUTHOR, f"test of {name}")
+    got = _simulated(chips.test(d.data, name))
+    c = chips.chips(d.data)[name]
+    return [got[0], "\n".join([*chips.facts(d.data, name), f"Test:\n{c['test'].strip()}", got[1].replace("Over its limit: ", "Failed: ")])]
 
 
 @tool
@@ -373,9 +412,12 @@ def atlas_screen() -> str:
 @tool
 def atlas_look(names: list[str], view: str = "model") -> str:
     """Take the person to something: opens the view if it isn't on their screen, zooms in, highlights it and hides whatever covers it.
-    names: components such as "lid", or circuit parts and wires such as "R2" or "W4". view: model, schematic, wiring or board."""
+    names: components such as "lid", circuit parts and wires such as "R2" or "W4", or a fragment from the last simulation such as "base_frag_2". view: model, schematic, wiring or board."""
+    from atlas.mech import motion
     d = design().data
-    did = screen.look(ROOT, [screen.find(d, n, view) for n in names], view)
+    film = motion.load(ROOT)
+    broken = {p["name"]: k for k, p in film["pieces"].items()} if film and film["design"] == motion.fingerprint(d) else {}
+    did = screen.look(ROOT, [screen.find(d, n, view, broken) for n in names], view)
     return did or "Atlas didn't answer, so nothing moved on their screen. It may be closed."
 
 

@@ -6,6 +6,7 @@ import functools
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 import traceback
@@ -49,7 +50,8 @@ class State:
         self._arranged = None
         self._simulated = None
         self._told = None               # how far a simulation is, set by its thread
-        self.moving = False             # working out how the assembly moves; the checks wait for it
+        self.progress = ""              # what the movement being worked out is up to
+        self._process: subprocess.Popen | None = None
 
     @property
     def data(self):
@@ -132,19 +134,25 @@ class State:
         if self.simulating and self.simulating.is_alive():
             self.say("A simulation is still running.", True)
             return
-        from ..mech import motion
-        snap, root, checks = Design.from_data(copy.deepcopy(self.data)), self.design.root, self._worker
+        from ..agent.providers import python_exe
+        from ..mech import aside
+        data, root = copy.deepcopy(self.data), self.design.root
+        self.progress, self._process = "Getting ready…", aside.start(python_exe())
 
         def tell(text):
             self._told = text
 
         def run():
-            if checks:
-                checks.join()       # two threads meshing the same solids break each other
-            motion.save(root, snap.data, motion.simulate(snap.data, snap.params, tell=tell, **ask))
+            if not aside.run(self._process, root, data, tell, **ask):
+                raise CommandError("Stopped. The last result is still here.")
 
-        self.moving = True
         self._simulate(root, run, then)
+
+    def stop(self):
+        """Give up on the movement that is being worked out."""
+        if self._process and self._process.poll() is None:
+            self._process.stopped = True
+            self._process.kill()
 
     def _simulate(self, root, run, then):
         def work():
@@ -209,13 +217,13 @@ class State:
         return True
 
     def _start_mech(self):
-        if self._worker and self._worker.is_alive() or self.moving:
+        if self._worker and self._worker.is_alive():
             return
         rev, snap = self.version, Design.from_data(copy.deepcopy(self.data))
 
         def work():
             try:
-                self._result = (rev, check(snap, ("mech",)))
+                self._result = (rev, check(snap, ("mech", "chip")))
             except Exception:
                 traceback.print_exc()
                 self._result = (rev, Report([], {}, {}))
@@ -239,15 +247,13 @@ class State:
                 self._start_mech()
         if self._told:
             text, self._told = self._told, None
-            self.say(text)
+            self.progress = text
+            redraw()
         if self._arranged:
             self._place()
         if self._simulated:
             (root, wrong, then), self._simulated = self._simulated, None
-            if self.moving:
-                self.moving = False
-                if self.stale:
-                    self._start_mech()
+            self.progress, self._told = "", None
             if root == self.design.root:
                 self._read_scope()
                 over = self.scope["over"] if self.scope and not wrong else []
@@ -260,6 +266,10 @@ class State:
             if self.scope and self.scope["kind"] == "motion":
                 self.say("The assistant simulated how it moves. It is on the Simulation tab.")
                 play(asked=False)
+            elif self.scope and self.scope["kind"] == "chip":
+                from .chips import show
+                self.say(f"The assistant tested {self.scope['chip']}. It is on the Chip tab.")
+                show(self.scope["chip"])
             else:
                 self.say("The assistant simulated the circuit.")
                 show_scope(asked=False)
@@ -283,7 +293,9 @@ class State:
         """What the person is looking at, in words for the assistant."""
         win = bpy.context.window or bpy.context.window_manager.windows[0]
         panels = ["model" if a.type == "VIEW_3D" else VIEW_OF.get(a.spaces.active.tree_type, "") for a in win.screen.areas if a.type in ("VIEW_3D", "NODE_EDITOR")]
-        return view.describe(self.data, win.workspace.name, self.selected, self.pick, self.hidden, [p for p in panels if p in view.VIEWS])
+        from . import chips, motion
+        fragments, playing = motion.on_screen()
+        return view.describe(self.data, win.workspace.name, self.selected, self.pick, self.hidden, [p for p in panels if p in view.VIEWS], fragments, playing or chips.on_screen())
 
     def show(self, hide=(), show=(), only=()):
         """Hide or show components in the 3D view. The design stays the same."""
@@ -296,6 +308,9 @@ class State:
     def exists(self, tag: str) -> bool:
         kind, _, key = tag.partition(":")
         c, d = self.data["circuit"], self.data
+        if kind == "fragment":
+            from .motion import film
+            return bool(got := film()) and key in got["pieces"]
         table = {"symbol": c["symbols"], "wire": c["wires"], "label": c["labels"], "junction": c["junctions"], "part": d["pcb"].get("placement", {}),
                  "component": d["assembly"]["components"], "solid": d["parts"], "joint": d["assembly"]["joints"]}.get(kind)
         if kind == "track":
@@ -351,7 +366,7 @@ S = State()
 def redraw():
     for win in bpy.context.window_manager.windows:
         for area in win.screen.areas:
-            if area.type in ("NODE_EDITOR", "VIEW_3D", "PROPERTIES", "TOPBAR", "STATUSBAR"):
+            if area.type in ("NODE_EDITOR", "VIEW_3D", "TEXT_EDITOR", "PROPERTIES", "TOPBAR", "STATUSBAR"):
                 area.tag_redraw()
 
 

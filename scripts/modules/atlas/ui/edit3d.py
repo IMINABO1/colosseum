@@ -39,6 +39,13 @@ def _ray(context, event):
     return vu.region_2d_to_origin_3d(r, rv, c), vu.region_2d_to_vector_3d(r, rv, c)
 
 
+def _broken_under(context, event) -> str | None:
+    """The piece under the mouse, or the part if it is one that has bent, while a simulation plays."""
+    o, d = _ray(context, event)
+    hit, *_, ob, _ = context.scene.ray_cast(context.evaluated_depsgraph_get(), o if context.region_data.is_perspective else o - d * 5000, d)
+    return scene.tag(ob) if hit and "atlas_piece" in ob else None
+
+
 def face_under(context, event) -> dict | None:
     o, d = _ray(context, event)
     hit, loc, _, index, ob, _ = context.scene.ray_cast(context.evaluated_depsgraph_get(), o - d * 5000 if not context.region_data.is_perspective else o, d)
@@ -92,7 +99,7 @@ class ATLAS_OT_pick(In3D, bpy.types.Operator):
     def invoke(self, context, event):
         p = face_under(context, event)
         S.pick = p
-        S.select(f"component:{p['component']}" if p else None, self.extend)
+        S.select(f"component:{p['component']}" if p else _broken_under(context, event), self.extend)
         return {"FINISHED"}
 
 

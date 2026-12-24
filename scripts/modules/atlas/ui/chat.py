@@ -242,7 +242,9 @@ LINK = re.compile(r"!?\[([^\]\n]+)\]\(<?((?:[^()\n]|\([^()\n]*\))+?)>?\)")
 
 
 def about() -> str:
-    names = [t.partition(":")[2] for t in S.selected]
+    from . import motion
+    broken = (motion.film() or {}).get("pieces", {}) if any(t.startswith("fragment:") for t in S.selected) else {}
+    names = [broken[k]["name"] if (k := t.partition(":")[2]) in broken else k for t in S.selected]
     return ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
 
 

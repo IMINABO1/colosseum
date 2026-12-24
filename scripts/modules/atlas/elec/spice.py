@@ -869,6 +869,8 @@ def _fingerprint(data: dict, kind: str = "time") -> str:
         from ..mech.surroundings import fingerprint
         return fingerprint(data)
     c = data["circuit"]
+    if kind == "chip":
+        return hashlib.sha1(json.dumps([d for d in c["devices"].values() if "chip" in d], sort_keys=True).encode()).hexdigest()[:16]
     core = {"s": {k: {q: v for q, v in s.items() if q not in ("at", "rot", "mirror")} for k, s in c["symbols"].items()},
             "w": sorted((w["from"], w["to"], w.get("length_mm"), w.get("awg")) for w in c["wires"].values()), "l": {k: v["net"] for k, v in c["labels"].items()}, "d": c["devices"]}
     if (warm := data.get("surroundings", {}).get("temperature")) is not None:

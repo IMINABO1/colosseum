@@ -92,5 +92,6 @@ blendcache_*
 # Atlas
 /atlas_deps/site/
 /atlas_deps/ngspice/
+/atlas_deps/yosys/
 /build/
 /build_tools_venv/

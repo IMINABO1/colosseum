@@ -43,6 +43,37 @@ def _title(result, title) -> str:
     return f"{title}: {result['title']}"
 
 
+def _levels(d, tr, X, y, tall, c):
+    """A digital signal: high or low for one bit, a box with its value for several, and a red band while it is unknown."""
+    lo, hi, mid, slant = y + tall * .14, y + tall * .86, y + tall / 2, .45
+    runs = []
+    for a, b, v in zip(tr["x"], tr["x"][1:], tr["y"]):
+        if runs and runs[-1][2] == v:
+            runs[-1][1] = b
+        else:
+            runs.append([a, b, v])
+    last = None
+    for a, b, v in runs:
+        xa, xb = X(a), X(b)
+        if v is None:
+            d.rect(xa, lo, xb - xa, hi - lo, fade(WARN, .16), fade(WARN, .7), .12)
+            if xb - xa > 11:
+                d.text((xa + xb) / 2, mid, "unknown", min(tall * .32, 1.9), WARN, "c", "c")
+        elif tr["bits"] == 1:
+            at = hi if v else lo
+            d.line([*([(xa, last)] if last is not None and last != at else []), (xa, at), (xb, at)], c, .26)
+            last = at
+            continue
+        else:
+            s = min(slant, (xb - xa) / 2)
+            d.line([(xa, mid), (xa + s, hi), (xb - s, hi), (xb, mid), (xb - s, lo), (xa + s, lo), (xa, mid)], c, .2)
+            text = str(v) if tr["bits"] <= 8 else f"{v:X}"
+            size = min(tall * .36, 2.0)
+            if xb - xa > len(text) * size * .62 + 1.2:
+                d.text((xa + xb) / 2, mid, text, size, INK, "c", "c")
+        last = None
+
+
 def _table(d, rows, x, y) -> tuple[float, float]:
     """Draws rows with their top left at x, y. Returns the right edge and the bottom."""
     wide = [max(len(r[i]) for r in rows) * 1.25 + 3 for i in range(len(rows[0]))]
@@ -60,8 +91,8 @@ def _table(d, rows, x, y) -> tuple[float, float]:
 def draw(result: dict | None, title="", old=False, pane: tuple[float, float] | None = None) -> Drawing:
     """pane: width and height to fill. Without it the picture is as tall as it needs to be, with each name above its strip."""
     d = Drawing(bg=BG, unit=2.0)
-    if pane and result and result["kind"] == "motion":
-        result = {**result, "over": [], "notes": [], "table": None}     # the Movement panel says these
+    if pane and result and result["kind"] in ("motion", "chip"):
+        result = {**result, "over": [], "notes": [], "table": None}     # the panel beside it says these
     what = "design" if result and result["kind"] == "motion" else "circuit"
     WIDE, TALL, GAP, HEAD = 150.0, 24.0, 7.0, 14.0
     foot = 7 + 3.4 * len(result["over"]) + 3 * len(result["notes"]) if result else 0
@@ -71,8 +102,10 @@ def draw(result: dict | None, title="", old=False, pane: tuple[float, float] | N
         beside = 0.0
     if pane:
         count = max(len(result["traces"]) if result else 0, 1)
+        few = result and result["kind"] == "chip"
         WIDE, GAP, HEAD = max(pane[0] - LEFT - SIDE - beside, 40.0), 1.5, 8.0 if old else 5.5
         TALL = max((pane[1] - HEAD - foot + GAP) / count - GAP, 4.5)
+        TALL = min(TALL, 9.0) if few else TALL
     if table and not traces:
         right, y = _table(d, table, 0, 0)
         y -= 2
@@ -86,7 +119,7 @@ def draw(result: dict | None, title="", old=False, pane: tuple[float, float] | N
         return d
     if not result or not traces:
         d.extent = (0, -20, WIDE, 20)
-        d.text(WIDE / 2, 0, "Nothing changes in this circuit over time." if result else "Nothing simulated yet. Press Simulate in the schematic.", 3, DIM, "c")
+        d.text(WIDE / 2, 0, "Nothing changes in this circuit over time." if result else "Nothing simulated yet. Press Simulate.", 3, DIM, "c")
         return d
     freq = result["kind"] == "frequency"
     log, x0, x1, x_unit = axis(result)
@@ -99,7 +132,8 @@ def draw(result: dict | None, title="", old=False, pane: tuple[float, float] | N
     y, strips = 0.0, []        # each strip's bottom, height and lowest and highest value, for reading values off it
     for n, tr in enumerate(result["traces"]):
         c, y = COLORS[n % len(COLORS)], y - TALL
-        lo, hi = min(tr["y"]), max(tr["y"])
+        bits = tr.get("bits")
+        lo, hi = (0, 1) if bits else (min(tr["y"]), max(tr["y"]))
         room = max((hi - lo) * .08, abs(hi) * 1e-3, 1e-9)
         if hi - lo < 1e-6 * max(abs(hi), 1e-3):
             room = max(abs(hi) * .5, 1e-3)
@@ -109,13 +143,18 @@ def draw(result: dict | None, title="", old=False, pane: tuple[float, float] | N
         strips.append((y, TALL, lo, hi, WIDE))
         for v, big in marks:
             d.line([(X(v), y), (X(v), y + TALL)], GRID if big else fade(GRID, .5), .08)
-        for v in _ticks(lo, hi, min(max(TALL / 5, 2), 4)):
+        for v in () if bits else _ticks(lo, hi, min(max(TALL / 5, 2), 4)):
             d.line([(0, Y(v)), (WIDE, Y(v))], GRID, .08)
             d.text(-1, Y(v), f"{v:.4g} {tr['unit']}" if tr["unit"].startswith("dB") else fmt(v, tr["unit"]), 1.7, DIM, "r")
         if "phase" in tr:
             a, b = min(tr["phase"]), max(tr["phase"])
             d.line([(X(q), y + ((p - a) / (b - a) if b - a > 1e-3 else .5) * TALL * .9 + TALL * .05) for q, p in zip(tr["x"], tr["phase"])], fade(INK, .35), .14)
-        d.line([(X(a), Y(b)) for a, b in zip(tr["x"], tr["y"])], c, .28)
+        for t in result.get("marks", ()):
+            d.line([(X(t), y), (X(t), y + TALL)], WARN, .22)
+        if bits:
+            _levels(d, tr, X, y, TALL, c)
+        else:
+            d.line([(X(a), Y(b)) for a, b in zip(tr["x"], tr["y"])], c, .28)
         if "about" in tr:
             about = [s for s in tr["about"] if s]
         elif freq:
@@ -170,9 +209,12 @@ def cursor(result: dict, drawing: Drawing, x: float) -> tuple[Drawing, str] | No
     d, said = Drawing(unit=2.0), []
     d.line([(x, strips[-1][0]), (x, strips[0][0] + strips[0][1])], fade(INK, .5), .12)
     for tr, (y, tall, lo, hi, _), c in zip(result["traces"], strips, itertools.cycle(COLORS)):
-        if tr["x"][0] <= at <= tr["x"][-1] * (1 + 1e-9):
+        if tr["x"][0] <= at <= tr["x"][-1] + .01 * (x1 - x0):
             k = min(max(bisect.bisect_right(tr["x"], at), 1), len(tr["x"]) - 1)
             (xa, xb), (ya, yb) = tr["x"][k - 1:k + 1], tr["y"][k - 1:k + 1]
+            if bits := tr.get("bits"):
+                said.append(f"{tr['name'].partition(' ')[0]} {'unknown' if ya is None else ya if bits < 5 else f'{ya} (0x{ya:X})'}")
+                continue
             v = ya + (yb - ya) * min((at - xa) / (xb - xa), 1) if xb > xa else yb
             d.circle(x, y + (v - lo) / (hi - lo) * tall, .7, None, c, .25)
             said.append(f"{tr['name']} {v:.1f} {tr['unit']}" if tr["unit"].startswith("dB") else f"{tr['name']} {fmt(v, tr['unit'])}")

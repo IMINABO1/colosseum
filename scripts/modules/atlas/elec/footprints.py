@@ -185,7 +185,7 @@ FIXED = {
     "Pot_3362P": lambda: Footprint("Pot_3362P", [Pad("1", -2.54, 0, 1.6, 1.6, "rect", .8), Pad("2", 0, 2.54, 1.6, 1.6, "round", .8), Pad("3", 2.54, 0, 1.6, 1.6, "round", .8)],
                                    (-3.8, -3.8, 3.8, 3.8), [_rect(7, 7)], [("box", 0, 0, .3, 6.6, 7, 4.8, (.1, .3, .65)), ("cyl", 0, 0, 5.1, 3, .5, WHITE)]),
 }
-PATTERNS = ("PinHeader_1x04 (any count)", "TerminalBlock_5.08_2 (any count)", "DIP-14_7.62 (4 to 28 pins)")
+PATTERNS = ("PinHeader_1x04 (any count)", "TerminalBlock_5.08_2 (any count)", "DIP-14_7.62 (4 to 28 pins)", "DIP-40_15.24 (24 to 64 pins)")
 _made: dict[str, Footprint] = {}
 _brought: dict[str, dict] = {}
 
@@ -205,6 +205,11 @@ def footprint(name: str | None) -> Footprint | None:
             if n % 2 or not 4 <= n <= 28:
                 return None
             _made[name] = _dual(name, n, 2.54, 7.62, (1.6, 1.6), .8, (6.6, n / 2 * 2.54 - .3, 3.4))
+        elif m := re.fullmatch(r"DIP-(\d+)_15\.24", name):
+            n = int(m.group(1))
+            if n % 2 or not 24 <= n <= 64:
+                return None
+            _made[name] = _dual(name, n, 2.54, 15.24, (1.6, 1.6), .8, (13.8, n / 2 * 2.54 - .3, 3.8))
         else:
             return None
     return _made[name]

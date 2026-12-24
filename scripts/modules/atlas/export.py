@@ -161,11 +161,25 @@ def pins_files(design, folder: Path) -> list[Path]:
     return out
 
 
+def chip_files(design, folder: Path) -> list[Path]:
+    """Each chip's Verilog, its test, and what every pin should be at each clock of it."""
+    from .elec.chips import chips, expected
+    out = []
+    for name, c in chips(design.data).items():
+        for end, text in ((".v", c["verilog"]), ("-test.txt", c["test"])):
+            out.append(folder / f"{name}{end}")
+            out[-1].write_text(text, encoding="utf-8")
+        out.append(folder / f"{name}-expected.csv")
+        with out[-1].open("w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows(expected(design.data, name))
+    return out
+
+
 def everything(design) -> list[Path]:
     """Writes every file, and removes the ones an earlier export wrote that this design no longer has."""
     folder = design.root / "export"
     folder.mkdir(exist_ok=True)
-    out = [*step(design, folder), *gerber(design, folder), *etching_sheet(design, folder), *parts_list(design, folder), *pins_files(design, folder)]
+    out = [*step(design, folder), *gerber(design, folder), *etching_sheet(design, folder), *parts_list(design, folder), *pins_files(design, folder), *chip_files(design, folder)]
     kept = folder / ".atlas_export.json"
     try:
         before = json.loads(kept.read_text(encoding="utf-8"))

@@ -86,14 +86,16 @@ def home(data, ref: str) -> str | None:
         (next((k for k, lib in kinds.items() if lib == "pcb"), None) if ref in data["pcb"].get("placement", {}) else None)
 
 
-def find(data, what: str, view: str) -> str:
-    """The tag of something named in plain words, or a refusal if that view doesn't show it."""
+def find(data, what: str, view: str, fragments=None) -> str:
+    """The tag of something named in plain words, or a refusal if that view doesn't show it. fragments: the ids of the pieces of broken parts, by name."""
     if view not in VIEWS:
         raise CommandError(f"view must be one of {', '.join(VIEWS)}")
     c = data["circuit"]
     if view == "model":
         if what in data["assembly"]["components"]:
             return f"component:{what}"
+        if what in (fragments or {}):
+            return f"fragment:{fragments[what]}"
         if what in c["symbols"]:
             if home(data, what):
                 return f"symbol:{what}"
@@ -127,11 +129,14 @@ def answer(root, at: int, did: str):
     _write(root, LOOKED, {"at": at, "did": did})
 
 
-def describe(data, tab: str, selected: list[str], pick: dict | None = None, hidden=(), panels=()) -> str:
+def describe(data, tab: str, selected: list[str], pick: dict | None = None, hidden=(), panels=(), fragments=None, playing="") -> str:
+    """fragments: what each selected piece of a broken part is, by its tag. playing: the moment of the simulation on screen."""
     rows = [f"On the person's screen: the {tab} tab" + (f", showing the {' and the '.join(panels)}." if panels else ".")]
+    if playing:
+        rows.append(playing)
     if selected:
         more = f"; and {len(selected) - 40} more" if len(selected) > 40 else ""
-        rows.append('Selected, so this is what "this", "it" or "those" means: ' + "; ".join(name(data, t) for t in selected[:40]) + more + ".")
+        rows.append('Selected, so this is what "this", "it" or "those" means: ' + "; ".join((fragments or {}).get(t) or name(data, t) for t in selected[:40]) + more + ".")
     else:
         rows.append("Nothing is selected.")
     if pick and f"component:{pick['component']}" in selected:

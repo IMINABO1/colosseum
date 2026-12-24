@@ -27,7 +27,7 @@ from .part import THREADS
 from .surroundings import GRIP, OTHER, Surroundings, fingerprint, surroundings
 
 FILE = "motion.json"
-KEPT = ("at", "frames", "pieces", "cracks", "floor", "drops_at", "follow", "captions", "loose")
+KEPT = ("at", "frames", "pieces", "cracks", "floor", "drops_at", "follow", "captions", "loose", "bends", "bent")
 STORY = ("kind", "over", "notes", "events", "table")      # kept with the frames too, because the next circuit simulation takes the graphs' place
 LONGEST, FRAMES, POINTS = 60.0, 900, 1500
 MOST_FRAMES, MOST_PIECES = 5000, 30
@@ -394,12 +394,12 @@ def _drive(d, joints) -> dict:
 
 
 def simulate(data: dict, params: dict, seconds: float | None = None, show=None, release: bool = False, lift: float = 0, drive: dict | None = None, push: list | None = None, throw: dict | None = None,
-             limit: float = 90, damage: bool = True, drops: int = 1, land: str = "as it is", tell=None) -> dict:
+             limit: float = 240, damage: bool = True, drops: int = 1, land: str = "as it is", tell=None) -> dict:
     """seconds: how long, or None to go on until everything has settled.
     release: let go of what is grounded, so it stands on the floor. lift: how many mm above the floor or its place it starts, which also lets go.
     drive: what the motors do, {"elbow": [[0, 0], [1, 90]]} in degrees or mm, or "loose". A joint with a motor and no plan holds where it is.
     push: [{"on": "lid", "force": [x, y, z] in N, "from": 0, "to": 0.1}]. throw: {"ball": {"speed": [x, y, z] in m/s, "spin": [x, y, z] in rad/s}}.
-    damage: hard hits bend, crack and break parts and work on the screws. drops: how many times in a row, keeping the damage.
+    damage: hard hits bend, crack and break parts and work on the screws. limit: after this many seconds of work the hits are no longer looked into, so that it can still come to rest. drops: how many times in a row, keeping the damage.
     land: "as it is", or on every one of its "faces", "edges", "corners" or "all" 26 in turn, going round again if there are more drops."""
     seconds = None if seconds is None else real(seconds, "seconds", over=0, most=LONGEST)
     lift = real(lift, "lift", least=0, most=1e5) / 1000
@@ -419,13 +419,11 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
     drive = _drive(drive, m.joints)
     asked = dict(release=release, lift=lift * 1000, push=push or [], throw=throw or {}, damage=bool(damage), drops=drops, land=land)
     try:
-        run = Run(m, data, around, drive, asked, seconds, limit * (1 + .5 * (drops - 1)))
+        run = Run(m, data, around, drive, asked, seconds, limit * (1 + .5 * (drops - 1)), tell)
         if all(b.fixed for b in run.bodies):
             raise CommandError("everything is held still, by the ground or by rigid joints. Let go of it (release), or add a joint that moves")
         try:
             for n in range(drops):
-                if tell and drops > 1:
-                    tell(f"Drop {n + 1} of {drops}…")
                 if not run.drop(n):
                     break
             return run.result([show] if isinstance(show, str) else list(show or []))
@@ -497,7 +495,7 @@ def _links(m: Model, celsius: float) -> list[Link]:
 class Run:
     """The scene as it moves. When something breaks, comes loose or shifts, it is put together anew from what is left."""
 
-    def __init__(self, m: Model, data: dict, around: Surroundings, drive: dict, asked: dict, seconds: float | None, limit: float):
+    def __init__(self, m: Model, data: dict, around: Surroundings, drive: dict, asked: dict, seconds: float | None, limit: float, tell=None):
         self.m, self.data, self.around, self.drive, self.asked, self.seconds, self.limit = m, data, around, drive, asked, seconds, limit
         self.surfaces, faces = _surfaces(m, data)
         self.ground_face = faces[FLOOR]
@@ -516,8 +514,8 @@ class Run:
         self.size = float(np.median([np.ptp(np.vstack([x.points @ x.R.T + x.p for x in g]), 0).max() for g in self.damage.groups() if not any(x.held for x in g)] or [np.ptp(ends, 0).max()]))
         self.t, self.log, self.epochs, self.starts = 0.0, [], [], [0.0]
         self.touches, self.met, self.events, self.rows, self.cracks = {}, set(), [], [], []
-        self.shapes, self.touched, self.stopped = {}, set(), ""
-        self.began, self.world = time.time(), None
+        self.shapes, self.touched, self.stopped, self.tired, self.bends, self.bent = {}, set(), "", None, [], {}
+        self.began, self.world, self.tell, self.told = time.time(), None, tell, 0.0
         self.build()
         self.first = self.bodies
 
@@ -646,7 +644,7 @@ class Run:
         done = self.events[first:]
         hardest = max((e["speed"] for e in done), default=max((s for (t, s) in self.touches.values()), default=0))
         self.rows.append({"land": land, "speed": hardest, "events": done, "pieces": sum("~" in k for k in members)})
-        return going and max(sum(x.mass for x in g) for g in self.damage.groups()) > .3 * sum(c.mass for c in self.m.components.values()) / 1000
+        return going and self.tired is None and max(sum(x.mass for x in g) for g in self.damage.groups()) > .3 * sum(c.mass for c in self.m.components.values()) / 1000
 
     def _until(self, begun, last, quiet, slow) -> bool:
         """Whether there is nothing more to see."""
@@ -728,7 +726,7 @@ class Run:
                         last = self.t
                     if names not in self.touches:
                         self.touches[names] = (self.t, speed)
-                if self.asked["damage"] and closing.max() > SHAKES and again < 40 and self._hit(who, at, way, much, closing):
+                if self.asked["damage"] and self.tired is None and closing.max() > SHAKES and again < 40 and self._hit(who, at, way, much, closing):
                     again += 1
                     last = self.t
                     self.build(self.was)
@@ -744,14 +742,24 @@ class Run:
             still = not moving or np.linalg.norm(self.state[2][moving], axis=1).max() < .02 and np.linalg.norm(self.state[3][moving], axis=1).max() < .3
             quiet = quiet + dt if still else 0.0
             slow = slow + dt if not moving or np.linalg.norm(self.state[2][moving], axis=1).max() < .15 else 0.0
+            if not steps % 50 and self.tell and time.time() - self.told > .7:
+                self.told = time.time()
+                self.tell(self._sofar(begun))
+            if self.tired is None and self.asked["damage"] and time.time() - self.began > self.limit:
+                self.tired = self.t
             if not steps % 200:
                 if not np.isfinite(self.state[0]).all():
                     raise CommandError("the simulation came apart. Look for parts that overlap or joints that fight each other")
-                if time.time() - self.began > self.limit:
+                if time.time() - self.began > 2 * self.limit:
                     if self.seconds is not None and self.asked["drops"] == 1:
-                        raise CommandError(f"that takes too long: {self.t:.2g} of {self.seconds:g} s were done in {self.limit:g} s. Ask for less time")
-                    self.stopped = f"Stopped after {self.t:.2g} s, because working it out took more than {self.limit:.0f} s."
+                        raise CommandError(f"that takes too long: {self.t:.2g} of {self.seconds:g} s were done in {2 * self.limit:g} s. Ask for less time")
+                    self.stopped = f"Stopped after {self.t:.2g} s, because working it out took more than {2 * self.limit:.0f} s."
                     return False
+
+    def _sofar(self, begun) -> str:
+        drops, n = self.asked["drops"], len(self.rows) + 1
+        broke = list(dict.fromkeys(e["part"] for e in self.events if e["what"] == "breaks"))
+        return (f"Drop {n} of {drops}, " if drops > 1 else "Working it out: ") + f"{self.t - begun:.1f} s in" + (f". {in_words(broke[:3])} broke" if broke else "") + "…"
 
     def _hit(self, who, at, way, much, closing) -> bool:
         """Work out what the hits of this step do. True when the scene has to be put together anew."""
@@ -789,7 +797,7 @@ class Run:
                 self.events.append({"t": round(self.t, 5), "drop": len(self.rows) + 1, "what": e.what, "who": e.who, "part": part, "speed": speed, "force": e.force, "ratio": e.ratio, "against": against, "inside": part in self.m.components and part not in self.touched, **e.more})
                 if e.what == "breaks":
                     for k in e.more["pieces"]:
-                        self.shapes[k] = {"of": part, "from": round(self.t, 5), **_torn(self.damage.members[k].shape, self.m.components[part].mesh)}
+                        self.shapes[k] = {"of": part, "from": round(self.t, 5), "g": round(self.damage.members[k].mass * 1000, 3), **_torn(self.damage.members[k].shape, self.m.components[part].mesh)}
                     self.cracks.append({"t": round(self.t, 5), "id": e.who, "gone": True})
                 elif e.what in ("cracks", "chips"):
                     x = before[e.who]
@@ -799,9 +807,20 @@ class Run:
                     for x in self.damage.members.values():
                         if any(k.id == f"{e.who} head" and x.id == k.b for k in self.damage.links):
                             x.hulls = []        # its shank is still in the old hole, and would push the parts apart
+            self._bend()
             if again:
                 return True
         return False
+
+    def _bend(self):
+        """Note how each member is bent now, if it can be told from the last time."""
+        for k, x in self.damage.members.items():
+            if x.bent is None or x.bent is self.bent.get(k):
+                continue
+            old = self.bent.get(k)
+            if np.linalg.norm(x.bent - (0 if old is None else old), axis=1).max() > .03:
+                self.bends.append((round(self.t, 5), x, x.bent))
+                self.bent[k] = x.bent
 
     # ---- what came of it
 
@@ -816,10 +835,11 @@ class Run:
             pick = np.append(pick, np.arange(np.searchsorted(ts, t - .005), np.searchsorted(ts, t + .06)))
         pick = np.unique(pick)
         frames = probe.frames(pick)
+        name_pieces(self.shapes, {c["id"] for c in self.cracks if c.get("gone")}, self.m.components)
         over, notes = _story(self, probe)
         out = {"kind": "motion", "title": "how it moves", "seconds": float(ts[-1]), "drive": self.drive, "show": show, **self.asked, "x": {"log": False, "low": 0.0, "high": float(ts[-1]), "unit": "s"},
                "traces": traces, "over": over, "notes": notes, "events": self.events, "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "pieces": self.shapes, "cracks": self.cracks,
-               "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions()}
+               "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions(), **self._bent_shapes()}
         if self.asked["drops"] > 1:
             out["table"] = [["Drop", "Lands on", "What happened"], *([str(i + 1), _landing(r["land"]), _what(r["events"]) or "nothing"] for i, r in enumerate(self.rows))]
         return out
@@ -837,6 +857,20 @@ class Run:
         s, (R0, p0) = solid_of(self.m.components[c]), self.home[c]
         up = np.array([(p[i] + (s.points - s.centre) @ R[i].T) @ self.tilt[:, 2] for i in range(len(pick))]).min(1) - self.bottom
         return {"part": c, "home": np.round((R0 @ s.centre + p0) * 1000, 2).tolist(), "path": np.round(np.column_stack([p * 1000, up * 1000, np.linalg.norm(v, axis=1)]), 3).tolist()}
+
+    def _bent_shapes(self) -> dict:
+        """bent: a finer mesh of each member that bends. bends: from when on its corners are how many mm away from there."""
+        from scipy.spatial import cKDTree
+        out, bends = {}, {}
+        for t, x, bent in self.bends:
+            if x.id not in out:
+                long = np.ptp(np.array(x.shape.bounding_box()).reshape(2, 3), 0).max()
+                out[x.id] = _torn(x.shape.refine_to_length(max(long / 30, 2.5)), self.m.components[x.of].mesh)
+            far, near = cKDTree(x.grid().nodes).query(np.array(out[x.id]["v"]), 6)
+            w = 1 / (far + .05) ** 2
+            u = np.einsum("nk,nki->ni", w / w.sum(1, keepdims=True), bent[near])
+            bends[x.id, round(t, 2)] = {"t": t, "id": x.id, "u": np.round(u, 3).tolist(), "by": round(float(np.linalg.norm(bent, axis=1).max()), 3)}
+        return {"bent": out, "bends": list(bends.values())}
 
     def _captions(self) -> list:
         """[time, what gives] for each moment that something does."""
@@ -1059,6 +1093,11 @@ def named(text: str, means: dict[str, tuple], events=()) -> list[tuple[str, tupl
     return [x for x in [*out, (text[at:], ())] if x[0]]
 
 
+def _far(run: Run, part: str) -> str:
+    by = max((float(np.linalg.norm(x.bent, axis=1).max()) for x in run.damage.members.values() if x.of == part and x.bent is not None), default=0)
+    return f" It is up to {by:.2g} mm out of shape." if by > .03 else ""
+
+
 def _damage_story(run: Run) -> tuple[list[str], list[str]]:
     over, notes, many = [], [], run.asked["drops"] > 1
     by = defaultdict(list)
@@ -1105,7 +1144,7 @@ def _damage_story(run: Run) -> tuple[list[str], list[str]]:
     for (what, part), rows in by.items():
         if what == "bends" and ("breaks", part) not in by:
             e = max(rows, key=lambda r: r["stretch"])
-            (over if e["stretch"] > .3 * matter(run.m.components[part].material, run.around.temperature).stretch else notes).append(f"{part} bends for good {when(e)}." + inside(e))
+            (over if e["stretch"] > .3 * matter(run.m.components[part].material, run.around.temperature).stretch else notes).append(f"{part} bends for good {when(e)}." + inside(e) + _far(run, part))
     if dents := [p for (w, p) in by if w == "dents" and not any((k, p) in by for k in ("breaks", "bends"))]:
         notes.append(f"{in_words(dents[:4])} get{'s' * (len(dents) == 1)} dented.")
     if chips := [p for (w, p) in by if w == "chips" and ("breaks", p) not in by]:
@@ -1158,7 +1197,9 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
     if still and asked["drops"] == 1:
         notes.append(f"Still moving at the end: {in_words(still[:4])}.")
     if run.stopped:
-        notes.append(run.stopped)
+        over.insert(0, run.stopped)
+    elif run.tired is not None:
+        over.append(f"Hits after {fmt(run.tired, 's')} weren't looked into for damage, because that was taking too long.")
     notes.append(f"Around it: {around.words()}.")
     pairs = []
     for a, b in sorted(run.met)[:4]:
@@ -1170,21 +1211,92 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
     return over, notes
 
 
+# ---- what broke off
+
+def name_pieces(pieces: dict, gone: set, taken=()):
+    """base_frag_1 and so on, the largest first. The ones that broke again later come last."""
+    count = Counter()
+    for k in sorted(pieces, key=lambda k: (k in gone, -pieces[k]["mm3"])):
+        p = pieces[k]
+        while "name" not in p:
+            count[p["of"]] += 1
+            if (name := f"{p['of']}_frag_{count[p['of']]}") not in taken:
+                p["name"] = name
+
+
+def fragments(film: dict) -> list[dict]:
+    """What the parts are in at the end, largest first. away_mm: how far from the rest it ended up, or None if it is still held on."""
+    broke, out = {c["id"] for c in film["cracks"] if c.get("gone")}, []
+    f = film["follow"]
+    for k, p in film["pieces"].items():
+        last = film["frames"].get(k, [None])[-1]
+        if k in broke or last is None:
+            continue
+        v = np.array(p["v"])
+        at = _turn(np.array([last[3:]]))[0] @ ((v.max(0) + v.min(0)) / 2) + last[:3]
+        out.append({"id": k, "name": p["name"], "of": p["of"], "size_mm": np.round(np.ptp(v, 0), 1).tolist(), "g": p.get("g"), "broke_off_s": p["from"], "at_mm": np.round(at, 1).tolist(),
+                    "away_mm": round(float(np.linalg.norm(at - f["path"][-1][:3])), 1) if f and k in film["loose"] else None, "stuck_to": _held_with(film, k)})
+    return sorted(out, key=lambda x: -film["pieces"][x["id"]]["mm3"])
+
+
+def _held_with(film, k) -> list[str]:
+    """The names of what flew off together with it."""
+    if k not in film["loose"]:
+        return []
+    lead = film["loose"][k][1]
+    return [film["pieces"][x]["name"] if x in film["pieces"] else x for x, (_, y) in film["loose"].items() if y == lead and x != k]
+
+
+def in_short(x: dict) -> str:
+    size = " × ".join(f"{v:g}" for v in x["size_mm"])
+    held = f" with {in_words(x['stuck_to'][:5])}" if x["stuck_to"] else ""
+    end = "still held on" if x["away_mm"] is None else f"ended {fmt(x['away_mm'] / 1000, 'm')} from the rest{held}"
+    return f"{x['name']}: a piece of {x['of']}, {size} mm" + (f", {x['g']:.3g} g" if x["g"] is not None else "") + f", broke off {fmt(x['broke_off_s'], 's')} in, {end}"
+
+
+def piece(film: dict, name: str) -> str | None:
+    return next((k for k, p in film["pieces"].items() if p["name"] == name), None)
+
+
+def rename(root, data: dict, old: str, new: str) -> dict:
+    """Give a fragment another name, in the last simulation. Returns that."""
+    film, new = load(root), new.strip()
+    if film is None or film["design"] != fingerprint(data):
+        raise CommandError("there is no simulation of the design as it is now")
+    k = piece(film, old)
+    if k is None:
+        raise CommandError(f"there is no fragment {old!r}; there is {', '.join(p['name'] for p in film['pieces'].values()) or 'none'}")
+    if not re.fullmatch(r"\w[\w .-]{0,39}", new):
+        raise CommandError("a name is up to 40 letters, numbers, spaces, dots, dashes and underscores")
+    if new != old and (new in data["assembly"]["components"] or piece(film, new)):
+        raise CommandError(f"there already is a {new}")
+    film["pieces"][k]["name"] = new
+    _write(root, film)
+    return film
+
+
 # ---- keeping it
 
 def save(root, data: dict, result: dict):
     """The frames, for playing in the 3D view. The graphs are kept with the circuit's."""
+    _write(root, {"design": fingerprint(data), **{k: result[k] for k in (*KEPT, *STORY) if k in result}})
+    spice.save(root, data, {k: v for k, v in result.items() if k not in KEPT})
+
+
+def _write(root, film: dict):
     folder = Path(root) / ".atlas"
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f"{FILE}.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps({"design": fingerprint(data), **{k: result[k] for k in (*KEPT, *STORY) if k in result}}), encoding="utf-8")
+    tmp.write_text(json.dumps(film), encoding="utf-8")
     os.replace(tmp, folder / FILE)
-    spice.save(root, data, {k: v for k, v in result.items() if k not in KEPT})
 
 
 def load(root) -> dict | None:
     try:
         r = json.loads((Path(root) / ".atlas" / FILE).read_text(encoding="utf-8"))
-        return r if r["frames"] and r["at"] and "loose" in r else None       # older ones can't be followed
+        if not r["frames"] or not r["at"] or "loose" not in r:       # older ones can't be followed
+            return None
+        name_pieces(r["pieces"], {c["id"] for c in r["cracks"] if c.get("gone")})
+        return r
     except (OSError, ValueError, KeyError, TypeError):
         return None

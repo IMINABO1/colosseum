@@ -9,6 +9,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..doc import CommandError
 from ..rules import WARNING, found, rule
 from .boards import CALLED, JOB_OF, able, one_of, taken
 from .library import DEVICES, fmt, in_words
@@ -545,6 +546,23 @@ def assumed(ctx):
             kinds.setdefault((dev.title, left), []).append(ref)
     for (title, left), refs in kinds.items():
         yield found(f"For {', '.join(sorted(refs))} ({title}) Atlas assumed {in_words(left)}.", "Compare that with the datasheet, or ask the assistant to, and correct what differs.", symbols=sorted(refs))
+
+
+@rule("E22", "Chip fails its test", "chip")
+def own_chips(ctx):
+    """A chip designed here doesn't do what its own test expects, or its code would act differently once made."""
+    from .chips import chips, test
+    for name, c in chips(ctx.data).items():
+        try:
+            r = test(ctx.data, name)
+        except CommandError as e:
+            yield found(f"{name}: {e}.", "Change the chip's code or its test.", chips=[name])
+            continue
+        if r["wrong"]:
+            yield found(f"{name} fails {f"{r['wrong']} of the {r['checks']} checks" if r['checks'] > 1 else 'the check'} in its test. {r['over'][0]}", "Open the Chip tab and run the test to see where it goes wrong.", chips=[name])
+        for note in c["notes"]:
+            if "starting value" in note or "latch" in note or "nothing gives it" in note:
+                yield found(f"{name}: {note}", "Change it on the Chip tab, or ask the assistant to.", severity=WARNING, title="Look at this chip's code", chips=[name])
 
 
 @rule("E18", "Pin can't do that job", "elec")

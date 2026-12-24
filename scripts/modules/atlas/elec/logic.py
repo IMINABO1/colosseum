@@ -243,9 +243,30 @@ CHIPS = {"74HC00": lambda: _quad("nand"), "74HC02": lambda: _quad("nor"), "74HC0
          **{f"{op}{k}_schmitt": functools.partial(_gate, op, k or 2, True) for op, k in (("nand", ""), ("nand", 4), ("not", ""), ("buf", ""))}, "dff": lambda: _one("d"), "jkff": lambda: _one("jk"), "srlatch": lambda: _one("sr")}
 
 
-@functools.cache
-def chip(name: str) -> Logic:
-    return CHIPS[name]()
+@functools.lru_cache(maxsize=256)
+def chip(what: str) -> Logic:
+    """what: the name of a stock chip, or the gates of one designed in Atlas, as pack writes them."""
+    return unpack(what) if "\n" in what else CHIPS[what]()
+
+
+def pack(n: Logic) -> str:
+    """As it is kept in the design file. A gate is "out op in in", a flip-flop "reg q kind clock set reset in in" with - for what it lacks."""
+    return "\n".join([" ".join(("in", *n.ins)), " ".join(("out", *n.outs)), *(" ".join((out, op, *ins)) for op, ins, out in n.gates),
+                      *(" ".join(("reg", q, kind, *(x or "-" for x in (clk, s, r)), *ins)) for kind, ins, clk, s, r, q in n.flops)])
+
+
+def unpack(text: str) -> Logic:
+    (_, *ins), (_, *outs), *rows = (row.split() for row in text.split("\n"))
+    n = Logic(ins, outs)
+    for row in rows:
+        if row[0] == "reg" and len(row) > 6 and row[2] in ("d", "jk", "latch", "sr"):
+            _, q, kind, clk, s, r, *into = row
+            n.flops.append((kind, tuple(into), *(None if x == "-" else x for x in (clk, s, r)), q))
+        elif len(row) > 2 and row[1] in OPS:
+            n.gates.append((row[1], tuple(row[2:]), row[0]))
+        else:
+            raise ValueError(f"unknown gate {' '.join(row)!r}")
+    return n
 
 
 # ---- truth tables

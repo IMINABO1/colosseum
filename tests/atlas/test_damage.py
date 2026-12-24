@@ -1,20 +1,24 @@
 """What hits do to parts, against answers worked out by hand."""
 import math
 import sys
+import tempfile
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "modules"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from atlas.doc import CommandError  # noqa: E402
 from atlas.elec.circuit import Circuit  # noqa: E402
 from atlas.elec import spice  # noqa: E402
-from atlas.mech import damage, motion  # noqa: E402
+from atlas.mech import aside, damage, motion  # noqa: E402
 from atlas.mech.damage import Damage, Hit, Link, Loads, Member  # noqa: E402
 from atlas.mech.matter import matter  # noqa: E402
 from atlas.mech.model import MATERIALS  # noqa: E402
 from atlas.mech.motion import LANDINGS, mass_properties, simulate  # noqa: E402
-from atlas.mech.stress import Grid, Stress, principal, von_mises  # noqa: E402
+from atlas.mech.stress import SPOTS, Grid, Stress, principal, von_mises  # noqa: E402
 from atlas.mech.surroundings import MEDIA, fluid  # noqa: E402
 from test_assembly import box_design  # noqa: E402
 from test_motion import around, box, make, near, part, put  # noqa: E402
@@ -201,6 +205,86 @@ def test_pieces_fall_to_the_floor_and_stay_there():
         turn, v = motion._turn(np.array([last[3:]]))[0], np.array(r["pieces"][k]["v"])
         assert (v @ turn.T + last[:3])[:, 2].min() < 60, f"{k} hangs in the air"
         assert all(f == last for f in rows), f"{k} moved or vanished when the next drop started"
+
+
+def test_a_strip_that_stretched_on_one_side_curves_as_the_books_say():
+    s = Stress(Grid(m3.Manifold.cube((100, 10, 5)), 3000), 1, .35)
+    g = s.grid
+    z = g.middle[:, None, 2] + SPOTS[None, :, 2] * g.size[:, None, 2] / 2 - 2.5
+    lasting = z[..., None, None] * np.diag([1e-3, -5e-4, -5e-4])
+    u = s.settle(lasting)
+    end, mid = g.nodes[:, 0] > 99.9, np.abs(g.nodes[:, 0] - 50) < 3
+    near(u[mid, 2].mean() - u[end, 2].mean(), 1e-3 * 100 ** 2 / 8, .1)
+
+
+def test_a_part_that_bends_is_drawn_bent():
+    d = plate("steel")
+    r = motion.simulate(d.data, d.params, lift=10000)
+    b = r["bends"][-1]
+    far = np.linalg.norm(b["u"], axis=1)
+    assert what(r, "bends") and b["id"] == "plate" and 1 < b["by"] < 5 and len(far) == len(r["bent"]["plate"]["v"])
+    near(far.max(), b["by"], .1)
+    assert any("out of shape" in n for n in r["notes"])
+
+
+def test_a_crushed_corner_is_a_dent_and_not_a_bend():
+    m = member("b", m3.Manifold.cube((60, 40, 3)), "nylon")
+    g = m.grid()
+    corner = np.linalg.norm(g.middle - [0, 0, 0], axis=1).argmin()
+    s = np.zeros((len(g.middle), len(SPOTS), 3, 3))
+    s[corner, :, 2, 2] = -20 * m.matter.yields
+    assert not Damage._set(m, s, np.arange(len(s)) == corner)
+    assert np.linalg.norm(m.bent, axis=1).max() < .03
+
+
+def test_when_the_hits_take_too_long_it_still_comes_to_rest():
+    d = plate("PLA")
+    clock = iter([0.0])
+    motion.time = SimpleNamespace(time=lambda: next(clock, 150.0))
+    try:
+        r = motion.simulate(d.data, d.params, lift=1000, limit=100)
+    finally:
+        motion.time = time
+    assert r["at"][-1] > .6 and np.allclose(r["frames"]["plate"][-1][:3], r["frames"]["plate"][-5][:3], atol=.5)
+    assert not r["events"] and any("weren't looked into" in n for n in r["over"]), r["over"]
+
+
+def test_fragments_have_names_that_can_be_changed():
+    d = box_design()
+    d.data["parts"]["base"]["material"] = "acrylic"
+    r = motion.simulate(d.data, d.params, lift=4000, land="faces")
+    with tempfile.TemporaryDirectory() as home:
+        motion.save(home, d.data, r)
+        rows = motion.fragments(motion.load(home))
+        grams = [x["g"] for x in rows]
+        assert [x["name"] for x in rows] == [f"base_frag_{i + 1}" for i in range(len(rows))] and len(rows) > 1 and grams == sorted(grams, reverse=True)
+        near(grams[0], r["pieces"][rows[0]["id"]]["mm3"] * MATERIALS["acrylic"][0] / 1000, .02)
+        motion.rename(home, d.data, "base_frag_2", "corner")
+        assert motion.fragments(motion.load(home))[1]["name"] == "corner"
+        for old, new in (("base_frag_1", "lid"), ("base_frag_1", "corner"), ("nothing", "x"), ("corner", " ")):
+            try:
+                motion.rename(home, d.data, old, new)
+            except CommandError:
+                continue
+            raise AssertionError((old, new))
+
+
+def test_a_movement_can_be_worked_out_beside_the_app_and_stopped():
+    d = plate()
+    with tempfile.TemporaryDirectory() as home:
+        said = []
+        assert aside.run(aside.start(sys.executable), home, d.data, said.append, lift=500)
+        assert said and motion.load(home)["design"] == motion.fingerprint(d.data)
+        p = aside.start(sys.executable)
+        p.stopped = True
+        p.kill()
+        assert not aside.run(p, home, d.data, said.append, lift=500)
+        try:
+            aside.run(aside.start(sys.executable), home, d.data, said.append, show=["nothing"])
+        except CommandError as e:
+            assert "nothing" in str(e)
+        else:
+            raise AssertionError("it should have refused")
 
 
 def test_a_drop_runs_until_it_has_landed():

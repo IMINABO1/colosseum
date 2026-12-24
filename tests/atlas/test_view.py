@@ -59,6 +59,9 @@ def test_description_names_what_is_selected():
 def test_finding_things_by_name_in_each_view():
     data = Design(project()).data
     assert view.find(data, "lid", "model") == "component:lid" and view.home(data, "R2") == "shield" and view.home(data, "A1") == "uno"
+    assert view.find(data, "base_frag_2", "model", {"base_frag_2": "base~4"}) == "fragment:base~4"
+    broken = view.describe(data, "Simulation", ["fragment:base~4"], fragments={"fragment:base~4": "fragment base_frag_2: a piece of base"}, playing="The simulation is held at 2 s.")
+    assert "base_frag_2" in broken and "held at 2 s" in broken
     assert view.find(data, "R2", "model") == view.find(data, "R2", "board") == "symbol:R2"
     off = next(r for r in data["circuit"]["symbols"] if r not in data["pcb"]["placement"])
     for what, where in ((off, "model"), (off, "board"), ("roof", "model"), ("lid", "schematic"), ("R2", "kitchen")):

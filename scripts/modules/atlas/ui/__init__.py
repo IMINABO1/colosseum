@@ -5,7 +5,7 @@ import traceback
 
 import bpy
 
-from . import chat, edit2d, edit3d, look, motion, panels, parts, scene
+from . import chat, chips, edit2d, edit3d, look, motion, panels, parts, scene
 from .state import S, redraw, start_project, view_of  # noqa: F401
 
 _last = [0.0]
@@ -16,6 +16,7 @@ def tick():
     try:
         panels.run_edits()
         S.tick()
+        chips.tick()
         if chat.C.pump():
             redraw()
         motion.tick()
@@ -60,7 +61,7 @@ def begin():
 
 
 def register():
-    for m in (edit2d, parts, edit3d, chat, look, motion, panels, scene):
+    for m in (edit2d, parts, edit3d, chat, look, motion, panels, chips, scene):
         m.register()
     bpy.app.timers.register(tick, first_interval=.5, persistent=True)
     bpy.app.timers.register(begin, first_interval=.2, persistent=True)
@@ -70,5 +71,5 @@ def unregister():
     for fn in (tick, begin):
         if bpy.app.timers.is_registered(fn):
             bpy.app.timers.unregister(fn)
-    for m in (scene, panels, motion, look, chat, edit3d, parts, edit2d):
+    for m in (scene, chips, panels, motion, look, chat, edit3d, parts, edit2d):
         m.unregister()

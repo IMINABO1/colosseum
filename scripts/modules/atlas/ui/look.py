@@ -27,6 +27,8 @@ def go(tags: list[str], what: str, then=lambda did: None):
     """Show these things in a view. The tab may have to open first, so what was done is handed to `then`."""
     win = bpy.context.window or bpy.context.window_manager.windows[0]
     S.choose(t for t in tags if S.exists(t))
+    if pieces := [t[9:] for t in S.selected if t.startswith("fragment:")]:
+        return then(motion.visit(pieces[-1]))
     if area_of(what):
         return then(_arrive(what))
     win.workspace = bpy.data.workspaces[TAB[what]]

@@ -25,7 +25,7 @@ _geo: dict[int, "Geo"] = {}
 _placed: dict[str, Matrix] = {}
 _moved: dict[str, Matrix] = {}
 _gone: set = set()       # parts that are in pieces at this moment
-_drop: dict = {"cracks": [], "lines": [], "floor": None, "at": None, "marks": (), "rims": {}}      # what else to draw while it plays
+_drop: dict = {"cracks": [], "lines": [], "floor": None, "at": None, "marks": (), "rims": {}, "bent": {}, "shapes": {}, "bends": {}}      # what else to draw while it plays
 CRUMBS = "Atlas pieces"
 _glow: dict = {"ids": (), "pinned": (), "mouse": (0, 0), "at": (0, 0), "wide": 0, "fills": {}}
 _chosen: set = set()
@@ -175,36 +175,74 @@ def placed(cid) -> Matrix:
     return Matrix.Translation(offsets().get(cid, Vector())) @ spot(model().components[cid])
 
 
-def pose(where_: dict | None):
-    """Show the parts somewhere else without changing the design: a matrix for each, or None for one that is in pieces. None for all puts them back."""
+def pose(where_: dict | None, bends=None):
+    """Show the parts somewhere else without changing the design: a matrix for each, or None for one that is in pieces. None for all puts them back.
+    bends: the lasting bend each member has by now."""
     if not where_ and not _moved:
         return
-    m = model()
+    m, bends, changed = model(), bends or {}, False
     _moved.clear()
     _gone.clear()
     _gone.update(k for k, at in (where_ or {}).items() if at is None)
     _moved.update({k: at for k, at in (where_ or {}).items() if at is not None})
+    _gone.update(k for k in bends if k in _moved and "~" not in k)
     for ob in collection().objects:
         if ob.hide_viewport != (away := ob.get("atlas_id") in S.hidden or ob.get("atlas_id") in _gone):
-            ob.hide_viewport = away
+            ob.hide_viewport, changed = away, True
     if col := bpy.data.collections.get(CRUMBS):
         for ob in col.objects:
-            at = _moved.get(ob["atlas_piece"])
-            away = at is None or ob["atlas_of"] in S.hidden
+            k = ob["atlas_piece"]
+            at = _moved.get(k)
+            away = at is None or ob["atlas_of"] in S.hidden or ob["atlas_bent"] != (k in bends)
             if ob.hide_viewport != away:
-                ob.hide_viewport = away
+                ob.hide_viewport, changed = away, True
             if not away:
                 ob.matrix_world = at
+                if ob["atlas_bent"]:
+                    _bend(ob, bends[k])
     for ob in collection().objects:
         cid = ob.get("atlas_id")
         if m and cid in m.components:
             at = placed(cid)
             ob.matrix_world = at
             _placed[cid] = at.copy()
+    _drop["bends"] = bends
+    if changed and S.selected:
+        follow_selection()
     for win in bpy.context.window_manager.windows:
         for area in win.screen.areas:
             if area.type == "VIEW_3D":
                 area.tag_redraw()
+
+
+def _bend(ob, bend: dict):
+    """Give a mesh this bend, drawn as many times larger as the slider says."""
+    k, times = ob["atlas_piece"], S.opts.play_bends
+    if _drop["bent"].get(k) == (bend["t"], times):
+        return
+    _drop["bent"][k] = bend["t"], times
+    v = np.array(_drop["shapes"][k]["v"]) + times * np.array(bend["u"])
+    ob.data.vertices.foreach_set("co", v.astype("f").ravel())
+    ob.data.update()
+    _glow["fills"].pop(ob.data.name, None)
+    _drop["rims"][k, True] = _edges(v, _drop["shapes"][k]["sharp"])
+
+
+def _edges(v, pairs):
+    return batch_for_shader(gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR"), "LINES", {"pos": np.asarray(v, "f")[np.asarray(pairs, int).ravel()]}) if len(pairs) else None
+
+
+def _sharp(v, f) -> np.ndarray:
+    """The edges of a mesh where its faces turn by more than 25°."""
+    v, f = np.asarray(v, float), np.asarray(f, int)
+    n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1)
+    owner = np.tile(np.arange(len(f)), 3)
+    order = np.lexsort((e[:, 1], e[:, 0]))
+    e, owner = e[order], owner[order]
+    two = np.flatnonzero((e[1:] == e[:-1]).all(1))
+    return e[two[np.einsum("ij,ij->i", n[owner[two]], n[owner[two + 1]]) < .9]]
 
 
 def crumbs(film: dict | None):
@@ -215,19 +253,20 @@ def crumbs(film: dict | None):
             me = ob.data
             bpy.data.objects.remove(ob)
             bpy.data.meshes.remove(me)
-    _drop.update(cracks=[], lines=[], floor=None, at=None, marks=(), rims={})
+    _drop.update(cracks=[], lines=[], floor=None, at=None, marks=(), rims={}, bent={}, shapes={}, bends={})
     if film is None:
         return
     _drop["floor"] = film.get("floor")
     _drop["cracks"] = [(c["t"], c["id"], _seam(c)) for c in film.get("cracks", ()) if c.get("at")]
-    if not film.get("pieces"):
+    bent = film.get("bent", {})
+    if not film.get("pieces") and not bent:
         return
     if col is None:
         col = bpy.data.collections.new(CRUMBS)
     if col.name not in bpy.context.scene.collection.children:
         bpy.context.scene.collection.children.link(col)
     m = model()
-    for k, piece in film["pieces"].items():
+    for k, piece, curved in [*((k, p, False) for k, p in film["pieces"].items()), *((k, {**p, "of": k.partition("~")[0]}, True) for k, p in bent.items())]:
         me = bpy.data.meshes.new("atlas piece")
         me.from_pydata(piece["v"], [], piece["f"])
         whole = collection().objects.get(f"atlas:{piece['of']}")
@@ -235,11 +274,13 @@ def crumbs(film: dict | None):
             me.materials.append(whole.data.materials[0])
             me.materials.append(material([.45 + .55 * x for x in whole.data.materials[0].diffuse_color[:3]], "matte"))
             me.polygons.foreach_set("material_index", [int(i >= piece["fresh"]) for i in range(len(piece["f"]))])
-        if piece["rim"]:
-            _drop["rims"][k] = batch_for_shader(gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR"), "LINES", {"pos": [piece["v"][i] for edge in piece["rim"] for i in edge]})
+        if curved:
+            _drop["shapes"][k] = {"v": piece["v"], "sharp": _sharp(piece["v"], piece["f"])}
+        else:
+            _drop["rims"][k, False] = _edges(piece["v"], piece["rim"])
         me.update()
-        ob = bpy.data.objects.new(f"atlas~{k}", me)
-        ob["atlas_piece"], ob["atlas_of"], ob.hide_viewport, ob.hide_select = k, piece["of"], True, True
+        ob = bpy.data.objects.new(f"atlas~{k}{' bent' * curved}", me)
+        ob["atlas_piece"], ob["atlas_of"], ob["atlas_bent"], ob.hide_viewport = k, piece["of"], curved, True
         if whole:
             ob.color = whole.color
         col.objects.link(ob)
@@ -421,12 +462,11 @@ def _lit_up(sh, region, m, off):
 
 def follow_selection():
     global _chosen
-    ids = {t[10:] for t in S.selected if t.startswith("component:")}
     vl = bpy.context.view_layer
-    for ob in collection().objects:
+    for ob in _things():
         if ob.name in vl.objects:
-            sel = ob.get("atlas_id") in ids
-            if ob.hide_viewport != (ob.get("atlas_id") in S.hidden or ob.get("atlas_id") in _gone):
+            sel = tag(ob) in S.selected
+            if "atlas_id" in ob and ob.hide_viewport != (ob.get("atlas_id") in S.hidden or ob.get("atlas_id") in _gone):
                 ob.hide_viewport = not ob.hide_viewport
             if ob.select_get() != sel:
                 ob.select_set(sel)
@@ -438,8 +478,18 @@ def follow_selection():
 follow_selection.on_select = True
 
 
+def _things() -> list:
+    """Every object that is a part or a piece of one."""
+    return [*(ob for ob in collection().objects if "atlas_id" in ob), *getattr(bpy.data.collections.get(CRUMBS), "objects", ())]
+
+
+def tag(ob) -> str:
+    k = ob.get("atlas_id") or ob["atlas_piece"]
+    return f"fragment:{k}" if "~" in k else f"component:{k}"
+
+
 def _lit() -> set:
-    return {ob.get("atlas_id") for ob in collection().objects if ob.select_get()}
+    return {tag(ob) for ob in _things() if ob.select_get()}
 
 
 def selected_by_hand():
@@ -448,7 +498,7 @@ def selected_by_hand():
         return
     lit = _lit()
     if lit != _chosen:
-        S.choose(f"component:{c}" for c in S.data["assembly"]["components"] if c in lit)
+        S.choose(sorted(lit, key=lambda t: (t not in S.selected, t)))
 
 
 def moved_by_hand():
@@ -585,8 +635,8 @@ def _marks(sh, region, m, off):
     if _moved:
         _played(strip)
         gpu.state.depth_test_set("LESS_EQUAL")
-        for k, rim in _drop["rims"].items():
-            if k in _moved and k.partition("~")[0] not in S.hidden:
+        for (k, curved), rim in _drop["rims"].items():
+            if rim and k in _moved and curved == (k in _drop["bends"]) and k.partition("~")[0] not in S.hidden:
                 with gpu.matrix.push_pop():
                     gpu.matrix.multiply_matrix(_moved[k])
                     sh.bind()

@@ -43,6 +43,7 @@ class Member:
     kept: dict = field(default_factory=dict)        # where a whole part keeps its grid between runs
     worn: np.ndarray | None = None  # how far each brick has been stretched for good
     split: np.ndarray | None = None  # which bricks have cracked
+    bent: np.ndarray | None = None  # how many mm each node of its grid has moved for good
     solid: bool = True              # False for screws and nuts, which are judged as fasteners
 
     @property
@@ -370,7 +371,7 @@ class Damage:
                 if hard[i] > worst[0] and len(m.grid().cells) >= SMALLEST and not m.matter.soft:
                     worst = (float(hard[i]), lambda m=m, i=i, hard=hard, run=run, way=s[i, spot[i]]: self._crack(m, i, principal(way)[1], hard, energy, run))
                 if over.max() > 1:
-                    bends.append((m, over, pull.max(1) > .5 * m.matter.yields))
+                    bends.append((m, over, pull.max(1) > .5 * m.matter.yields, s))
             for link, (f, _) in zip(x.links, x.passed):
                 ratio, act = self._link(link, x.members, f * force)
                 if ratio > worst[0]:
@@ -381,17 +382,37 @@ class Damage:
                 e.ratio, e.force = worst[0], force
             if got:
                 return out + got, again
-        for m, over, pulled in bends:
+        for m, over, pulled, s in bends:
             if m.worn is None:
                 m.worn = np.zeros(len(over))
             more = np.where(over > 1, (over ** 2 - 1) * m.matter.yields / (2 * m.matter.modulus), 0)
             if m.split is not None:
                 more[m.split] = 0
             m.worn = m.worn + np.minimum(more, m.matter.stretch)
+            whole = self._set(m, s, over > 1)
             if more.max() > .002:
                 i = int(more.argmax())
-                out.append(Event("bends" if pulled[i] else "dents", m.id, float(over.max()), force, {"stretch": float(min(more[i], m.matter.stretch)), "at": self._spot(m, i)}))
+                out.append(Event("bends" if pulled[i] and whole else "dents", m.id, float(over.max()), force, {"stretch": float(min(more[i], m.matter.stretch)), "at": self._spot(m, i)}))
         return out, False
+
+    @staticmethod
+    def _set(m: Member, s: np.ndarray, where: np.ndarray) -> bool:
+        """Bend it for good: what gave stays longer or shorter, and the rest has to follow. False if only a spot gave."""
+        from scipy.spatial import cKDTree
+        mises = von_mises(s)
+        more = np.where(mises > m.matter.yields, ((mises / m.matter.yields) ** 2 - 1) * m.matter.yields / (2 * m.matter.modulus), 0) * where[:, None]
+        if m.split is not None:
+            more[m.split] = 0
+        away = s - np.trace(s, axis1=-2, axis2=-1)[..., None, None] / 3 * np.eye(3)
+        bent = m.stress().settle(1.5 * away * (np.minimum(more, m.matter.stretch) / np.maximum(mises, 1e-9))[..., None, None])
+        # A corner that is crushed moves on its own. In a bend everything around it moves along.
+        nodes = m.grid().nodes
+        around = np.median(bent[cKDTree(nodes).query(nodes, min(27, len(nodes)))[1]], 1)
+        far, most = np.linalg.norm(bent, axis=1).max(), np.linalg.norm(around, axis=1).max()
+        alone = np.linalg.norm(bent - around, axis=1) > .25 * most
+        bent[alone] = around[alone]
+        m.bent = bent if m.bent is None else m.bent + bent
+        return most > .25 * far
 
     # ---- screws and joints
 
@@ -550,7 +571,7 @@ class Damage:
                     hulls += [_corners(q) for q in _convex(shared)]
             hulls = hulls or [_corners(q) for q in _convex(p)]
             out.append(replace(m, id=f"{m.of}~{next(self.number)}", shape=p, volume=volume, centre=centre, inertia=inertia, points=_corners(p), hulls=hulls,
-                               share=m.share * p.volume() / whole, kept={}, worn=None, split=None))
+                               share=m.share * p.volume() / whole, kept={}, worn=None, split=None, bent=None))
         del self.members[m.id]
         for n in out:
             self._carry_over(m, n)
@@ -560,10 +581,12 @@ class Damage:
 
     @staticmethod
     def _carry_over(old: Member, new: Member):
-        """The wear and cracks of the whole, brick by brick."""
+        """The wear, the cracks and the bend of the whole, brick by brick."""
+        from scipy.spatial import cKDTree
+        if old.bent is not None:
+            new.bent = old.bent[cKDTree(old.grid().nodes).query(new.grid().nodes)[1]]
         if old.worn is None and not old.split.any() or new.share < .02:
             return
-        from scipy.spatial import cKDTree
         _, near = cKDTree(old.grid().middle).query(new.grid().middle)
         new.worn = None if old.worn is None else old.worn[near]
         new.split = old.split[near].copy() if old.split.any() else None

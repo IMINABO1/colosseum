@@ -46,7 +46,7 @@ ASSERT_CALLS = {"V": "elec", "I": "elec", "P": "elec", "mass": "mech", "gap": "m
 
 
 def all_rules() -> dict[str, Rule]:
-    from .elec import board_rules, rules  # noqa: F401
+    from .elec import board_rules, chips, rules  # noqa: F401
     from .mech import rules as _m  # noqa: F401
     return RULES
 
@@ -123,7 +123,7 @@ class Report:
 
 def _where_key(where: dict) -> str:
     ids = []
-    for k in ("symbols", "pins", "nets", "parts", "joints", "features", "items"):
+    for k in ("symbols", "pins", "nets", "parts", "joints", "features", "items", "chips"):
         ids += [str(x) for x in where.get(k, ())]
     return "+".join(ids[:4])
 
@@ -131,7 +131,7 @@ def _where_key(where: dict) -> str:
 def check(design, domains: Iterable[str] | None = None, ctx: Context | None = None) -> Report:
     from .elec import rules as _e  # noqa: F401
     from .elec import board_rules as _b  # noqa: F401
-    wanted = set(domains or ("elec", "board", "mech"))
+    wanted = set(domains or ("elec", "board", "mech", "chip"))
     if "mech" in wanted:
         from .mech import rules as _m  # noqa: F401
     ctx = ctx or Context(design)
