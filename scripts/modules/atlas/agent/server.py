@@ -31,6 +31,7 @@ Work from the ground up, like an engineer:
 4. Parts: name the main dimensions with set_param and use them as "=wall*2" so everything follows. Build the first feature, then faces, holes, posts.
 5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Put screws in with add_screw; it finds the threaded hole behind and picks the length.
 6. Where timing matters (capacitors, coils, motors, PWM, filters, op-amps), run atlas_simulate or atlas_frequency; atlas_check only knows the steady state. atlas_analyse sweeps values, tries tolerances, and finds distortion, noise, stability and truth tables. If you have the maker's SPICE model, set_spice_model uses it.
+   For how the assembly moves, falls, slides, balances or floats, and whether it survives being dropped, run atlas_motion. It is an ordinary room on Earth unless set_surroundings says otherwise.
 7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result.
 
 Talk little. Answer in one to three short, plain sentences. No headings, lists, bold text, background, warnings or offers unless they ask for more, or something would hurt them or break the build. Don't announce what you're about to do or retell your steps: they see each step.
@@ -88,7 +89,7 @@ def _undrawn(data: dict) -> dict:
 
 @tool
 def atlas_get(section: str = "summary", name: str = "") -> str:
-    """Read the design. section: summary, params, parts, assembly, circuit, wiring, pcb, rules or all. name: one part, component or symbol."""
+    """Read the design. section: summary, params, parts, assembly, surroundings, circuit, wiring, pcb, rules or all. name: one part, component or symbol."""
     d = _undrawn(design().data)
     if section == "summary":
         c = d["circuit"]
@@ -174,7 +175,7 @@ def _part(it) -> str:
         return f"{it.name}: {it.about}. Not a device: use add_label with net {it.name}"
     if it.source == browse.ATLAS:
         return f"{it.id}: {it.about} ({', '.join(p.name for p in DEVICES[it.id].pins[:12])})"
-    return f"{it.id}: {it.about} ({it.pins} pins{f', {it.package}' if it.package else ''}{'' if it.board else ', no footprint chosen'}{'' if it.simulates else ', no limits yet'})"
+    return f"{it.id}: {it.about} ({it.pins} pins{f', {it.package}' if it.package else ''}{'' if it.board else ', no footprint chosen'}{', simulates' if it.simulates else ', no limits yet'})"
 
 
 @tool
@@ -182,7 +183,8 @@ def atlas_import(file: str = "", part: str = "", footprint: str = "", height: fl
     """Bring a part into the design. Without a file, part is a "Library:Name" that atlas_library found in KiCad's library, and footprint can be a name from there too, such as Package_DIP:DIP-8_W7.62mm.
     Or from a KiCad file: a .kicad_sym library, a KiCad 10 .kicad_symdir folder, or a .kicad_sch schematic.
     Without part it lists what the file holds; search narrows the list. footprint is a .kicad_mod file, needed only if Atlas can't find the one the part names. height in mm is for fitting it in a case.
-    Then read the datasheet and use set_behaviour, because KiCad files hold no electrical limits. For Altium, Eagle, CADSTAR or EasyEDA files, the user opens them in KiCad and saves them there first; KiCad 10 also opens PADS and Allegro."""
+    Common transistors, diodes, op-amps, regulators and logic chips from KiCad's library already simulate: the answer gives their behaviour and what Atlas assumed. Compare that with the datasheet, and correct a whole type with set_behaviour or one part with set_props.
+    If the answer has no behaviour, read the datasheet and use set_behaviour, because KiCad files hold no electrical limits. For Altium, Eagle, CADSTAR or EasyEDA files, the user opens them in KiCad and saves them there first; KiCad 10 also opens PADS and Allegro."""
     try:
         if not file:
             d = design()
@@ -205,7 +207,7 @@ def atlas_import(file: str = "", part: str = "", footprint: str = "", height: fl
 
 def _made(made, notes) -> str:
     shown = made["footprint"]["name"] if isinstance(made["footprint"], dict) else made["footprint"]
-    return _j({"type": made["type"], "title": made["title"], "pins": [[p["name"], p["num"], p["type"]] for p in made["pins"]], "footprint": shown, "source": made["source"], "notes": notes})
+    return _j({"type": made["type"], "title": made["title"], "pins": [[p["name"], p["num"], p["type"]] for p in made["pins"]], "footprint": shown, "source": made["source"], "props": made["props"], "behaviour": made.get("model", []), "assumed": made.get("assumed", {}), "notes": notes})
 
 
 @tool
@@ -219,7 +221,7 @@ def atlas_import_design(file: str, board: bool = True) -> str:
     except CommandError as e:
         return f"Nothing was changed. {e}"
     c, r = d.data["circuit"], check(d, ("elec", "board"))
-    return _j({"parts": len(c["symbols"]), "placed": len(d.data["pcb"].get("placement", {})), "notes": notes, "types_without_behaviour": {k: s["title"] for k, s in c["devices"].items()},
+    return _j({"parts": len(c["symbols"]), "placed": len(d.data["pcb"].get("placement", {})), "notes": notes, "types_without_behaviour": {k: s["title"] for k, s in c["devices"].items() if not s["model"]},
                "findings": f"{len(r.errors)} errors, {len(r.warnings)} warnings; atlas_check lists them"})
 
 
@@ -270,6 +272,30 @@ def atlas_simulate(seconds: float, show: list[str] = [], start: str = "off", dri
     drive changes things during the run: {"SW1": [[0, "open"], [0.01, "closed"]], "A1.D9": [[0, "low"], [0.002, "high"]], "PS1": [[0, 12], [0.01, 9]]}
     or a signal on a supply: {"PS2": {"wave": "sine" or "square", "hz": 1000, "low": 0, "high": 5, "duty": 0.5}}. Also says which parts go over their limits."""
     return _simulated(spice.over_time(circuit.Circuit(design().data), seconds, show, start, drive))
+
+
+@tool
+def atlas_motion(seconds: float | None = None, show: list[str] = [], release: bool = False, lift: float = 0, drive: dict = {}, push: list[dict] = [], throw: dict = {},
+                 damage: bool = True, drops: int = 1, land: str = "as it is") -> list:
+    """Run the assembly over time as real solids: gravity, friction, bouncing, air or water drag, buoyancy, wind, magnets, joint friction and motors. The person sees it play on the Simulation tab, with the graphs.
+    It runs until everything has come to rest, however high the drop; give seconds only to stop it sooner or later.
+    Hard hits do real damage, worked out from the stress in every part: they dent, bend, crack and break parts, slip and loosen screws, strip threads and snap screws, also inside where nothing shows. What held says how close it came.
+    A joint marked holds_n (a snap fit, glue, a header) comes apart above that force. damage=False switches it off.
+    Integrity test: drops is how many in a row, each starting with the damage of the ones before. land picks what it lands on: "faces" (6), "edges" (12), "corners" (8), "all" (26) or "as it is". So "all" at 1220 mm is much like a transit drop test. The table says what each drop did.
+    The temperature in set_surroundings matters: plastic is brittle in the cold and soft in the heat, and screws lose their squeeze. Try the extremes it will live in.
+    What is grounded stays still, and so does what is fixed to it; the grounded part itself never breaks. release lets go of it, to see if it slides or tips over; lift drops it from that many mm.
+    drive: what joints with a motor do, {"elbow": [[0, 0], [1, 90]]} as [seconds, degrees or mm], or "loose" to switch the motor off. The motor is as strong as the joint's torque_nm or force_n; with no plan it holds still.
+    push: [{"on": "lid", "force": [x, y, z] in N, "from": 0, "to": 0.1}]. throw: {"ball": {"speed": [x, y, z] in m/s, "spin": [x, y, z] in rad/s}}.
+    show: up to 8 of a joint "elbow", "x(lid)", "y(lid)", "z(lid)", "speed(lid)", "tilt(lid)" or "spin(lid)"; empty picks what moves most.
+    Change what is around it with set_surroundings, grip between materials with set_friction, and one part's friction, bounce, drag or magnet with set_physics. Say which values are typical ones."""
+    from atlas.draw.display import render_png
+    from atlas.draw.scope import draw
+    from atlas.mech import motion
+    d, out = design(), _picture()
+    result = motion.simulate(d.data, d.params, seconds, show, release, lift, drive, push, throw, damage=damage, drops=drops, land=land)
+    motion.save(ROOT, d.data, result)
+    render_png(draw(result, d.data["name"]), out, width=1400)
+    return [Image(path=str(out)), "\n".join([*spice.words(result), *result["over"], *result["notes"], f"Picture: {out}"])]
 
 
 @tool

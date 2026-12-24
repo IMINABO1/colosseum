@@ -68,16 +68,17 @@ def _hex(schmitt=False):
     return n
 
 
-def _gate(op):
-    n = Logic(["A"] if op in ("not", "buf") else ["A", "B"], ["Y"])
+def _gate(op, inputs=2, schmitt=False):
+    n = Logic(["A"] if op in ("not", "buf") else [chr(65 + i) for i in range(inputs)], ["Y"], schmitt=schmitt)
     n.g(op, *n.ins, out="Y")
     return n
 
 
-def _dff2():
+def _dff2(active_low=True):
     n = Logic([f"{i}{x}" for i in "12" for x in ("CLR", "D", "CLK", "PRE")], [f"{i}{x}" for i in "12" for x in ("Q", "NQ")])
+    when = (lambda pin: n.g("not", pin)) if active_low else lambda pin: pin
     for i in "12":
-        q = n.flop("d", [f"{i}D"], f"{i}CLK", n.g("not", f"{i}PRE"), n.g("not", f"{i}CLR"))
+        q = n.flop("d", [f"{i}D"], f"{i}CLK", when(f"{i}PRE"), when(f"{i}CLR"))
         n.g("buf", q, out=f"{i}Q")
         n.g("not", q, out=f"{i}NQ")
     return n
@@ -142,12 +143,61 @@ def _shift():
     return n
 
 
-def _decoder():
+def _shift_out():
+    """74HC164: bits shift in on CLK and show at once."""
+    n = Logic(["A", "B", "CLK", "CLR"], [f"Q{x}" for x in "ABCDEFGH"])
+    clear, last = n.g("not", "CLR"), n.g("and", "A", "B")
+    for x in "ABCDEFGH":
+        last = n.flop("d", [last], "CLK", None, clear)
+        n.g("buf", last, out=f"Q{x}")
+    return n
+
+
+def _shift_in():
+    """74HC165: A to H load while LOAD is low, then shift out at QH, H first."""
+    n = Logic(["LOAD", "CLK", "INH", "SER", *"ABCDEFGH"], ["QH", "NQH"])
+    clk, load, last = n.g("or", "CLK", "INH"), n.g("not", "LOAD"), "SER"
+    for x in "ABCDEFGH":
+        last = n.flop("d", [last], clk, n.g("and", load, x), n.g("and", load, n.g("not", x)))
+    n.g("buf", last, out="QH")
+    n.g("not", last, out="NQH")
+    return n
+
+
+def _register():
+    """74HC273: eight flip-flops with one clock and one clear."""
+    n = Logic(["CLR", "CLK"] + [f"D{i}" for i in range(1, 9)], [f"Q{i}" for i in range(1, 9)])
+    clear = n.g("not", "CLR")
+    for i in range(1, 9):
+        n.g("buf", n.flop("d", [f"D{i}"], "CLK", None, clear), out=f"Q{i}")
+    return n
+
+
+def _ripple(clk, clear, outs, n=None):
+    """Counts falling edges; each stage clocks the next."""
+    n = n or Logic([clk, clear], outs)
+    for out in outs:
+        q = f"_{out}"
+        low = n.g("not", q)
+        n.flop("d", [low], n.g("not", clk), None, clear, q)
+        n.g("buf", q, out=out)
+        clk = q
+    return n
+
+
+def _ripple2():
+    n = Logic(["1CLK", "1CLR", "2CLK", "2CLR"], [f"{i}Q{x}" for i in "12" for x in "ABCD"])
+    for i in "12":
+        _ripple(f"{i}CLK", f"{i}CLR", [f"{i}Q{x}" for x in "ABCD"], n)
+    return n
+
+
+def _decoder(op="nand"):
     n = Logic(["A", "B", "C", "G1", "G2A", "G2B"], [f"Y{i}" for i in range(8)])
     low = {x: n.g("not", x) for x in "ABC"}
     on = n.g("and", "G1", n.g("not", "G2A"), n.g("not", "G2B"))
     for i in range(8):
-        n.g("nand", on, *(x if i >> k & 1 else low[x] for k, x in enumerate("ABC")), out=f"Y{i}")
+        n.g(op, on, *(x if i >> k & 1 else low[x] for k, x in enumerate("ABC")), out=f"Y{i}")
     return n
 
 
@@ -187,7 +237,10 @@ def _adder():
 
 CHIPS = {"74HC00": lambda: _quad("nand"), "74HC02": lambda: _quad("nor"), "74HC08": lambda: _quad("and"), "74HC32": lambda: _quad("or"), "74HC86": lambda: _quad("xor"), "74HC04": _hex,
          "74HC14": lambda: _hex(True), "74HC74": _dff2, "74HC73": _jk2, "74HC161": _counter, "74HC595": _shift, "74HC138": _decoder, "74HC157": _mux, "74HC283": _adder,
-         "CD4017": _decade, "CD4511": _seven, **{op: functools.partial(_gate, op) for op in OPS}, "dff": lambda: _one("d"), "jkff": lambda: _one("jk"), "srlatch": lambda: _one("sr")}
+         "74HC164": _shift_out, "74HC165": _shift_in, "74HC238": lambda: _decoder("and"), "74HC273": _register, "74HC393": _ripple2, "CD4013": lambda: _dff2(False),
+         "CD4040": lambda: _ripple("CLK", "RST", [f"Q{i}" for i in range(1, 13)]), "CD4017": _decade, "CD4511": _seven, **{op: functools.partial(_gate, op) for op in OPS},
+         **{f"{op}{k}": functools.partial(_gate, op, k) for op in ("and", "or", "nand", "nor", "xor") for k in (3, 4, 8, 13)},
+         **{f"{op}{k}_schmitt": functools.partial(_gate, op, k or 2, True) for op, k in (("nand", ""), ("nand", 4), ("not", ""), ("buf", ""))}, "dff": lambda: _one("d"), "jkff": lambda: _one("jk"), "srlatch": lambda: _one("sr")}
 
 
 @functools.cache

@@ -36,6 +36,8 @@ if(WITH_BULLET)
   add_subdirectory(rigidbody)
 endif()
 
+add_subdirectory(atlas_physics)
+
 
 if(WIN32)
   # Only windows needs utf16 converter.

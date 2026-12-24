@@ -210,6 +210,18 @@ def test_an_imported_design_can_be_edited():
         assert nets(d.data) == was and not [x for x in check(d, ("board",)).findings if x.rule == "P03"]
 
 
+def test_a_part_kicad_describes_comes_in_with_its_limits():
+    pins = [("1", "GND", 0, -G, "power_in"), ("2", "VO", 5.08, 0, "power_out"), ("3", "VI", -5.08, 0, "power_in")]
+    symbol = lib("AMS1117-3.3", (1, pins)).replace("T:AMS", "Regulator_Linear:AMS", 1)
+    text = page(part("AMS1117-3.3", "U1", 50, 50), part("BUSSED", "U2", 90, 50)).replace('(lib_id "T:AMS', '(lib_id "Regulator_Linear:AMS')
+    for key in ("Description", "ki_description"):
+        words = f'(property "{key}" "1A Low Dropout regulator, positive, 3.3V fixed output, SOT-223" (at 0 0 0)) (symbol "AMS1117-3.3_1_1"'
+        d = opened(p__kicad_sch=text.replace("(lib_symbols ", "(lib_symbols " + symbol.replace('(symbol "AMS1117-3.3_1_1"', words)))
+        spec = {k: d[0]["circuit"]["devices"][s["type"]] for k, s in d[0]["circuit"]["symbols"].items()}
+        assert spec["U1"]["props"]["volts"] == 3.3 and spec["U1"]["model"][0][0] == "REG" and "theta_ja" in spec["U1"]["assumed"], key
+        assert not spec["U2"]["model"]
+
+
 def test_values_are_read_or_refused_never_guessed():
     for kind, text, want in (("R", "4k7", 4700), ("R", "10K", 10000), ("R", "0R1", .1), ("R", "330", 330), ("R", "2,2k", 2200), ("C", "100nF", 1e-7), ("C", "4u7", 4.7e-6), ("C", "22 pF", 2.2e-11), ("L", "10uH", 1e-5)):
         got = _value(kind, text)

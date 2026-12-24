@@ -75,7 +75,7 @@ class Reader:
         self.show, self.read, self.seconds, self.start, self.source, self.low, self.high, self.drive = _list(show), read, seconds, start, source, low, high, drive
 
     def __call__(self, data, changes) -> list[tuple[str, str, float]]:
-        ckt, celsius = Circuit(_with(data, changes)), changes.get("temperature", 27.0)
+        ckt, celsius = Circuit(_with(data, changes)), changes.get("temperature")
         if self.read == "steady":
             probe = spice.steady(ckt, celsius)
             return [(name, unit, float(y[0])) for name, unit, y in map(probe.named, self.show)]
@@ -122,7 +122,7 @@ def _r(v, digits=6) -> float:
 def sweep(data, part, low=None, high=None, points=21, values=None, also=None, show=None, log=None, **how) -> dict:
     """An answer against a part's value, a source's volts or the temperature. also, {"part": .., "values": [..]}, repeats it for each of its values."""
     warm = part == "temperature"
-    ref, prop, now, unit = ("", "temperature", 27.0, "°C") if warm else _prop(data, part)
+    ref, prop, now, unit = ("", "temperature", Circuit(data).celsius, "°C") if warm else _prop(data, part)
     if values:
         xs = [real(v, "a value") for v in values]
     else:
@@ -272,7 +272,7 @@ def spectrum(data, show=None, hz=None, cycles=10, harmonics=9, start="settled", 
                    notes=["dBV: 0 dB is 1 V RMS. Distortion is all the harmonics together against the main frequency. The table gives peak sizes.", *probe.net.notes])
 
 
-def noise(data, source, out, low=10, high=1e5, ohms=None, celsius=27.0) -> dict:
+def noise(data, source, out, low=10, high=1e5, ohms=None, celsius=None) -> dict:
     """The hiss the parts themselves make at one point."""
     low, high = real(low, "low", over=0), real(high, "high", over=0)
     if high <= low:
@@ -292,7 +292,7 @@ def noise(data, source, out, low=10, high=1e5, ohms=None, celsius=27.0) -> dict:
                    {"unit": "Hz", "log": True, "low": low, "high": high}, notes=["Resistors, diodes, junction transistors and JFETs make noise here. MOSFETs, op-amps and other chips count as silent, so a real circuit hisses more."])
 
 
-def transfer(data, source, out, celsius=27.0) -> dict:
+def transfer(data, source, out, celsius=None) -> dict:
     """Small-signal gain from a source to a point, and the resistances at both ends."""
     net = spice.driven(Circuit(data), source, celsius)
     got = spice.run(net, f".tf v({spice.Probe(net, {'': np.zeros(1)}).point(out)}) {net.ac_name}")
@@ -303,7 +303,7 @@ def transfer(data, source, out, celsius=27.0) -> dict:
     return _answer("transfer", f"{source} to {out}, for small slow changes", [out], {"source": source}, table=table)
 
 
-def poles(data, source, out, celsius=27.0) -> dict:
+def poles(data, source, out, celsius=None) -> dict:
     """Poles and zeros: the circuit's own rhythms, and whether any of them grows."""
     net = spice.driven(Circuit(data), source, celsius)
     a, b = net.ac_nodes

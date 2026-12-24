@@ -46,8 +46,8 @@ OWN = {
     (ANALOG, OPAMPS): "OPAMP LM358 LM741 TL072 NE5532 MCP6002 OPAMP_IDEAL", (ANALOG, CURRENT_AMPS): "INA169", (ANALOG, COMPARATORS): "LM393", (ANALOG, TIMERS): "NE555",
     (PROCESSORS, "Microchip AVR"): "ATMEGA328P", (PROCESSORS, BOARDS): "ARDUINO_UNO ESP32_DEVKITC ESP32_S3_DEVKITC JETSON_ORIN_NANO RASPBERRY_PI_5",
     (POWER, LINEAR): "LDO LM7805 LM7809 LM7812 AMS1117_3V3 LM317", (POWER, SWITCHING): "BUCK BOOST", (CONNECTORS, TERMINALS): "TERMINAL", (CONNECTORS, HEADERS): "HEADER",
-    (LOGIC, GATES): "74HC00 74HC02 74HC04 74HC08 74HC14 74HC32 74HC86 GATE", (LOGIC, FLIPFLOPS): "74HC74 74HC73 DFF JKFF SRLATCH", (LOGIC, SELECTORS): "74HC138 74HC157 CD4511", (LOGIC, COUNTERS): "74HC161 CD4017",
-    (LOGIC, ADDERS): "74HC283", (LOGIC, REGISTERS): "74HC595",
+    (LOGIC, GATES): "74HC00 74HC02 74HC04 74HC08 74HC14 74HC32 74HC86 GATE", (LOGIC, FLIPFLOPS): "74HC74 74HC73 74HC273 CD4013 DFF JKFF SRLATCH", (LOGIC, SELECTORS): "74HC138 74HC238 74HC157 CD4511", (LOGIC, COUNTERS): "74HC161 74HC393 CD4017 CD4040",
+    (LOGIC, ADDERS): "74HC283", (LOGIC, REGISTERS): "74HC595 74HC164 74HC165",
 }
 OWN = {t: place for place, types in OWN.items() for t in types.split()}
 # Where Atlas's kinds of part go when a new one isn't listed above.
@@ -191,7 +191,7 @@ def _always() -> tuple[Item, ...]:
         group, family = _place(lib, name, f"{r['about']} {r['words']}")
         if group == LOGIC and not r["about"]:
             group, family = like.get(_number(name), (group, family))
-        out.append(Item(id_, name, r["about"], group, family, KICAD, _package(r["package"]), r["pins"], False, r["board"],
+        out.append(Item(id_, name, r["about"], group, family, KICAD, _package(r["package"]), r["pins"], r["simulates"], r["board"],
                         lib.endswith(("_IEEE", "_Shielded", "_MountingPin")) or bool(VARIANT.search(name)), text=r["words"]))
     return tuple(out)
 

@@ -60,6 +60,9 @@ def _table(d, rows, x, y) -> tuple[float, float]:
 def draw(result: dict | None, title="", old=False, pane: tuple[float, float] | None = None) -> Drawing:
     """pane: width and height to fill. Without it the picture is as tall as it needs to be, with each name above its strip."""
     d = Drawing(bg=BG, unit=2.0)
+    if pane and result and result["kind"] == "motion":
+        result = {**result, "over": [], "notes": [], "table": None}     # the Movement panel says these
+    what = "design" if result and result["kind"] == "motion" else "circuit"
     WIDE, TALL, GAP, HEAD = 150.0, 24.0, 7.0, 14.0
     foot = 7 + 3.4 * len(result["over"]) + 3 * len(result["notes"]) if result else 0
     table, traces = result.get("table") if result else None, result["traces"] if result else []
@@ -69,7 +72,7 @@ def draw(result: dict | None, title="", old=False, pane: tuple[float, float] | N
     if pane:
         count = max(len(result["traces"]) if result else 0, 1)
         WIDE, GAP, HEAD = max(pane[0] - LEFT - SIDE - beside, 40.0), 1.5, 8.0 if old else 5.5
-        TALL = max((pane[1] - HEAD - foot + GAP) / count - GAP, 8.0)
+        TALL = max((pane[1] - HEAD - foot + GAP) / count - GAP, 4.5)
     if table and not traces:
         right, y = _table(d, table, 0, 0)
         y -= 2
@@ -78,7 +81,7 @@ def draw(result: dict | None, title="", old=False, pane: tuple[float, float] | N
             y -= 3.2
         d.text(0, HEAD - 3.7, _title(result, title), 2.5, INK, "l", "b", bold=True)
         if old:
-            d.text(0, 1.4, "The circuit has changed since this was worked out.", 2.0, WARN, "l", "b")
+            d.text(0, 1.4, f"The {what} has changed since this was worked out.", 2.0, WARN, "l", "b")
         d.extent = (-LEFT, min(y, HEAD - pane[1]), max(right + 4, pane[0] - LEFT), HEAD) if pane else (-6, y, max(right + 4, 90), HEAD)
         return d
     if not result or not traces:
@@ -150,7 +153,7 @@ def draw(result: dict | None, title="", old=False, pane: tuple[float, float] | N
     d.strips = strips
     d.text(0, HEAD - (3.7 if pane else 4.5), _title(result, title), 2.5 if pane else 2.8, INK, "l", "b", bold=True)
     if old:
-        d.text(0, 1.4 if pane else 6.6, "The circuit has changed since this was simulated.", 2.0, WARN, "l", "b")
+        d.text(0, 1.4 if pane else 6.6, f"The {what} has changed since this was simulated.", 2.0, WARN, "l", "b")
     d.extent = (-LEFT, y, WIDE + SIDE + beside, HEAD) if pane else (-16, y, WIDE + 4, HEAD)
     return d
 

@@ -861,6 +861,7 @@ def register():
     key("atlas.delete", "DEL")
     key("atlas.track", "T")
     km2 = kc.keymaps.new(name="Screen", space_type="EMPTY")
+    _keys.append((km2, km2.keymap_items.new("atlas.mouse", "MOUSEMOVE", "ANY", any=True, head=True)))
     for typ, mods, redo in (("Z", ("ctrl",), False), ("Z", ("ctrl", "shift"), True), ("Y", ("ctrl",), True)):
         it = km2.keymap_items.new("atlas.undo", typ, "PRESS", head=True, **{m: True for m in mods})
         it.properties.redo = redo

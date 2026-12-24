@@ -11,7 +11,7 @@ import numpy as np
 
 from ..rules import WARNING, found, rule
 from .boards import CALLED, JOB_OF, able, one_of, taken
-from .library import DEVICES, fmt
+from .library import DEVICES, fmt, in_words
 
 AMPACITY = {30: .5, 28: .8, 26: 1.3, 24: 2.1, 22: 3.0, 20: 5.0, 18: 7.0, 16: 10.0, 14: 15.0, 12: 20.0}
 SOURCES = tuple(t for t, d in DEVICES.items() if d.category == "Source")
@@ -365,6 +365,7 @@ def _e12(r):
 @rule("E07", "Overheats", "elec", ambient_c=25.0, tj_max_c=125.0)
 def heat(ctx):
     """Dissipation above the part's rating."""
+    around = ctx.data.get("surroundings", {}).get("temperature", ctx.limit("E07", "ambient_c"))
     for e in ctx.dc.elements:
         if e.ref.startswith("wire:") or not e.i:
             continue
@@ -376,7 +377,7 @@ def heat(ctx):
                             measured=round(p, 4), limit=e.p["p_max"], unit="W", symbols=[e.ref])
         elif e.kind in ("NMOS", "NPN") and e.p.get("theta"):
             loss = sum(ctx.dc.volts[p] * i for p, i in zip(e.pins, e.i))
-            tj = ctx.limit("E07", "ambient_c") + loss * e.p["theta"]
+            tj = around + loss * e.p["theta"]
             if tj > ctx.limit("E07", "tj_max_c"):
                 _state(ctx, e.ref, "overheats", f"{tj:.0f} °C", 6)
                 yield found(f"{_label(ctx, e.ref)} turns {fmt(loss, 'W')} into heat and reaches about {tj:.0f} °C.",
@@ -385,7 +386,7 @@ def heat(ctx):
         elif e.kind == "REG" and e.p.get("theta") and e.state != "off":
             iout = e.mem.get("iout", 0)
             loss = ctx.dc.across(e.pins[0], e.pins[2]) * e.i[0] - ctx.dc.across(e.pins[1], e.pins[2]) * iout
-            tj = ctx.limit("E07", "ambient_c") + loss * e.p["theta"]
+            tj = around + loss * e.p["theta"]
             if tj > ctx.limit("E07", "tj_max_c"):
                 _state(ctx, e.ref, "overheats", f"{tj:.0f} °C", 6)
                 yield found(f"The regulator in {_label(ctx, e.ref)} drops {fmt(loss, 'W')} as heat and reaches about {tj:.0f} °C.",
@@ -531,6 +532,19 @@ def uncheckable(ctx):
             _state(ctx, ref, "unchecked", "voltage limit not given", 1)
             yield found(f"{_label(ctx, ref)} doesn't say how much voltage {' and '.join(blind)} can take, so Atlas can't tell if it would survive.",
                         "Ask the assistant to add its highest supply voltage from the datasheet.", title="Voltage limit not given", symbols=[ref], pins=blind)
+
+
+@rule("E21", "Some values are assumed", "elec", WARNING)
+def assumed(ctx):
+    """An imported part simulates with typical values where its library gives none, so what depends on them may differ from the real part."""
+    kinds = {}
+    for ref, dev in ctx.ckt.devices.items():
+        given = ctx.ckt.symbols[ref].get("props", {})
+        wired = dev and dev.assumed and any(len(ctx.ckt.pins_on(ctx.ckt.net_of[f"{ref}.{p.name}"])) > 1 for p in dev.pins)
+        if wired and (left := tuple(text for k, text in dev.assumed.items() if k not in given)):
+            kinds.setdefault((dev.title, left), []).append(ref)
+    for (title, left), refs in kinds.items():
+        yield found(f"For {', '.join(sorted(refs))} ({title}) Atlas assumed {in_words(left)}.", "Compare that with the datasheet, or ask the assistant to, and correct what differs.", symbols=sorted(refs))
 
 
 @rule("E18", "Pin can't do that job", "elec")

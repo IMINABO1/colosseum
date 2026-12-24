@@ -30,6 +30,7 @@ class Circuit:
     def __init__(self, data: dict):
         self.data = data
         self.c = data["circuit"]
+        self.celsius: float = data.get("surroundings", {}).get("temperature", 27.0)
         self.symbols: dict = self.c["symbols"]
         self.devices: dict[str, Device] = {r: device(self.c, s["type"]) for r, s in self.symbols.items()}
         for r, s in self.symbols.items():
@@ -325,18 +326,20 @@ def add_symbol(d: Design, type: str, at: list, ref: str | None = None, props: di
 
 @command
 def define_device(d: Design, type: str, title: str, pins: list, ref: str = "U", props: dict | None = None, units: dict | None = None,
-                  model: list | None = None, footprint: str | dict | None = None, source: str = "", origin: str = "", drawn: dict | None = None):
+                  model: list | None = None, footprint: str | dict | None = None, source: str = "", origin: str = "", drawn: dict | None = None, assumed: dict | None = None):
     """Add a device from its datasheet. For one another app already has, use atlas_import instead. pins: [{name, num, type, side}], type one of power_in, power_out, ground, input,
     output, bidirectional, passive, open_collector, analog, no_connect; side left/right/top/bottom.
     model: behaviour elements, e.g. [["LOAD","VCC","GND","$amps","$v_min","$v_max","$v_abs_max"]] with those names in props.
     Always give v_min, v_max and v_abs_max for a powered device, and the datasheet link in source. Rule E16 warns about a
-    part without a model or a voltage limit; a plain connector only needs amps_max in props. Leave origin and drawn to the importers."""
+    part without a model or a voltage limit; a plain connector only needs amps_max in props. Leave origin, drawn and assumed to the importers."""
     check_id(type)
     if type in DEVICES:
         raise CommandError(f"{type} is a built-in device; pick another name")
     spec = {"title": title, "ref": check_id(ref), "pins": pins, "props": props or {}, "units": units or {}, "model": model or [], "footprint": footprint, "source": source}
     if origin:
         spec["origin"] = origin
+    if assumed:
+        spec["assumed"] = assumed
     if drawn:
         if set(drawn.get("pins", {})) != {p.get("name") for p in pins if isinstance(p, dict)}:
             raise CommandError("the drawing must place every pin")
@@ -356,11 +359,16 @@ def define_device(d: Design, type: str, title: str, pins: list, ref: str = "U", 
 @command
 def set_behaviour(d: Design, type: str, props: dict, model: list, units: dict | None = None, source: str = ""):
     """Give a device of this design, such as an imported one, its electrical limits and behaviour from the datasheet. Its pins and footprint stay.
-    props and model are as in define_device, e.g. {"amps": 0.012, "v_min": 3.0, "v_max": 3.6, "v_abs_max": 4.0} and [["LOAD","VDD","GND","$amps","$v_min","$v_max","$v_abs_max"]]."""
+    props and model are as in define_device, e.g. {"amps": 0.012, "v_min": 3.0, "v_max": 3.6, "v_abs_max": 4.0} and [["LOAD","VDD","GND","$amps","$v_min","$v_max","$v_abs_max"]].
+    Rule E21 stops calling a value assumed once you give it here."""
     devices = d.data["circuit"]["devices"]
     old = get(devices, type, "device of this design")
     spec = {**old, "props": {**old["props"], **props}, "model": model, "units": {**old["units"], **(units or {})}, "source": source or old["source"]}
     check_spec(spec, type)
+    same = [list(m) for m in model] == [list(m) for m in old["model"]]
+    spec["assumed"] = {k: text for k, text in old.get("assumed", {}).items() if k not in props and (same or k in spec["props"])}
+    if not spec["assumed"]:
+        del spec["assumed"]
     devices[type] = spec
 
 

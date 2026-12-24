@@ -48,6 +48,8 @@ class State:
         self.arranging: threading.Thread | None = None
         self._arranged = None
         self._simulated = None
+        self._told = None               # how far a simulation is, set by its thread
+        self.moving = False             # working out how the assembly moves; the checks wait for it
 
     @property
     def data(self):
@@ -123,10 +125,31 @@ class State:
             self.say("A simulation is still running.", True)
             return
         data, root = copy.deepcopy(self.data), self.design.root
+        self._simulate(root, lambda: spice.save(root, data, analyses.run(data, kind, **ask)), then)
 
+    def move(self, then=lambda: None, **ask):
+        """Work out how the assembly moves, in the background."""
+        if self.simulating and self.simulating.is_alive():
+            self.say("A simulation is still running.", True)
+            return
+        from ..mech import motion
+        snap, root, checks = Design.from_data(copy.deepcopy(self.data)), self.design.root, self._worker
+
+        def tell(text):
+            self._told = text
+
+        def run():
+            if checks:
+                checks.join()       # two threads meshing the same solids break each other
+            motion.save(root, snap.data, motion.simulate(snap.data, snap.params, tell=tell, **ask))
+
+        self.moving = True
+        self._simulate(root, run, then)
+
+    def _simulate(self, root, run, then):
         def work():
             try:
-                spice.save(root, data, analyses.run(data, kind, **ask))
+                run()
                 self._simulated = (root, None, then)
             except CommandError as e:
                 self._simulated = (root, str(e), then)
@@ -168,6 +191,11 @@ class State:
         elif self.do(*moves, note="arrange") is not None:
             self.say("Arranged. Ctrl Z puts it back.")
 
+    def _summary(self) -> str:
+        if not self.scope or self.scope["kind"] != "motion":
+            return "Simulated."
+        return next((n for n in self.scope["notes"] if " hits " in n), "Simulated.")
+
     def _read_scope(self) -> bool:
         """Pick up a new simulation, from here or from the assistant."""
         try:
@@ -181,7 +209,7 @@ class State:
         return True
 
     def _start_mech(self):
-        if self._worker and self._worker.is_alive():
+        if self._worker and self._worker.is_alive() or self.moving:
             return
         rev, snap = self.version, Design.from_data(copy.deepcopy(self.data))
 
@@ -209,20 +237,32 @@ class State:
                 redraw()
             else:
                 self._start_mech()
+        if self._told:
+            text, self._told = self._told, None
+            self.say(text)
         if self._arranged:
             self._place()
         if self._simulated:
             (root, wrong, then), self._simulated = self._simulated, None
+            if self.moving:
+                self.moving = False
+                if self.stale:
+                    self._start_mech()
             if root == self.design.root:
                 self._read_scope()
                 over = self.scope["over"] if self.scope and not wrong else []
-                self.say(wrong or (over[0] if over else "Simulated."), bool(wrong or over))
+                self.say(wrong or (over[0].partition(": ")[0].partition(", as far as")[0] if over else self._summary()), bool(wrong or over))
                 if not wrong:
                     then()
         elif not (self.simulating and self.simulating.is_alive()) and self._read_scope():
+            from .motion import play
             from .panels import show_scope
-            self.say("The assistant simulated the circuit.")
-            show_scope(asked=False)
+            if self.scope and self.scope["kind"] == "motion":
+                self.say("The assistant simulated how it moves. It is on the Simulation tab.")
+                play(asked=False)
+            else:
+                self.say("The assistant simulated the circuit.")
+                show_scope(asked=False)
         try:
             if self.design.reload():
                 last = self.design.history(1)

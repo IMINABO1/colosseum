@@ -57,6 +57,7 @@ class Device:
     value_prop: str | None = None
     board: dict | None = None     # how to compile for it, when it comes from a board pack
     pieces: list = field(default_factory=list)     # (x0, y0, x1, y1, letter) for a chip drawn in several places
+    assumed: dict = field(default_factory=dict)    # what an importer had to assume, by property
 
     def pin(self, name: str) -> Pin | None:
         return next((p for p in self.pins if p.name == name or p.num == name), None)
@@ -339,7 +340,7 @@ def custom(spec: dict, type_: str) -> Device:
     dev = Device(type_, spec.get("title", type_), spec.get("ref", "U"), pins, art, dict(spec.get("props", {})), spec.get("units", {}),
                   [tuple(m) for m in spec.get("model", [])], bring(fp) if isinstance(fp := spec.get("footprint"), dict) else fp,
                   {"kind": "pcb", "size": (34, h), "color": "#2b3a55", "pins": mod_pins, "chips": [(9, 4, 16, h - 8, spec.get("title", type_)[:12])]},
-                  spec.get("source", ""), spec.get("category", "Custom"))
+                  spec.get("source", ""), spec.get("category", "Custom"), assumed=spec.get("assumed", {}))
     return drawn(dev, spec["drawn"]) if spec.get("drawn") else dev
 
 
@@ -527,10 +528,17 @@ def fmt(v: float, unit: str = "", digits: int = 3) -> str:
     a = abs(v)
     if a < 1e-15:
         return f"0 {unit}".strip()
+    if unit.startswith("°"):
+        return f"{v:.{digits}g} {unit}"
     for mult, pre in ((1e9, "G"), (1e6, "M"), (1e3, "k"), (1, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")):
         if a >= mult * 0.9995:
             return f"{v / mult:.{digits}g} {pre}{unit}".strip() if (pre or unit) else f"{v:.{digits}g}"
     return f"{v:.2g} {unit}".strip()
+
+
+def in_words(texts) -> str:
+    *most, last = texts
+    return f"{', '.join(most)} and {last}" if most else last
 
 
 def value_text(dev: Device, sym: dict) -> str:

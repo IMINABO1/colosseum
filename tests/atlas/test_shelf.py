@@ -29,7 +29,7 @@ def test_a_search_puts_the_closest_name_first():
     assert shelf.search("") == [] and shelf.search("zzqx") == []
 
 
-def test_a_part_is_taken_placed_and_never_passed_as_checked():
+def test_a_part_is_taken_and_placed_with_its_limits():
     with tempfile.TemporaryDirectory() as home:
         d = empty(home)
         cmds, type_, _ = shelf.take(d.data, "Transistor_FET:IRLZ44N")
@@ -38,6 +38,14 @@ def test_a_part_is_taken_placed_and_never_passed_as_checked():
                  {"do": "add_symbol", "type": "R", "at": [30, 0]}, {"do": "connect", "a": "Q1.D", "b": "R1.1"}], "test")
         dev = Circuit(d.data).devices["Q1"]
         assert {p.num: p.name for p in dev.pins} == {"1": "G", "2": "D", "3": "S"} and len({(p.x, p.y) for p in dev.pins}) == 3
+        assert dev.props["v_ds_max"] == 55 and "E16" not in {f.rule for f in check(d, ["elec"]).findings}
+
+
+def test_a_part_with_nothing_known_is_never_passed_as_checked():
+    with tempfile.TemporaryDirectory() as home:
+        d = empty(home)
+        cmds, type_, _ = shelf.take(d.data, "Sensor_Temperature:DS18B20")
+        d.apply([*cmds, {"do": "add_symbol", "type": type_, "at": [0, 0]}, {"do": "add_symbol", "type": "R", "at": [30, 0]}, {"do": "connect", "a": "U1.DQ", "b": "R1.1"}], "test")
         assert "E16" in {f.rule for f in check(d, ["elec"]).findings}
         assert json.dumps(Design(Path(home)).data) == json.dumps(d.data)
 

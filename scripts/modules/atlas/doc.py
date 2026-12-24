@@ -25,6 +25,7 @@ EMPTY = {
     "name": "Untitled", "rev": 0, "params": {}, "parts": {},
     "assembly": {"components": {}, "joints": {}},
     "circuit": {"symbols": {}, "labels": {}, "junctions": {}, "wires": {}, "devices": {}},
+    "surroundings": {},
     "wiring": {"modules": {}, "routes": {}},
     "pcb": {},
     "rules": {"severity": {}, "waive": {}, "asserts": {}, "limits": {}},

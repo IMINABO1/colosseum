@@ -12,8 +12,9 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 
 from ..doc import CommandError
 from ..elec.library import fmt, parse_value
+from ..mech import motion as mechanics
 from ..mech.commands import _members
-from . import chat, edit3d, scene
+from . import chat, edit3d, motion, scene
 from .edit3d import num
 from .state import S, VIEW_OF, example, home, redraw, settings, view_of
 
@@ -63,6 +64,10 @@ class AtlasSettings(bpy.types.PropertyGroup):
     track_width: FloatProperty(name="Track", default=.3, min=.1, max=10, precision=2)
     style3d: EnumProperty(name="Look", items=scene.STYLES, update=_style)
     explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=_explode, description="Pull the assembly apart the way it really comes apart")
+    play_speed: FloatProperty(name="Speed", description="1 is real speed, 0.1 is ten times slower, 4 is four times faster", default=1, min=.0005, max=1000, soft_min=.001, soft_max=100, precision=3, step=10)
+    play_time: FloatProperty(name="Time", description="Drag to any moment. It pauses there", unit="NONE", precision=4, step=.1, get=motion.get_time, set=motion.set_time)
+    play_view: EnumProperty(name="View", items=motion.VIEWS, update=motion.review)
+    play_explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=motion.spread, description="Pull this moment of the simulation apart, pieces and all")
     show_connectors: BoolProperty(name="Connectors", description="Show where parts can be joined", update=_touch)
     joint_type: EnumProperty(name="Joint", items=[(k, k.capitalize(), d) for k, d in (("rigid", "Fixed"), ("revolute", "Turns about its axis"), ("slider", "Slides along its axis"),
                                                                                      ("cylindrical", "Turns and slides"), ("planar", "Slides on a plane"), ("ball", "Swivels"))])
@@ -165,6 +170,11 @@ def refill():
         for k, j in held[:3]:
             if j["type"] != "fastener":
                 _joint_rows(add, k, j)
+        own = c.get("physics", {})
+        for k, label, u in (("friction", "Friction", ""), ("bounce", "Bounce", ""), ("drag", "Drag coefficient", "")):
+            add("moves", label, f"physics:{key}", k, own.get(k, ""), u)
+        for i in range(3):
+            add("moves", f"Magnet {XYZ[str(i)]}", f"physics:{key}", f"magnet.{i}", own.get("magnet", ["", "", ""])[i], "A·m²")
         if not held or c.get("ground"):
             for g, u in (("at", "mm"), ("rot", "°")):
                 v = c.get(g, [0, 0, 0])
@@ -200,7 +210,12 @@ def _joint_rows(add, k, j):
         add("joint", "Position", f"joint:{k}", "value", j.get("value", 0), "mm" if j["type"] in ("slider", "cylindrical") else "°")
         add("joint", "From", f"joint:{k}", "limits.0", lim[0])
         add("joint", "To", f"joint:{k}", "limits.1", lim[1])
-        add("joint", "Motor torque", f"joint:{k}", "torque_nm", j.get("torque_nm", ""), "N·m")
+        if j["type"] in ("slider", "cylindrical"):
+            add("joint", "Motor force", f"joint:{k}", "force_n", j.get("force_n", ""), "N")
+        elif j["type"] != "ball":
+            add("joint", "Motor torque", f"joint:{k}", "torque_nm", j.get("torque_nm", ""), "N·m")
+        if j["type"] != "ball":
+            add("joint", "Friction", f"joint:{k}", "friction", j.get("friction", ""), "N" if j["type"] in ("slider", "cylindrical") else "N·m")
 
 
 def run_edits():
@@ -245,6 +260,15 @@ def run_edits():
                     lim[1 - end] = lim[end]
                 key, v = "limits", lim
             ok = S.do({"do": "set_joint", "id": ref, "changes": {key: v}}, note=f"{ref} {key}")
+        elif kind == "physics":
+            own = copy.deepcopy(d["assembly"]["components"][ref].get("physics", {}))
+            if key.startswith("magnet."):
+                own.setdefault("magnet", [0, 0, 0])[int(key[-1])] = v or 0
+                if not any(own["magnet"]):
+                    del own["magnet"]
+            else:
+                own[key] = v
+            ok = S.do({"do": "set_physics", "id": ref, "reset": True, **{k: x for k, x in own.items() if x is not None}}, note=f"{ref} {key}")
         elif kind == "component":
             c = d["assembly"]["components"][ref]
             box = {g: list(c.get(g, [0, 0, 0])) for g in ("at", "rot")}
@@ -291,7 +315,7 @@ class Side:
 
     @classmethod
     def poll(cls, context):
-        return S.design is not None and (context.space_data.type == "VIEW_3D" or view_of(context) in ("schematic", "wiring", "board"))
+        return S.design is not None and context.workspace.name != motion.TAB and (context.space_data.type == "VIEW_3D" or view_of(context) in ("schematic", "wiring", "board"))
 
 
 class SelectionPanel(Side):
@@ -354,6 +378,9 @@ class SelectionPanel(Side):
             la.label(text="Held by", icon="LINKED")
             rows(la, "joint")
         rows(la, "place")
+        if any(f.group == "moves" for f in S.opts.fields):
+            la.label(text="When it moves", icon="PHYSICS")
+            rows(la, "moves")
 
 
 class DimsPanel(Side):
@@ -447,6 +474,13 @@ class ATLAS_OT_select_tag(bpy.types.Operator):
     """Select this"""
     bl_idname, bl_label, bl_options = "atlas.select_tag", "Select", {"INTERNAL"}
     tag: StringProperty()
+
+    @classmethod
+    def description(cls, context, props):
+        kind, _, key = props.tag.partition(":")
+        if kind in ("component", "joint") and (ids := mechanics.meanings(S.data).get(key)):
+            scene.glow(ids, 200 * context.preferences.system.ui_scale)
+        return "Select this"
 
     def execute(self, context):
         S.select(self.tag)
@@ -602,7 +636,10 @@ class ATLAS_OT_simulate(bpy.types.Operator):
         return S.design is not None
 
     def invoke(self, context, event):
-        last, symbols = S.scope or {}, S.data["circuit"]["symbols"]
+        if context.workspace.name in (SCREEN["mech"], motion.TAB) and bpy.ops.atlas.move.poll():
+            bpy.ops.atlas.move("INVOKE_DEFAULT")
+            return {"CANCELLED"}
+        last, symbols = S.scope if S.scope and S.scope["kind"] in NEEDS else {}, S.data["circuit"]["symbols"]
         self.kind = last["kind"] if last.get("kind") in NEEDS else "time"
         self.show = "; ".join(last.get("show", []))
         if self.kind == "time" and last:
@@ -831,7 +868,7 @@ was_empty = False
 
 
 def settle(area):
-    """The first time a pane is seen, fit the design in it and show the Design tab. A design's first part is fitted too."""
+    """The first time a pane is seen, fit the design in it and show its own side tab. A design's first part is fitted too."""
     global was_empty
     empty = not S.data["assembly"]["components"] if S.design else True
     if was_empty and not empty and area.type == "VIEW_3D":
@@ -850,7 +887,7 @@ def settle(area):
         scene.apply_style()
     if ui and ui.width > 1:
         try:
-            ui.active_panel_category = "Design"
+            ui.active_panel_category = motion.TAB if bpy.context.window_manager.windows[0].workspace.name == motion.TAB and area.type == "VIEW_3D" else "Design"
         except (TypeError, AttributeError):
             framed.discard(key)     # its tabs haven't been drawn yet
 
@@ -963,6 +1000,15 @@ class ATLAS_MT_face(bpy.types.Menu):
 def view3d_header(self, context):
     la, o = self.layout, S.opts
     la.template_header()
+    if context.workspace.name == motion.TAB:
+        la.menu("VIEW3D_MT_view")
+        motion.header(la, True)
+        la.separator_spacer()
+        r = la.row()
+        r.ui_units_x = 7
+        r.prop(o, "play_explode", slider=True)
+        la.prop(o, "style3d", text="")
+        return
     la.menu("ATLAS_MT_add")
     r = la.row()
     r.enabled = edit3d.Picked.poll.__func__(edit3d.Picked, context)
@@ -972,6 +1018,7 @@ def view3d_header(self, context):
     r.operator("atlas.join", text="Join", icon="LINKED").screw = False
     r.prop(o, "joint_type", text="")
     la.operator("atlas.join", text="Screw", icon="MOD_SCREW").screw = True
+    motion.header(la)
     la.separator_spacer()
     r = la.row(align=True)
     r.operator("atlas.hide", icon="HIDE_ON").what = "hide"

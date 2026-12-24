@@ -376,7 +376,8 @@ def assemblable(ctx):
 @rule("M10", "Motor too weak for its load", "mech", margin=1.5)
 def torque(ctx):
     """The weight beyond a driven joint, times its distance, against what the motor delivers."""
-    m = ctx.model
+    from .surroundings import surroundings
+    m, gravity = ctx.model, surroundings(ctx.data).gravity
     for j in m.joints.values():
         have = j.data.get("torque_nm")
         if have is None or j.type != "revolute":
@@ -389,7 +390,7 @@ def torque(ctx):
         lim = j.data.get("limits") or [j.value, j.value + 360]
         mass = sum(m.components[k].mass for k in load) / 1000
         com = sum(_centre(m.components[k]) * m.components[k].mass / 1000 for k in load) / mass
-        worst = max(abs(float(np.cross((place(float(v)) @ np.append(com, 1) - o) / 1000, [0, 0, -9.80665 * mass]) @ z)) for v in np.linspace(lim[0], lim[1], 73))
+        worst = max(abs(float(np.cross((place(float(v)) @ np.append(com, 1) - o) / 1000, [0, 0, -gravity * mass]) @ z)) for v in np.linspace(lim[0], lim[1], 73))
         need = worst * ctx.limit("M10", "margin")
         if have < need:
             yield found(f"{j.id} has to hold {worst:.3g} N·m against gravity and its motor gives {have:g} N·m, so it sags or stalls.",

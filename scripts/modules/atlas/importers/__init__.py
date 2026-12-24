@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from ..doc import CommandError, Design, command
+from ..elec.library import in_words
 from . import kicad, kicad_design, shelf
 
 READERS = {".kicad_sym": kicad, ".kicad_symdir": kicad, ".kicad_sch": kicad}
@@ -34,16 +35,21 @@ def bring(file, part: str = "", footprint: str = "", height: float = 0) -> tuple
     return finish(reader, path, part, found, f"{reader.APP}: {path.name}, {part}", notes, footprint, height)
 
 
-def finish(reader, path, part, found, origin, notes, footprint="", height=0.0, drawn=None) -> tuple[dict, list[str]]:
-    """The command that defines a part a reader has described."""
+def finish(reader, path, part, found, origin, notes, footprint="", height=0.0, drawn=None, known=None) -> tuple[dict, list[str]]:
+    """The command that defines a part a reader has described. known: what behaviour.py says it does."""
     pins = named(found["pins"])
+    if known:
+        pins = [{**p, "type": known.types.get(p["name"], p["type"])} for p in pins]
     spec, why = _footprint(reader, path, found, footprint, height)
     notes += why
-    if not any(p["type"] in ("power_in", "power_out") for p in pins) and len(pins) > 3:
+    if not known and not any(p["type"] in ("power_in", "power_out") for p in pins) and len(pins) > 3:
         notes.append("None of its pins is marked as a supply, so check them against the datasheet.")
-    notes.append(f"{reader.APP} files hold no electrical limits, so Atlas can't check this part until its limits and behaviour are added from the datasheet.")
-    return {"do": "define_device", "type": _type(part), "title": found["title"], "pins": pins, "ref": found["ref"], "props": {"part": part}, "footprint": spec,
-            "source": found["datasheet"], "origin": origin, **({"drawn": drawn} if drawn else {})}, notes
+    if not known:
+        notes.append(f"{reader.APP} files hold no electrical limits, so Atlas can't check this part until its limits and behaviour are added from the datasheet.")
+    elif known.assumed:
+        notes.append(f"It simulates, but Atlas assumed {in_words(known.assumed.values())}. Check that against the datasheet.")
+    return {"do": "define_device", "type": _type(part), "title": found["title"], "pins": pins, "ref": found["ref"], "props": {"part": part, **(known.props if known else {})}, "footprint": spec,
+            "source": found["datasheet"], "origin": origin, **({"drawn": drawn} if drawn else {}), **({"units": known.units, "model": known.model, "assumed": known.assumed} if known else {})}, notes
 
 
 def whole(file, board=True) -> tuple[dict, list[str]]:

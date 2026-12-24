@@ -215,6 +215,13 @@ _CHIPS = {
     "74HC73": ("2 × JK flip-flop", "1CLK 1CLR 1K VCC 2CLK 2CLR 2J 2NQ 2Q 2K GND 1Q 1NQ 1J"), "74HC138": ("3 to 8 line decoder", "A B C G2A G2B G1 Y7 GND Y6 Y5 Y4 Y3 Y2 Y1 Y0 VCC"),
     "74HC157": ("4 × 2-way selector", "SEL 1A 1B 1Y 2A 2B 2Y GND 3Y 3B 3A 4Y 4B 4A G VCC"), "74HC161": ("4-bit counter", "CLR CLK A B C D ENP GND LOAD ENT QD QC QB QA RCO VCC"),
     "74HC283": ("4-bit adder", "S2 B2 A2 S1 A1 B1 C0 GND C4 S4 B4 A4 S3 A3 B3 VCC"), "74HC595": ("8-bit shift register", "QB QC QD QE QF QG QH GND QH2 SRCLR SRCLK RCLK OE SER QA VCC"),
+    "74HC164": ("8-bit shift register, bits in one by one", "A B QA QB QC QD GND CLK CLR QE QF QG QH VCC"),
+    "74HC165": ("8-bit shift register, bits out one by one", "LOAD CLK E F G H NQH GND QH SER A B C D INH VCC"),
+    "74HC238": ("3 to 8 line decoder, outputs high", "A B C G2A G2B G1 Y7 GND Y6 Y5 Y4 Y3 Y2 Y1 Y0 VCC"),
+    "74HC273": ("8 × D flip-flop", "CLR Q1 D1 D2 Q2 Q3 D3 D4 Q4 GND CLK Q5 D5 D6 Q6 Q7 D7 D8 Q8 VCC"),
+    "74HC393": ("2 × 4-bit counter", "1CLK 1CLR 1QA 1QB 1QC 1QD GND 2QD 2QC 2QB 2QA 2CLR 2CLK VCC"),
+    "CD4013": ("2 × D flip-flop", "1Q 1NQ 1CLK 1CLR 1D 1PRE GND 2PRE 2D 2CLR 2CLK 2NQ 2Q VCC"),
+    "CD4040": ("12-bit counter", "Q12 Q6 Q5 Q7 Q4 Q3 Q2 GND Q1 CLK RST Q9 Q8 Q10 Q11 VCC"),
     "CD4017": ("Decade counter, 10 outputs", "Q5 Q1 Q0 Q2 Q6 Q7 Q3 GND Q8 Q4 Q9 CO EN CLK RST VCC"), "CD4511": ("7-segment driver", "B C LT BI LE D A GND e d c b a g f VCC")}
 _CMOS = {"74HC": (2.0, 6.0, 7.0, .006), "CD4": (3.0, 15.0, 20.0, .0025)}
 

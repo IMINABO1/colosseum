@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..doc import CommandError
-from . import kicad
+from . import behaviour, kicad
 from .kicad import kid, kids
 
 HOME = Path(__file__).resolve().parents[1] / "libraries" / "kicad"
@@ -36,12 +36,12 @@ def footprint_file(name: str) -> zipfile.Path | None:
 
 @lru_cache(maxsize=1)
 def index() -> dict[str, dict]:
-    """Every part that can be taken: its title, what it is, words to find it by, how many pins, whether it can go on a board, and the footprint it names."""
+    """Every part that can be taken: its title, what it is, words to find it by, how many pins, whether it can go on a board, the footprint it names, and whether it simulates."""
     try:
         rows = json.loads(gzip.decompress(INDEX.read_bytes()))
     except (OSError, ValueError):
         return {}
-    return {r[0]: dict(zip(("title", "about", "words", "pins", "board", "package"), r[1:])) for r in rows}
+    return {r[0]: dict(zip(("title", "about", "words", "pins", "board", "package", "simulates"), r[1:])) for r in rows}
 
 
 def search(query: str) -> list[str]:
@@ -77,12 +77,13 @@ def _family(id_: str) -> list[list]:
 
 def bring(id_: str, footprint: str = "", height: float = 0) -> tuple[dict, list[str]]:
     """The define_device command for one part of the library, and what its user should know about it."""
-    from . import finish
+    from . import finish, named
     family = _family(id_)
     found, notes = kicad.described(id_.partition(":")[2], family)
     if not found["footprint"] and not footprint and (some := suggested(family, {p["num"] for p in found["pins"] if p["type"] != "no_connect"})):
         notes.append(f"KiCad suggests these footprints for it: {', '.join(some)}.")
-    return finish(kicad, HOME / "library", id_.partition(":")[2], found, f"{ORIGIN}{id_}", notes, footprint, height, _picture(family[-1], found))
+    return finish(kicad, HOME / "library", id_.partition(":")[2], found, f"{ORIGIN}{id_}", notes, footprint, height, _picture(family[-1], found),
+                  behaviour.of(id_, kicad.description(family), found["pins"], named(found["pins"]), behaviour.units_of(family[-1])))
 
 
 def suggested(family, pins: set[str], most=4) -> list[str]:
@@ -110,7 +111,7 @@ def take(data: dict, id_: str, footprint: str = "", height: float = 0) -> tuple[
     made, notes = bring(id_, footprint, height)
     if own:
         kept = devices[own]
-        return [{**made, "type": own, **{k: kept[k] for k in ("props", "units", "model", "source")}}], own, notes
+        return [{**made, "type": own, **{k: kept[k] for k in ("props", "units", "model", "source", "assumed") if k in kept}}], own, notes
     base, k = made["type"], 2
     while made["type"] in devices:
         made["type"], k = f"{base}_{k}", k + 1
@@ -137,12 +138,12 @@ def _row(id_: str):
         if any(kid(s, "power") for s in family):
             return id_, None, ""
         made, _ = bring(id_)
-        check_spec({"title": made["title"], "ref": made["ref"], "pins": made["pins"], "props": made["props"], "units": {}, "model": [], "footprint": made["footprint"], "source": made["source"],
+        check_spec({"title": made["title"], "ref": made["ref"], "pins": made["pins"], "props": made["props"], "units": {}, "model": made.get("model", []), "footprint": made["footprint"], "source": made["source"],
                     **({"drawn": made["drawn"]} if made.get("drawn") else {})}, made["type"])
     except Exception as e:
         return id_, None, f"{type(e).__name__}: {e}"
     about = kicad._about(family)
-    return id_, [id_, made["title"], about.get("Description", "") or about.get("ki_description", ""), about.get("ki_keywords", ""), len(made["pins"]), bool(made["footprint"]), about.get("Footprint", "")], ""
+    return id_, [id_, made["title"], kicad.description(family), about.get("ki_keywords", ""), len(made["pins"]), bool(made["footprint"]), about.get("Footprint", ""), bool(made.get("model"))], ""
 
 
 def make_index():
@@ -164,6 +165,6 @@ def make_index():
 if __name__ == "__main__":
     from atlas.importers.shelf import make_index as go
     made_, wrong_ = go()
-    print(f"{len(made_)} parts, {sum(r[5] for r in made_)} with a footprint; {len(wrong_)} left out")
+    print(f"{len(made_)} parts, {sum(r[5] for r in made_)} with a footprint, {sum(r[7] for r in made_)} that simulate; {len(wrong_)} left out")
     for w in wrong_:
         print(*w)

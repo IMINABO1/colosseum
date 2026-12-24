@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import textwrap
 import time
 from itertools import product
 
@@ -15,13 +16,18 @@ from mathutils import Matrix, Vector
 from .. import view
 from ..draw.display import rgb
 from . import gpu2d
-from .state import S
+from .state import S, redraw
 
 COLLECTION = "Atlas"
 STYLES = (("solid", "Solid", "Shaded solids with their edges"), ("rendered", "Realistic", "Materials and studio light"),
           ("wire", "Blueprint", "Glowing edges on black"), ("drawing", "Service drawing", "Black lines on white, with part numbers"))
 _geo: dict[int, "Geo"] = {}
 _placed: dict[str, Matrix] = {}
+_moved: dict[str, Matrix] = {}
+_gone: set = set()       # parts that are in pieces at this moment
+_drop: dict = {"cracks": [], "lines": [], "floor": None, "at": None, "marks": (), "rims": {}}      # what else to draw while it plays
+CRUMBS = "Atlas pieces"
+_glow: dict = {"ids": (), "pinned": (), "mouse": (0, 0), "at": (0, 0), "wide": 0, "fills": {}}
 _chosen: set = set()
 _explode: tuple = (None, {}, [])
 
@@ -157,11 +163,122 @@ def model():
 
 
 def shown(m) -> dict:
-    return {k: c for k, c in m.components.items() if k not in S.hidden}
+    return {k: c for k, c in m.components.items() if k not in S.hidden and k not in _gone}
+
+
+def spot(c) -> Matrix:
+    """Where a component is: in the design, or at this moment of the simulation that is playing."""
+    return _moved[c.id] if c.id in _moved else matrix(c.loc)
 
 
 def placed(cid) -> Matrix:
-    return Matrix.Translation(offsets().get(cid, Vector())) @ matrix(model().components[cid].loc)
+    return Matrix.Translation(offsets().get(cid, Vector())) @ spot(model().components[cid])
+
+
+def pose(where_: dict | None):
+    """Show the parts somewhere else without changing the design: a matrix for each, or None for one that is in pieces. None for all puts them back."""
+    if not where_ and not _moved:
+        return
+    m = model()
+    _moved.clear()
+    _gone.clear()
+    _gone.update(k for k, at in (where_ or {}).items() if at is None)
+    _moved.update({k: at for k, at in (where_ or {}).items() if at is not None})
+    for ob in collection().objects:
+        if ob.hide_viewport != (away := ob.get("atlas_id") in S.hidden or ob.get("atlas_id") in _gone):
+            ob.hide_viewport = away
+    if col := bpy.data.collections.get(CRUMBS):
+        for ob in col.objects:
+            at = _moved.get(ob["atlas_piece"])
+            away = at is None or ob["atlas_of"] in S.hidden
+            if ob.hide_viewport != away:
+                ob.hide_viewport = away
+            if not away:
+                ob.matrix_world = at
+    for ob in collection().objects:
+        cid = ob.get("atlas_id")
+        if m and cid in m.components:
+            at = placed(cid)
+            ob.matrix_world = at
+            _placed[cid] = at.copy()
+    for win in bpy.context.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+
+
+def crumbs(film: dict | None):
+    """Bring in the pieces and cracks of a simulation, or take them away again."""
+    col = bpy.data.collections.get(CRUMBS)
+    if col:
+        for ob in list(col.objects):
+            me = ob.data
+            bpy.data.objects.remove(ob)
+            bpy.data.meshes.remove(me)
+    _drop.update(cracks=[], lines=[], floor=None, at=None, marks=(), rims={})
+    if film is None:
+        return
+    _drop["floor"] = film.get("floor")
+    _drop["cracks"] = [(c["t"], c["id"], _seam(c)) for c in film.get("cracks", ()) if c.get("at")]
+    if not film.get("pieces"):
+        return
+    if col is None:
+        col = bpy.data.collections.new(CRUMBS)
+    if col.name not in bpy.context.scene.collection.children:
+        bpy.context.scene.collection.children.link(col)
+    m = model()
+    for k, piece in film["pieces"].items():
+        me = bpy.data.meshes.new("atlas piece")
+        me.from_pydata(piece["v"], [], piece["f"])
+        whole = collection().objects.get(f"atlas:{piece['of']}")
+        if whole and whole.data.materials:
+            me.materials.append(whole.data.materials[0])
+            me.materials.append(material([.45 + .55 * x for x in whole.data.materials[0].diffuse_color[:3]], "matte"))
+            me.polygons.foreach_set("material_index", [int(i >= piece["fresh"]) for i in range(len(piece["f"]))])
+        if piece["rim"]:
+            _drop["rims"][k] = batch_for_shader(gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR"), "LINES", {"pos": [piece["v"][i] for edge in piece["rim"] for i in edge]})
+        me.update()
+        ob = bpy.data.objects.new(f"atlas~{k}", me)
+        ob["atlas_piece"], ob["atlas_of"], ob.hide_viewport, ob.hide_select = k, piece["of"], True, True
+        if whole:
+            ob.color = whole.color
+        col.objects.link(ob)
+
+
+def _seam(crack: dict) -> list:
+    """A crack as line segments through the middles of the bricks that gave, each joined to its nearest neighbour nearer the start."""
+    at = np.array(crack["at"], float)
+    if len(at) == 1:
+        x, half = at[0], np.array(crack["size"][0]) / 2
+        return [tuple(x - half), tuple(x + half)]
+    done, left, out = [0], set(range(1, len(at))), []
+    far = np.linalg.norm(at[:, None] - at[None], axis=2)
+    while left:
+        rest = np.array(sorted(left))
+        block = far[np.ix_(done, rest)]
+        i, j = np.unravel_index(block.argmin(), block.shape)
+        out += [tuple(at[done[i]]), tuple(at[rest[j]])]
+        done.append(int(rest[j]))
+        left.remove(int(rest[j]))
+    return out
+
+
+def moment(now: float, middle: Vector | None, lines: list[str], marks=()):
+    """What to draw besides the parts at this time: cracks so far, the floor under what is followed, words, and (place, name, way so far) of what came off."""
+    _drop["now"], _drop["at"], _drop["lines"], _drop["marks"] = now, middle, lines, marks
+
+
+def views_of(tab: str) -> list:
+    """The 3D panes of a tab that have the design in them, also while another tab is open."""
+    from .panels import framed
+    ws = bpy.data.workspaces.get(tab)
+    return [a for screen in ws.screens for a in screen.areas if a.type == "VIEW_3D" and a.as_pointer() in framed] if ws else []
+
+
+def middle_of(cid) -> tuple:
+    """The middle of a component in its own axes."""
+    b = model().components[cid].built.solid.bounding_box()
+    return tuple(b.center())
 
 
 def where(tag: str) -> tuple[str, list[Vector]] | None:
@@ -187,14 +304,19 @@ def where(tag: str) -> tuple[str, list[Vector]] | None:
 
 def offsets() -> dict:
     """How far each part has moved in the exploded view."""
-    global _explode
     amount = S.opts.explode
-    if amount <= 0 or model() is None or not model().components:
+    if amount <= 0 or _moved or model() is None or not model().components:
         return {}
+    return {k: Vector(map(float, v)) * amount for k, v in ways().items()}
+
+
+def ways() -> dict:
+    """How far each part goes when it is fully exploded."""
+    global _explode
     if _explode[0] is not S.ctx:
         order = model().removal_order()
         _explode = (S.ctx, model().exploded(order), order)
-    return {k: Vector(map(float, v)) * amount for k, v in _explode[1].items()}
+    return _explode[1]
 
 
 def sync():
@@ -220,16 +342,81 @@ def sync():
             ob.data = me
         ob["atlas_id"] = c.id
         ob.color = (*color[:3], 1)
-        mat = Matrix.Translation(off.get(c.id, Vector())) @ matrix(c.loc)
+        mat = Matrix.Translation(off.get(c.id, Vector())) @ spot(c)
         if ob.matrix_world != mat:
             ob.matrix_world = mat
-        ob.hide_viewport = c.id in S.hidden
+        ob.hide_viewport = c.id in S.hidden or c.id in _gone
         _placed[c.id] = mat.copy()
         want.add(ob.name)
     for ob in list(col.objects):
         if ob.name not in want:
             bpy.data.objects.remove(ob)
     follow_selection()
+
+
+def glow(ids, wide=0):
+    """Light these parts up while the mouse stays on their name, which is this many pixels wide."""
+    _glow.update(ids=tuple(ids), at=_glow["mouse"], wide=wide)
+    redraw()
+
+
+def pin(ids):
+    """Select these parts and keep them lit until something else is selected. Again lets go of them."""
+    tags = [f"component:{k}" for k in ids]
+    again = S.selected == tags
+    _glow["pinned"] = () if again else tuple(ids)
+    S.choose(() if again else tags)
+
+
+def mouse_at(x, y):
+    """Blender tells us when the mouse comes to a button but not when it leaves."""
+    _glow["mouse"] = x, y
+    if _glow["ids"]:
+        x0, y0 = _glow["at"]
+        if abs(y - y0) > 11 * bpy.context.preferences.system.ui_scale or abs(x - x0) > _glow["wide"]:
+            glow(())
+
+
+def glowing() -> set:
+    pinned = _glow["pinned"]
+    return {*_glow["ids"], *(pinned if S.selected == [f"component:{k}" for k in pinned] else ())}
+
+
+def _fill(me):
+    """All of a mesh's triangles, ready to draw."""
+    if me.name not in _glow["fills"]:
+        me.calc_loop_triangles()
+        at, tri = np.empty(len(me.vertices) * 3, "f"), np.empty(len(me.loop_triangles) * 3, "i")
+        me.vertices.foreach_get("co", at)
+        me.loop_triangles.foreach_get("vertices", tri)
+        _glow["fills"][me.name] = batch_for_shader(gpu.shader.from_builtin("UNIFORM_COLOR"), "TRIS", {"pos": at.reshape(-1, 3)}, indices=tri.reshape(-1, 3))
+    return _glow["fills"][me.name]
+
+
+def _lit_up(sh, region, m, off):
+    """The parts whose name is pointed at, through whatever is in front of them."""
+    ids = glowing()
+    if not ids:
+        _glow["fills"].clear()
+        return
+    flat = gpu.shader.from_builtin("UNIFORM_COLOR")
+    todo = [(ob.matrix_world, ob.data, None) for ob in getattr(bpy.data.collections.get(CRUMBS), "objects", ()) if ob["atlas_of"] in ids and _moved.get(ob["atlas_piece"]) is not None]
+    for c in m.components.values():
+        ob = collection().objects.get(f"atlas:{c.id}")
+        if c.id in ids and c.id not in _gone and ob:
+            todo.append((Matrix.Translation(off.get(c.id, Vector())) @ spot(c), ob.data, geo(c.built).batch("edges")))
+    for at, me, edges in todo:
+        with gpu.matrix.push_pop():
+            gpu.matrix.multiply_matrix(at)
+            flat.bind()
+            flat.uniform_float("color", (1, .62, .1, .3))
+            _fill(me).draw(flat)
+            for width, alpha in ((11, .1), (6, .2), (2, 1)) if edges else ():
+                sh.bind()
+                sh.uniform_float("viewportSize", (region.width, region.height))
+                sh.uniform_float("lineWidth", width)
+                sh.uniform_float("color", (1, .7, .2, alpha))
+                edges.draw(sh)
 
 
 def follow_selection():
@@ -239,7 +426,7 @@ def follow_selection():
     for ob in collection().objects:
         if ob.name in vl.objects:
             sel = ob.get("atlas_id") in ids
-            if ob.hide_viewport != (ob.get("atlas_id") in S.hidden):
+            if ob.hide_viewport != (ob.get("atlas_id") in S.hidden or ob.get("atlas_id") in _gone):
                 ob.hide_viewport = not ob.hide_viewport
             if ob.select_get() != sel:
                 ob.select_set(sel)
@@ -266,7 +453,7 @@ def selected_by_hand():
 
 def moved_by_hand():
     """Someone dragged a part with Blender's own tools: keep the move if nothing holds the part, else put it back."""
-    if S.design is None or S.opts.explode > 0 or any(w.modal_operators for w in bpy.context.window_manager.windows):
+    if S.design is None or S.opts.explode > 0 or _moved or any(w.modal_operators for w in bpy.context.window_manager.windows):
         return
     cmds, held = [], []
     joints = S.data["assembly"]["joints"].values()
@@ -360,7 +547,7 @@ def draw_view():
             if b is None:
                 continue
             with gpu.matrix.push_pop():
-                gpu.matrix.multiply_matrix(Matrix.Translation(off.get(c.id, Vector())) @ matrix(c.loc))
+                gpu.matrix.multiply_matrix(Matrix.Translation(off.get(c.id, Vector())) @ spot(c))
                 b.draw(sh)
 
     with gpu.matrix.push_pop_projection():
@@ -382,6 +569,7 @@ def draw_view():
         if bad:
             lines("edges", (1, .18, .12, .55 + .4 * math.sin(time.time() * 5)), 2.0, bad)
         _marks(sh, region, m, off)
+        _lit_up(sh, region, m, off)
     gpu.state.depth_test_set("NONE")
     gpu.state.blend_set("NONE")
 
@@ -394,6 +582,23 @@ def _marks(sh, region, m, off):
         sh.uniform_float("color", color)
         batch_for_shader(sh, "LINES", {"pos": pts}).draw(sh)
 
+    if _moved:
+        _played(strip)
+        gpu.state.depth_test_set("LESS_EQUAL")
+        for k, rim in _drop["rims"].items():
+            if k in _moved and k.partition("~")[0] not in S.hidden:
+                with gpu.matrix.push_pop():
+                    gpu.matrix.multiply_matrix(_moved[k])
+                    sh.bind()
+                    sh.uniform_float("viewportSize", (region.width, region.height))
+                    sh.uniform_float("lineWidth", 1.6)
+                    sh.uniform_float("color", (.05, .04, .03, .9))
+                    rim.draw(sh)
+        gpu.state.depth_test_set("NONE")
+        for _, _, trail in _drop["marks"]:
+            if len(trail) > 1:
+                strip([p for ab in zip(trail, trail[1:]) for p in ab], (1, .72, .25, .55), 1.4)
+        return
     for f in S.report.findings:
         b = f.where.get("box")
         if b and not f.waived:
@@ -426,6 +631,37 @@ def _marks(sh, region, m, off):
                 strip([o, o + n * 6], (1, .62, .05, 1), 2.0)
 
 
+def _played(strip):
+    """The floor and the cracks of a simulation that is playing."""
+    if _drop["floor"] and _drop["at"]:
+        *n, low = _drop["floor"]
+        n, at = Vector(n), _drop["at"]
+        size = max(max(c.shape.bounding_box().size) for c in model().components.values())
+        step = 10 ** math.floor(math.log10(size)) * (1 if size / 10 ** math.floor(math.log10(size)) < 3 else 2)
+        across = n.orthogonal().normalized() if abs(n.x) > 1e-6 or abs(n.y) > 1e-6 else Vector((1, 0, 0))
+        along = n.cross(across)
+        under = at + n * (low - at.dot(n))
+        i0, j0 = round(under.dot(across) / step), round(under.dot(along) / step)
+        base = n * low
+        thin, thick = [], []
+        reach = 12
+        for i in range(-reach, reach + 1):
+            for k, u, v, k0 in ((i0 + i, across, along, j0), (j0 + i, along, across, i0)):
+                a = base + u * (k * step)
+                (thick if k % 5 == 0 else thin).extend([a + v * ((k0 - reach) * step), a + v * ((k0 + reach) * step)])
+        ink = (0, 0, 0) if S.opts.style3d == "drawing" else (.55, .68, .8)
+        gpu.state.depth_test_set("LESS_EQUAL")
+        strip(thin, (*ink, .22), 1.0)
+        strip(thick, (*ink, .5), 1.6)
+        gpu.state.depth_test_set("NONE")
+    for t, k, seam in _drop["cracks"]:
+        at = _moved.get(k)
+        if at is not None and t <= _drop["now"] and k.partition("~")[0] not in S.hidden:
+            with gpu.matrix.push_pop():
+                gpu.matrix.multiply_matrix(at)
+                strip(seam, (1, .16, .08, 1), 2.6)
+
+
 def _circuit_marks():
     """Selected circuit parts that have a body on a board you can see."""
     for t in S.selected[:40]:
@@ -436,6 +672,39 @@ def _circuit_marks():
 def project(region, rv, p):
     from bpy_extras.view3d_utils import location_3d_to_region_2d
     return location_3d_to_region_2d(region, rv, Vector(p))
+
+
+def _pointers(region, rv, k, taken):
+    """Name what came off, with an arrow at the edge of the view for what is out of sight. taken: (x, y, width) of the words already there."""
+    side = next((r.width for r in bpy.context.area.regions if r.type == "UI"), 0)
+    x0, y0, x1, y1 = 60 * k, 60 * k, region.width - side - 80 * k, region.height - 90 * k
+    middle, g, words = Vector(((x0 + x1) / 2, (y0 + y1) / 2)), gpu2d.Mesh(), []
+    for at, text, trail in _drop["marks"]:
+        q, eye = project(region, rv, at), rv.view_matrix @ at
+        behind = rv.is_perspective and eye.z > 0
+        if q is None or behind or not (x0 <= q.x <= x1 and y0 <= q.y <= y1):
+            if not trail:       # from an earlier drop
+                continue
+            way = Vector((eye.x, eye.y))
+            way = way.normalized() if way.length > 1e-6 else Vector((0, -1))
+            much = min(((x1 - x0) / 2) / max(abs(way.x), 1e-6), ((y1 - y0) / 2) / max(abs(way.y), 1e-6))
+            q, across = middle + way * much, Vector((-way.y, way.x))
+            g.poly([tuple(q + way * 9 * k), tuple(q - way * 5 * k + across * 6 * k), tuple(q - way * 5 * k - across * 6 * k)], (1, .72, .25, 1), None, 0)
+        else:
+            g.fan(tuple(q), 3 * k, (1, .72, .25, 1), 12)
+        blf.size(0, 11 * k)
+        w = blf.dimensions(0, text)[0]
+        x, y = q.x + 10 * k if q.x + 10 * k + w <= x1 else q.x - 10 * k - w, q.y - 4 * k
+        for _ in range(12):
+            if all(abs(y - b) > 16 * k or x > a + v + 6 * k or a > x + w + 6 * k for a, b, v in taken):
+                taken.append((x, y, w))
+                words.append((x, y, w, text))
+                break
+            y -= 17 * k
+    gpu2d.pixels(region, g)
+    for x, y, w, text in words:
+        gpu2d.box(region, x - 4 * k, y - 4 * k, w + 8 * k, 16 * k, (.03, .04, .05, .6), None, 3)
+        gpu2d.draw_text(x, y, text, 11 * k, (1, .85, .6, 1))
 
 
 def draw_pixels():
@@ -454,7 +723,7 @@ def draw_pixels():
             w = blf.dimensions(0, ref)[0]
             gpu2d.box(region, q.x - w / 2 - 7 * k, q.y + 12 * k, w + 14 * k, 22 * k, rgb("#c46a00"), None, 5)
             gpu2d.draw_text(q.x, q.y + 23 * k, ref, 14 * k, (1, 1, 1, 1), "c", "c")
-    if S.opts.explode == 0:
+    if S.opts.explode == 0 and not _moved:
         for f in S.report.findings:
             b = f.where.get("box")
             q = b and not f.waived and project(region, rv, ((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5]))
@@ -463,6 +732,20 @@ def draw_pixels():
                 w = blf.dimensions(0, f.title)[0]
                 gpu2d.box(region, q.x - w / 2 - 8 * k, q.y + 14 * k, w + 16 * k, 22 * k, rgb("#b3261e"), None, 5)
                 gpu2d.draw_text(q.x, q.y + 25 * k, f.title, 13 * k, (1, 1, 1, 1), "c", "c")
+    if _moved:
+        said = []
+        side = next((r.width for r in bpy.context.area.regions if r.type == "UI"), 0)
+        room, y = max(region.width - side - 120 * k, 200 * k), region.height - 44 * k
+        for i, text in enumerate(_drop["lines"]):
+            size = (14 if i == 0 else 11) * k
+            blf.size(0, size)
+            for line in textwrap.wrap(text, max(int(room / (blf.dimensions(0, text)[0] / max(len(text), 1) + 1e-6)), 12)):
+                w = blf.dimensions(0, line)[0]
+                gpu2d.box(region, 12 * k, y - size * .45, w + 12 * k, size * 1.45, (.03, .04, .05, .6), None, 3)
+                gpu2d.draw_text(18 * k, y, line, size, (1, 1, 1, 1))
+                said.append((18 * k, y, w))
+                y -= size * 1.55
+        _pointers(region, rv, k, said)
     msg, bad, at = S.message
     if msg and time.time() - at < (9 if bad else 4):
         blf.size(0, 13 * k)

@@ -8,7 +8,7 @@ from bpy.props import EnumProperty, StringProperty
 from mathutils import Vector
 
 from .. import view
-from . import scene
+from . import motion, scene
 from .state import S, VIEW_OF, view_of
 
 TAB = {"model": "Model", "schematic": "Schematic", "wiring": "Wiring", "board": "Board"}
@@ -18,7 +18,7 @@ _seen: list = [None, 0]
 def area_of(what: str):
     win = bpy.context.window or bpy.context.window_manager.windows[0]
     for a in win.screen.areas:
-        if a.type == "VIEW_3D" and what == "model" or a.type == "NODE_EDITOR" and VIEW_OF.get(a.spaces.active.tree_type) == what:
+        if a.type == "VIEW_3D" and what == "model" and win.workspace.name != motion.TAB or a.type == "NODE_EDITOR" and VIEW_OF.get(a.spaces.active.tree_type) == what:
             return a
     return None
 

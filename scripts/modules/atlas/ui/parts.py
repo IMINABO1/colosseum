@@ -329,8 +329,11 @@ class ATLAS_OT_add_device(bpy.types.Operator):
             if made:
                 if not S.do(*made, note=f"add {name} from KiCad's library"):
                     return {"CANCELLED"}
-                S.say(" ".join([f"{name} comes from KiCad's library, which holds no limits, so Atlas can't check or simulate it until the assistant adds them from its datasheet.",
-                                *(["It has no footprint yet, so it can't go on a board."] if not made[0]["footprint"] else [])]))
+                spec = made[0]
+                does = (f"{name} comes from KiCad's library, which holds no limits, so Atlas can't check or simulate it until the assistant adds them from its datasheet." if not spec.get("model") else
+                        f"{name} simulates. Some of its values are typical ones; the Checks tab says which." if spec.get("assumed") else f"{name} simulates.")
+                S.say(" ".join([does,
+                                *(["It has no footprint yet, so it can't go on a board."] if not spec["footprint"] else [])]))
         bpy.ops.atlas.place("INVOKE_DEFAULT", kind="device", name=name)
         return {"FINISHED"}
 

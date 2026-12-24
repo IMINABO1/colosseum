@@ -112,6 +112,11 @@ def part(path: Path, name: str) -> tuple[dict, list[str]]:
     return described(name, _family(path, _symbols(path)[name]))
 
 
+def description(family: list[list]) -> str:
+    about = _about(family)
+    return about.get("Description", "") or about.get("ki_description", "")
+
+
 def described(name: str, family: list[list]) -> tuple[dict, list[str]]:
     about, body = _about(family), family[-1]
     pins = {}

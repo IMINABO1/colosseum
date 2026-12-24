@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from ..doc import EMPTY, CommandError
-from .kicad import GROUND, _pin_name, arc_points, described, kid, kids, nums
+from .kicad import GROUND, _pin_name, arc_points, described, description, kid, kids, nums
 from .kicad_sheets import Placed, Schematic, Sheet, _numbers, is_power, lib_pins, on_line
 
 GRID = 12700        # one Atlas square is 1.27 mm of a KiCad sheet
@@ -170,18 +170,24 @@ class Drawn:
             self.c["symbols"][own] = sym
 
     def _own_part(self, y: Placed, about: dict, many: bool) -> tuple[str, dict]:
-        from . import _type, named
-        key = (str(y.lib), y.style)
+        from . import _type, behaviour, named
+        title = y.lib_name.rpartition(":")[2]
+        value = _pin_name(y.about.get("Value", "")).strip()
+        own_name = value.upper() in ("", title.upper(), about["title"].upper())     # a 2N3904 drawing is often used for some other transistor
+        key = (str(y.lib), y.style, own_name)
         pins = named(about["pins"])
         names = {p["num"]: p["name"] for p in pins}
         if key not in self.kinds:
-            title = y.lib_name.rpartition(":")[2]
+            known = own_name and behaviour.of(y.lib_name, y.about.get("Description") or description([y.lib]), about["pins"], pins, behaviour.units_of(y.lib))
+            if known:
+                pins = [{**p, "type": known.types.get(p["name"], p["type"])} for p in pins]
             type_ = base = _type(title)
             k = 2
             while type_ in self.c["devices"]:
                 type_, k = f"{base}_{k}", k + 1
             self.kinds[key] = type_
-            self.c["devices"][type_] = {"title": title, "ref": about["ref"], "pins": pins, "props": {"part": title}, "units": {}, "model": [], "footprint": None,
+            self.c["devices"][type_] = {"title": title, "ref": about["ref"], "pins": pins, "props": {"part": title, **(known.props if known else {})},
+                                        "units": known.units if known else {}, "model": known.model if known else [], **({"assumed": known.assumed} if known and known.assumed else {}), "footprint": None,
                                         "source": about["datasheet"], "origin": f"KiCad: {self.sch.sheets[0].file.name}, {title}",
                                         **({} if many else {"drawn": _drawing(y.lib, y.unit, y.style, names)})}
         return self.kinds[key], names
@@ -379,9 +385,12 @@ class Drawn:
     def notes(self) -> list[str]:
         c, sch = self.c, self.sch
         out = []
-        if own := [k for k, s in c["symbols"].items() if s["type"] in c["devices"]]:
+        kind = {k: c["devices"].get(s["type"]) for k, s in c["symbols"].items()}
+        if own := [k for k, spec in kind.items() if spec and not spec["model"]]:
             out.append(f"Atlas knows how {len(c['symbols']) - len(own)} of the {len(c['symbols'])} parts behave. The other {len(own)} are on the right nets, but KiCad files hold no limits, "
                        "so Atlas can't check or simulate them until those are added from their datasheets.")
+        if typical := [k for k, spec in kind.items() if spec and spec.get("assumed")]:
+            out.append(f"KiCad doesn't say everything about {_few(sorted(typical))}, so Atlas filled the gaps with typical values. The Checks tab lists them.")
         for text, n in self.guessed.items():
             out.append(f"The file doesn't give {text.format(n, s='' if n == 1 else 's')}; Atlas assumed the value in brackets.")
         for names, text in ((self.unread, "Atlas couldn't read the value of {}, so it can't simulate them."),

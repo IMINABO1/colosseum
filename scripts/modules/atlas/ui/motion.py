@@ -1,0 +1,621 @@
+"""Simulating how the assembly moves, playing it on its own tab, and the surroundings it moves in."""
+from __future__ import annotations
+
+import bisect
+import re
+import time
+
+import blf
+import bpy
+import numpy as np
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
+from mathutils import Matrix, Quaternion, Vector
+
+from ..elec.library import fmt, in_words, parse_value
+from ..mech import motion
+from ..mech.commands import _members
+from ..mech.model import MATERIALS
+from ..mech.surroundings import DEFAULT, MEDIA, PLACES, edits, fluid, surroundings
+from . import scene
+from .edit3d import framing
+from .state import S, redraw
+
+TAB = "Simulation"
+HOLD = 3.0      # seconds the last frame stays before it starts again
+SPEEDS = ((.001, "1000× slower"), (.01, "100× slower"), (.05, "20× slower"), (.1, "10× slower"), (.25, "4× slower"), (.5, "Half speed"), (1, "Real speed"), (2, "2× faster"), (5, "5× faster"), (10, "10× faster"))
+VIEWS = [("follow", "Follow", "Keep one thing in the middle, then show where every piece ended up"), ("all", "All pieces", "Keep every piece in view"), ("still", "Still", "Leave the view alone")]
+_play = {"on": False, "paused": True, "now": 0.0, "clock": 0.0, "film": None, "read": 0, "shown": None, "seen": None, "shift": Vector(), "far": False, "target": None, "wide": None, "near": 1.0, "room": 1.0, "lumps": {}}
+
+
+def film() -> dict | None:
+    """The last simulation of this design's movement, unless the design has changed since."""
+    if S.design is None:
+        return None
+    try:
+        at = (S.design.root / ".atlas" / motion.FILE).stat().st_mtime_ns
+    except OSError:
+        return None
+    if (at, S.design.root) != _play["read"]:
+        _play["read"], _play["film"] = (at, S.design.root), motion.load(S.design.root)
+    got = _play["film"]
+    return got if got and got["design"] == _mark() else None
+
+
+_marked = [None, ""]
+
+
+def _mark() -> str:
+    key = (S.design.root, S.version)
+    if _marked[0] != key:
+        _marked[:] = [key, motion.fingerprint(S.data)]
+    return _marked[1]
+
+
+def here() -> bool:
+    return any(w.workspace.name == TAB for w in bpy.context.window_manager.windows)
+
+
+def play(asked=True):
+    """Play from the start, on the tab for it. What nobody here asked for doesn't take them off the tab they are on."""
+    if film() is None:
+        return S.say("Nothing to play yet. Press Simulate.", True)
+    win = bpy.context.window or bpy.context.window_manager.windows[0]
+    if asked and win.workspace.name != TAB and TAB in bpy.data.workspaces:
+        win.workspace = bpy.data.workspaces[TAB]
+    _closer(1.0)
+    _play.update(paused=False, now=0.0, clock=time.time(), target=None)
+
+
+def playing() -> bool:
+    return _play["on"] and not _play["paused"]
+
+
+def get_time(_) -> float:
+    return _play["now"]
+
+
+def set_time(_, value):
+    if (got := film()) and _play["on"]:
+        _play["paused"], _play["now"] = True, min(max(value, 0.0), got["at"][-1])
+
+
+def review(self, context):
+    """The way of watching was changed."""
+    _widen(None)
+    if self.play_view == "still":
+        _follow(None)
+
+
+def _follow(to: Vector | None):
+    """Shift the view by how far the part has gone from where it is in the design. None takes the shift away."""
+    want = to or Vector()
+    shift, _play["shift"] = want - _play["shift"], want
+    if shift.length > 1e-6:
+        for a in scene.views_of(TAB):
+            a.spaces.active.region_3d.view_location += shift
+
+
+def _widen(spots: list[Vector] | None, size=0.0):
+    """Zoom out until all of these are in view. None goes back to how it was."""
+    areas = scene.views_of(TAB)
+    if spots is None:
+        for a, (at, far) in zip(areas, _play["wide"] or ()):
+            rv = a.spaces.active.region_3d
+            rv.view_location, rv.view_distance = at, far
+        _play["wide"] = None
+        return
+    if _play["wide"] is None:
+        _play["wide"] = [(rv.view_location.copy(), rv.view_distance) for rv in (a.spaces.active.region_3d for a in areas)]
+    edge = Vector((size, size, size)) / 2
+    for a in areas:
+        rv = a.spaces.active.region_3d
+        rv.view_location, rv.view_distance = _fit(a, [p + d for p in spots for d in (edge, -edge)], rv.view_rotation)
+
+
+def _fit(area, pts, turn) -> tuple[Vector, float]:
+    """Where to look, and from how far, so that all of these are clear of the words, the buttons and the side panel."""
+    at, far = framing(area, pts, turn)
+    region = next(r for r in area.regions if r.type == "WINDOW")
+    side, k = next((r.width for r in area.regions if r.type == "UI"), 0), bpy.context.preferences.system.ui_scale
+    # Half the longer side of the view is 36 mm on Blender's 72 mm viewport film.
+    pixels = max(region.width, region.height) / 2 * area.spaces.active.lens / 36
+    lo, hi = Vector((75 * k, 75 * k)), Vector((max(region.width - side - 95 * k, 175 * k), max(region.height - 110 * k, 175 * k)))
+    lo, hi, back = lo - Vector((region.width, region.height)) / 2, hi - Vector((region.width, region.height)) / 2, turn.inverted()
+    for _ in range(12):
+        seen = [back @ (p - at) for p in pts]
+        far = max(far, 1.2 * max(q.z for q in seen))
+        flat = [q.xy * pixels / (far - q.z) for q in seen]
+        a, b = (Vector((f(q.x for q in flat), f(q.y for q in flat))) for f in (min, max))
+        at = at + turn @ (((a + b) - (lo + hi)) / 2 * far / pixels).to_3d()
+        far *= max((b.x - a.x) / (hi.x - lo.x), (b.y - a.y) / (hi.y - lo.y), .5)
+    return at, max(far, 10)
+
+
+def _size(got, k) -> float:
+    """How much of the view a piece needs, against the whole thing."""
+    if k not in got["pieces"]:
+        return 1.0
+    return min(max(3 * float(np.ptp(got["pieces"][k]["v"], 0).max()) / _play["size"], .15), 1.0)
+
+
+def spread(self, context):
+    """Exploded it needs more room."""
+    _closer(_play["near"])
+
+
+def _closer(near: float):
+    room = near * (1 + S.opts.play_explode)
+    more, _play["room"], _play["near"] = room / _play["room"], room, near
+    for a in scene.views_of(TAB):
+        a.spaces.active.region_3d.view_distance *= more
+    if _play["wide"]:
+        _play["wide"] = [(at, far * more) for at, far in _play["wide"]]
+
+
+def leave():
+    """Put the model back for the other tabs."""
+    _widen(None)
+    _follow(None)
+    scene.pose(None)
+    scene.crumbs(None)
+    _play.update(on=False, shown=None, lumps={})
+
+
+def tick():
+    """On the Simulation tab, put the parts where they are at this moment."""
+    got = film() if here() and scene.views_of(TAB) else None
+    if got is None:
+        if _play["on"]:
+            leave()
+        return
+    if not _play["on"]:
+        _play.update(on=True, clock=time.time())
+    if _play["shown"] is not got:
+        if _play["seen"] not in (None, got):
+            _closer(1.0)
+            _play.update(now=0.0, target=None)
+        _play["shown"] = _play["seen"] = got
+        scene.crumbs(got)
+        f = got["follow"]
+        path = [Vector(p[:3]) for p in f["path"]] if f else []
+        # Small movements are easier to judge from a view that stays still.
+        _play["size"] = max((max(c.shape.bounding_box().size) for c in scene.model().components.values()), default=1)
+        _play["far"] = bool(f) and max((p - Vector(f["home"])).length for p in path) > .8 * _play["size"]
+        _play["middles"] = {k: Vector(np.mean(piece["v"], 0)) for k, piece in got["pieces"].items()}
+        _play["middles"].update({k: Vector(scene.middle_of(k)) for k in scene.model().components})
+    at, end, clock = got["at"], got["at"][-1], time.time()
+    if not _play["paused"]:
+        _play["now"] += (clock - _play["clock"]) * S.opts.play_speed
+        if _play["now"] > end + HOLD * S.opts.play_speed:
+            _play["now"] = 0.0
+    _play["clock"] = clock
+    now = min(_play["now"], end)
+    k = min(max(bisect.bisect_right(at, now) - 1, 0), len(at) - 1)
+    n = k + 1 if k + 1 < len(at) and at[k + 1] not in got["drops_at"] else k
+    part = (now - at[k]) / (at[n] - at[k]) if at[n] > at[k] else 0.0
+    where = {c: _between(f[k], f[n], part) for c, f in got["frames"].items()}
+    f = got["follow"]
+    if not f:
+        scene.pose(where)
+        return scene.moment(now, None, [])
+    spot = [a + (b - a) * part for a, b in zip(f["path"][k], f["path"][n])]
+    middle = Vector(spot[:3])
+    lumps = _play["lumps"] = _lumps(got, now, where, middle)
+    scene.pose(_apart(got, where, middle, now) if S.opts.play_explode else where)
+    target = lumps.get(_play["target"], (None, None, middle))[2]
+    resting = not _play["paused"] and _play["now"] > end and lumps and _play["target"] is None
+    if S.opts.play_view == "all" or S.opts.play_view == "follow" and resting:
+        _widen([middle, *(at for _, _, at, _ in lumps.values())], _play["size"])
+    elif S.opts.play_view == "follow":
+        _widen(None)
+        if _play["far"] or _play["target"]:
+            _follow(target - Vector(f["home"]))
+    scene.moment(now, middle, _words(got, now, spot), [(at, f"{c.partition(' (')[0].removeprefix('piece of ')}, {far}", trail) for c, far, at, trail in lumps.values()])
+
+
+def _lumps(got, now, where, middle) -> dict:
+    """What has come off: {id: (what, how far, where it is, its way so far)}. What came off in an earlier drop has no way."""
+    begun = max(t for t in got["drops_at"] if t <= now + 1e-9)
+    out = {}
+    for k, (t, lead) in got["loose"].items():
+        if k != lead or t > now or where.get(k) is None:
+            continue
+        spot = where[k] @ _play["middles"][k]
+        far = (spot - middle).length
+        drop = f" (drop {bisect.bisect_right(got['drops_at'], t)})" if len(got["drops_at"]) > 1 else ""
+        out[k] = (_called(got, k) + drop, fmt(far / 1000, "m"), spot, _trail(got, k, now, spot) if t >= begun else [])
+    return out
+
+
+def _called(got, k) -> str:
+    return f"piece of {got['pieces'][k]['of']}" if k in got["pieces"] else k
+
+
+def _trail(got, k, now, spot) -> list[Vector]:
+    trails = _play.setdefault("trails", {})
+    if trails.get("film") is not got:
+        trails.clear()
+        trails["film"] = got
+    if k not in trails:
+        first = bisect.bisect_left(got["at"], got["loose"][k][0])
+        rows = []
+        for t, f in zip(got["at"][first:], got["frames"][k][first:]):
+            p = _between(f, None, 0) @ _play["middles"][k] if f else None
+            if p is not None and (not rows or (p - rows[-1][1]).length > .15 * _play["size"]):
+                rows.append((t, p))
+        trails[k] = rows
+    return [p for t, p in trails[k] if t <= now] + [spot]
+
+
+def _apart(got, where, middle, now) -> dict:
+    """This moment, exploded: every part along the way it comes off, and the pieces of a broken one away from each other."""
+    amount, name = S.opts.play_explode, got["follow"]["part"]
+    lead = name if where.get(name) is not None else max((k for k, p in got["pieces"].items() if p["of"] == name and where.get(k) is not None), key=lambda k: got["pieces"][k]["mm3"], default=None)
+    if lead is None:
+        return where
+    parts, ways = scene.model().components, scene.ways()
+    home = scene.matrix(parts[name].loc)
+    turn = (where[lead].to_quaternion() @ home.to_quaternion().inverted())
+    out = {}
+    for k, at in where.items():
+        if at is None:
+            out[k] = None
+            continue
+        c = got["pieces"][k]["of"] if k in got["pieces"] else k
+        way = turn @ Vector(map(float, ways.get(c, (0, 0, 0))))
+        if k != c:
+            way += turn @ (scene.matrix(parts[c].loc).to_quaternion() @ (_play["middles"][k] - _play["middles"][c])) * .7
+        if k in got["loose"] and got["loose"][k][0] <= now:
+            # What already lies somewhere else stays there.
+            gone = (at @ _play["middles"][k] - middle).length / (1.5 * _play["size"])
+            way *= max(1 - gone, 0)
+        out[k] = Matrix.Translation(way * amount) @ at
+    return out
+
+
+def _between(a, b, part: float) -> Matrix | None:
+    if a is None:
+        return None
+    turn = lambda f: Quaternion((f[6], *f[3:6]))
+    if b is None or part <= 0:
+        return Matrix.LocRotScale(Vector(a[:3]), turn(a), None)
+    return Matrix.LocRotScale(Vector(a[:3]).lerp(Vector(b[:3]), part), turn(a).slerp(turn(b), part), None)
+
+
+def _words(got, now, here) -> list[str]:
+    """What the 3D view says: the time, how high and how fast, then what has given way so far."""
+    starts = got["drops_at"]
+    n = max(bisect.bisect_right(starts, now), 1)
+    head = f"Drop {n} of {len(starts)}   " if len(starts) > 1 else ""
+    head += fmt(now - starts[n - 1], "s")
+    if got["floor"]:
+        head += f"   {fmt(max(here[3], 0) / 1000, 'm')} up"
+    head += f"   {fmt(here[4], 'm/s') if here[4] > .005 else 'at rest'}"
+    drop = lambda t: f"Drop {bisect.bisect_right(starts, t)}: " if len(starts) > 1 else ""
+    return [head, *[drop(t) + text for t, text in got["captions"] if t <= now][-4:]]
+
+
+class ATLAS_OT_rewind(bpy.types.Operator):
+    """Go back to the start"""
+    bl_idname, bl_label, bl_options = "atlas.rewind", "Back to the start", {"INTERNAL"}
+
+    def execute(self, context):
+        _play.update(now=0.0, paused=True)
+        redraw()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_watch(bpy.types.Operator):
+    """Go to this piece and follow it"""
+    bl_idname, bl_label, bl_options = "atlas.watch", "Watch", {"INTERNAL"}
+    id: StringProperty()
+
+    def execute(self, context):
+        _play["target"] = self.id or None
+        _closer(_size(film(), self.id) if self.id else 1.0)
+        S.opts.play_view = "follow"
+        got = film()
+        if self.id and got and _play["now"] < got["loose"][self.id][0]:
+            _play["now"] = got["loose"][self.id][0]
+        redraw()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_speed(bpy.types.Operator):
+    """Play at this speed"""
+    bl_idname, bl_label, bl_options = "atlas.speed", "Speed", {"INTERNAL"}
+    speed: FloatProperty()
+
+    def execute(self, context):
+        S.opts.play_speed = self.speed
+        redraw()
+        return {"FINISHED"}
+
+
+class ATLAS_MT_speed(bpy.types.Menu):
+    bl_idname, bl_label = "ATLAS_MT_speed", "Speed"
+
+    def draw(self, context):
+        for v, name in SPEEDS:
+            self.layout.operator("atlas.speed", text=name).speed = v
+        self.layout.separator()
+        self.layout.prop(S.opts, "play_speed", text="Any other")
+
+
+class ATLAS_OT_play(bpy.types.Operator):
+    """Play it, or hold this moment"""
+    bl_idname, bl_label, bl_options = "atlas.play", "Play", {"INTERNAL"}
+
+    def execute(self, context):
+        got = film()
+        if not _play["on"] or got is None:
+            play()
+        else:
+            _play["paused"] = not _play["paused"]
+            if not _play["paused"] and _play["now"] >= got["at"][-1]:
+                _play["now"] = 0.0
+        redraw()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_move(bpy.types.Operator):
+    """See how the parts really move: gravity, friction, air, magnets and motors"""
+    bl_idname, bl_label = "atlas.move", "Simulate movement"
+    seconds: StringProperty(name="How long", description="Empty goes on until everything has come to rest. Or a time, such as 2 s")
+    release: BoolProperty(name="Let go of it", description="Nothing is held, so it stands on the floor and can slide or tip")
+    lift: FloatProperty(name="Drop it from (mm)", description="0 leaves it where it is", default=0, min=0, max=100000, precision=0)
+    land: EnumProperty(name="Land on", items=[("as it is", "As it is", "The way it stands in the design"), ("faces", "Every face", "6 drops"), ("edges", "Every edge", "12 drops"),
+                                              ("corners", "Every corner", "8 drops"), ("all", "Every face, edge and corner", "26 drops, like a transit drop test")])
+    drops: IntProperty(name="Drops in a row", description="Each drop starts with the damage of the ones before. 1 with several sides to land on drops it once on each", default=1, min=1, max=200)
+    damage: BoolProperty(name="Can be damaged", description="Hard hits bend, crack and break parts, and work on the screws", default=True)
+    joint: StringProperty(name="Move joint", description="A joint with a motor, or empty")
+    goal: FloatProperty(name="To (° or mm)", default=90)
+    show: StringProperty(name="Graphs", description="Empty shows what moves most. Or name joints and parts: joint_1; z(lid); speed(lid); tilt(base); spin(wheel)")
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and bool(S.data["assembly"]["components"])
+
+    def invoke(self, context, event):
+        joints = S.data["assembly"]["joints"]
+        if self.joint not in joints:
+            self.joint = next((k for k, j in joints.items() if j.get("torque_nm") or j.get("force_n")), "")
+        if not any(j["type"] not in ("rigid", "fastener") for j in joints.values()) and all(c.get("ground") or any(k in _members(j) for j in joints.values()) for k, c in S.data["assembly"]["components"].items()):
+            self.release = True
+        return context.window_manager.invoke_props_dialog(self, width=360)
+
+    def draw(self, context):
+        la = self.layout
+        la.prop(self, "lift")
+        if self.lift:
+            la.prop(self, "land")
+            la.prop(self, "drops")
+        else:
+            la.prop(self, "release")
+        la.prop(self, "damage")
+        la.prop(self, "seconds", placeholder="Until it comes to rest")
+        la.prop(self, "joint", placeholder="None")
+        if self.joint:
+            la.prop(self, "goal")
+        la.prop(self, "show", placeholder="What moves most")
+        words = surroundings(S.data).words()
+        col = la.column(align=True)
+        col.scale_y = .8
+        for line in re.split(r", (?![^(]*\))", words):
+            col.label(text=line[0].upper() + line[1:])
+
+    def execute(self, context):
+        try:
+            seconds = parse_value(self.seconds) if self.seconds.strip() else None
+        except ValueError as e:
+            S.say(str(e), True)
+            return {"CANCELLED"}
+        ask = {"release": self.release, "lift": self.lift, "damage": self.damage, "land": self.land if self.lift else "as it is", "drops": self.drops if self.lift else 1, "show": [s.strip() for s in self.show.split(";") if s.strip()]}
+        if k := self.joint.strip():
+            j = S.data["assembly"]["joints"].get(k)
+            if j is None:
+                S.say(f"There is no joint {k}.", True)
+                return {"CANCELLED"}
+            start = j.get("value", 0) if isinstance(j.get("value", 0), (int, float)) else 0
+            ask["drive"] = {k: [[0, start], [(seconds or 2) / 2, self.goal]]}
+        _play["paused"] = True
+        S.move(play, seconds=seconds, **ask)
+        return {"FINISHED"}
+
+
+def _items(names):
+    return [(k, k[0].upper() + k[1:], "") for k in names]
+
+
+class ATLAS_OT_surroundings(bpy.types.Operator):
+    """Where the design is: gravity, air or water, wind, the Earth's magnetic field and the floor"""
+    bl_idname, bl_label = "atlas.surroundings", "Surroundings"
+
+    def _place(self, context):
+        self.gravity, self.medium = PLACES[self.place][:2]
+
+    def _medium(self, context):
+        self.density, self.viscosity = fluid(self.medium, self.temperature)
+
+    place: EnumProperty(name="Place", items=_items(PLACES), update=_place)
+    gravity: FloatProperty(name="Gravity (m/s²)", min=0, max=1000, precision=3)
+    medium: EnumProperty(name="Around it", items=_items(MEDIA), update=_medium)
+    density: FloatProperty(name="Density (kg/m³)", min=0, max=25000, precision=3)
+    viscosity: FloatProperty(name="Viscosity (Pa·s)", min=0, max=1000, precision=7)
+    temperature: FloatProperty(name="Temperature (°C)", min=-200, max=600, precision=1, update=_medium, description="Plastics snap in the cold and go soft in the heat, and screws lose their grip")
+    wind: FloatVectorProperty(name="Wind (m/s)", precision=2)
+    latitude: FloatProperty(name="Latitude (°)", min=-90, max=90, precision=1, description="Sets the Earth's magnetic field. +Y is north")
+    floor: BoolProperty(name="Floor")
+    floor_material: EnumProperty(name="Floor made of", items=_items(MATERIALS))
+    tilt: FloatVectorProperty(name="Floor leans (°)", size=2, min=-80, max=80, precision=1)
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None
+
+    def invoke(self, context, event):
+        now, kept = surroundings(S.data), {**DEFAULT, **S.data["surroundings"]}
+        self.place, self.latitude = kept["place"], kept["latitude"]
+        self.temperature = now.temperature
+        self.medium = now.medium
+        self.gravity, self.density, self.viscosity, self.wind = now.gravity, now.density, now.viscosity, now.wind
+        self.floor, self.floor_material, self.tilt = now.floor, now.floor_material, now.floor_tilt
+        return context.window_manager.invoke_props_dialog(self, width=360)
+
+    def _values(self):
+        short = lambda v: float(f"{v:.6g}")
+        return {"place": self.place, "temperature": short(self.temperature), "medium": self.medium, "gravity": short(self.gravity), "density": short(self.density), "viscosity": short(self.viscosity), "wind": [short(v) for v in self.wind],
+                "latitude": short(self.latitude), "floor": self.floor, "floor_material": self.floor_material, "floor_tilt": [short(v) for v in self.tilt]}
+
+    def draw(self, context):
+        la = self.layout
+        for k in ("place", "temperature", "gravity", "medium", "density", "viscosity", "wind", "latitude", "floor"):
+            la.prop(self, k)
+        if self.floor:
+            la.prop(self, "floor_material")
+            la.prop(self, "tilt")
+
+    def execute(self, context):
+        if changes := edits(S.data, self._values()):
+            S.do({"do": "set_surroundings", **changes}, note="surroundings")
+        return {"FINISHED"}
+
+
+def header(layout, tab=False):
+    r = layout.row(align=True)
+    if not tab:
+        r.operator("atlas.move", text="Simulate", icon="PHYSICS")
+    r.operator("atlas.surroundings", text="", icon="WORLD")
+    if tab and film():
+        r = layout.row(align=True)
+        r.operator("atlas.rewind", text="", icon="REW")
+        r.operator("atlas.play", text="Pause" if playing() else "Play", icon="PAUSE" if playing() else "PLAY")
+        r.menu("ATLAS_MT_speed", text=f"{S.opts.play_speed:g}×")
+        r = layout.row(align=True)
+        r.prop(S.opts, "play_view", expand=True)
+
+
+class ATLAS_OT_light(bpy.types.Operator):
+    bl_idname, bl_label, bl_options = "atlas.light", "Show parts", {"INTERNAL"}
+    ids: StringProperty()
+    wide: IntProperty()
+
+    @classmethod
+    def description(cls, context, props):
+        ids = props.ids.split("\n")
+        scene.glow(ids, props.wide)
+        return f"{in_words(ids)}. Click to select and keep lit"
+
+    def execute(self, context):
+        scene.pin(self.ids.split("\n"))
+        return {"FINISHED"}
+
+
+class ATLAS_OT_mouse(bpy.types.Operator):
+    bl_idname, bl_label, bl_options = "atlas.mouse", "Mouse", {"INTERNAL"}
+
+    def invoke(self, context, event):
+        scene.mouse_at(event.mouse_x, event.mouse_y)
+        return {"PASS_THROUGH"}
+
+
+def sentence(col, context, text, icon, events=()):
+    """Wrapped text in which each part's name is a button that lights the part up."""
+    ui = context.preferences.system.ui_scale
+    blf.size(0, context.preferences.ui_styles[0].widget.points * ui)
+    long = lambda t: blf.dimensions(0, t)[0]
+    pad, edge, room = 7 * ui, 24 * ui, context.region.width - 84 * ui
+    means = motion.meanings(S.data)
+    lines, used = [[]], 0.0
+    for words, ids in motion.named(text, means, events):
+        for w in [words] if ids else words.split():
+            line, joined = lines[-1], bool(lines[-1]) and not ids and not lines[-1][-1][1]
+            more = long(" " + w) if joined else long(w) + (edge if ids else pad)
+            if line and used + more > room and w not in ",.":
+                lines.append([])
+                line, joined, used, more = lines[-1], False, 0.0, long(w) + (edge if ids else pad)
+            if joined:
+                line[-1] = (line[-1][0] + " " + w, ())
+            else:
+                line.append((w, ids))
+            used += more
+    for i, line in enumerate(lines):
+        r = col.row(align=True)
+        r.alignment = "LEFT"
+        r.label(text="", icon=icon if i == 0 else "BLANK1")
+        for words, ids in line:
+            if ids:
+                op = r.operator("atlas.light", text=words, depress=scene.glowing() >= set(ids))
+                op.ids, op.wide = "\n".join(ids), int(long(words) + edge)
+            else:
+                r.label(text=words)
+
+
+class ATLAS_PT_playback(bpy.types.Panel):
+    bl_idname, bl_label, bl_order = "ATLAS_PT_playback", "Movement", 0
+    bl_space_type, bl_region_type, bl_category = "VIEW_3D", "UI", TAB
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and context.workspace.name == TAB
+
+    def draw(self, context):
+        la, o, got = self.layout, S.opts, film()
+        if got is None:
+            for line in ("Drop it, let go of it, push it", "or run its motors, and see", "what holds and what breaks."):
+                la.label(text=line)
+            la.operator("atlas.move", text="Simulate", icon="PHYSICS")
+            return
+        r = la.row(align=True)
+        r.operator("atlas.rewind", text="", icon="REW")
+        r.operator("atlas.play", text="Pause" if playing() else "Play", icon="PAUSE" if playing() else "PLAY")
+        la.prop(o, "play_time", text="Time (s)")
+        r = la.row(align=True)
+        r.prop(o, "play_speed", text="Speed ×")
+        r.menu("ATLAS_MT_speed", text="", icon="DOWNARROW_HLT")
+        la.prop(o, "play_explode", slider=True)
+        la.row(align=True).prop(o, "play_view", expand=True)
+        col = la.column(align=True)
+        col.scale_y = .8
+        for text, icon in [*((t, "ERROR") for t in got["over"]), *((t, "DOT") for t in got["notes"])]:
+            sentence(col, context, text, icon, got["events"])
+        if rows := got.get("table"):
+            col.separator()
+            for n, side, what in rows[1:]:
+                sentence(col, context, f"{n}. {side}: {what}", "CHECKMARK" if what == "nothing" else "BLANK1", [e for e in got["events"] if e["drop"] == int(n)])
+
+
+class ATLAS_PT_pieces(bpy.types.Panel):
+    bl_idname, bl_label, bl_order = "ATLAS_PT_pieces", "Where the pieces are", 1
+    bl_space_type, bl_region_type, bl_category = "VIEW_3D", "UI", TAB
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and context.workspace.name == TAB and film() is not None
+
+    def draw(self, context):
+        got, col = film(), self.layout.column(align=True)
+        if not got["loose"]:
+            col.label(text="Nothing came off.")
+            return
+        r = col.row()
+        r.operator("atlas.watch", text="The rest of it", icon="HOME", depress=_play["target"] is None).id = ""
+        size = lambda k: got["pieces"][k]["mm3"] if k in got["pieces"] else 1e9
+        lumps = _play["lumps"]
+        for k in sorted((k for k, (_, lead) in got["loose"].items() if lead == k and (k in lumps or got["loose"][k][0] > _play["now"])), key=size, reverse=True)[:20]:
+            text = f"{lumps[k][0]}, {lumps[k][1]} away" if k in lumps else f"{_called(got, k)}, comes off at {fmt(got['loose'][k][0], 's')}"
+            col.operator("atlas.watch", text=text, icon="VIEWZOOM", depress=_play["target"] == k).id = k
+
+
+CLASSES = [ATLAS_OT_light, ATLAS_OT_mouse, ATLAS_PT_playback, ATLAS_PT_pieces, ATLAS_OT_play, ATLAS_OT_rewind, ATLAS_OT_watch, ATLAS_OT_speed, ATLAS_MT_speed, ATLAS_OT_move, ATLAS_OT_surroundings]
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    S.listeners.append(tick)
+
+
+def unregister():
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

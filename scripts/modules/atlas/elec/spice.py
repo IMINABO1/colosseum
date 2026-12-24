@@ -100,8 +100,8 @@ def _n(v) -> str:
 
 
 class Netlist:
-    def __init__(self, ckt: Circuit, drive: dict | None = None, seconds: float = 0.0, start: str = "off", ac: str | None = None, celsius: float = 27.0):
-        self.ckt, self.seconds, self.start, self.ac, self.celsius, self.digital = ckt, seconds, start, ac, celsius, False
+    def __init__(self, ckt: Circuit, drive: dict | None = None, seconds: float = 0.0, start: str = "off", ac: str | None = None, celsius: float | None = None):
+        self.ckt, self.seconds, self.start, self.ac, self.celsius, self.digital = ckt, seconds, start, ac, ckt.celsius if celsius is None else celsius, False
         self.sv = Solver(ckt)
         if not any(e.kind in SOURCES for e in self.sv.els):
             raise CommandError("there is no supply, battery or panel in the circuit, so nothing would happen")
@@ -782,7 +782,7 @@ def _over(probe: Probe, t) -> list[str]:
     return [text for _, text in worst.values()]
 
 
-def run_time(ckt: Circuit, seconds: float, start="off", drive=None, limit: float = 60, celsius: float = 27.0, step: float = 1e9) -> tuple[np.ndarray, Probe]:
+def run_time(ckt: Circuit, seconds: float, start="off", drive=None, limit: float = 60, celsius: float | None = None, step: float = 1e9) -> tuple[np.ndarray, Probe]:
     seconds = real(seconds, "seconds", over=0)
     if start not in ("off", "settled"):
         raise CommandError("start is off or settled")
@@ -794,12 +794,12 @@ def run_time(ckt: Circuit, seconds: float, start="off", drive=None, limit: float
     return got["time"], Probe(net, got)
 
 
-def steady(ckt: Circuit, celsius: float = 27.0) -> Probe:
+def steady(ckt: Circuit, celsius: float | None = None) -> Probe:
     net = Netlist(ckt, start="settled", ac="-", celsius=celsius)     # no part is called "-", so every signal stays at its average
     return Probe(net, _run(net, ".op", bool, 30))
 
 
-def driven(ckt: Circuit, source: str, celsius: float = 27.0) -> Netlist:
+def driven(ckt: Circuit, source: str, celsius: float | None = None) -> Netlist:
     """The settled circuit, with one source carrying a small signal."""
     dev = ckt.devices.get(source)
     if dev is None or not any(m[0] in ("V", "WAVE") for m in dev.model):
@@ -811,7 +811,7 @@ def run(net: Netlist, analysis: str, column: str = "", limit: float = 60) -> dic
     return _run(net, analysis, lambda g: not column or len(g[column]) > 1, limit)
 
 
-def over_time(ckt: Circuit, seconds: float, show=None, start: str = "off", drive: dict | None = None, limit: float = 60, celsius: float = 27.0) -> dict:
+def over_time(ckt: Circuit, seconds: float, show=None, start: str = "off", drive: dict | None = None, limit: float = 60, celsius: float | None = None) -> dict:
     """start: off means everything is switched on at zero; settled means it has been on for a long time."""
     t, probe = run_time(ckt, seconds, start, drive, limit, celsius)
     traces, notes = _traces(probe, show, t, _measure), probe.net.notes
@@ -842,7 +842,7 @@ def _response(f, y) -> dict:
     return out
 
 
-def over_frequency(ckt: Circuit, source: str, show=None, low: float = 10, high: float = 1e6, limit: float = 60, celsius: float = 27.0) -> dict:
+def over_frequency(ckt: Circuit, source: str, show=None, low: float = 10, high: float = 1e6, limit: float = 60, celsius: float | None = None) -> dict:
     """How much of a small wobble on the source reaches each point, in dB, with the circuit settled."""
     low, high = real(low, "low", over=0), real(high, "high", over=0)
     if high <= low:
@@ -863,11 +863,16 @@ def over_frequency(ckt: Circuit, source: str, show=None, low: float = 10, high: 
 
 # ---- the last run, shared by the app and the assistant
 
-def _fingerprint(data: dict) -> str:
+def _fingerprint(data: dict, kind: str = "time") -> str:
     import hashlib
+    if kind == "motion":
+        from ..mech.surroundings import fingerprint
+        return fingerprint(data)
     c = data["circuit"]
     core = {"s": {k: {q: v for q, v in s.items() if q not in ("at", "rot", "mirror")} for k, s in c["symbols"].items()},
             "w": sorted((w["from"], w["to"], w.get("length_mm"), w.get("awg")) for w in c["wires"].values()), "l": {k: v["net"] for k, v in c["labels"].items()}, "d": c["devices"]}
+    if (warm := data.get("surroundings", {}).get("temperature")) is not None:
+        core["t"] = warm
     return hashlib.sha1(json.dumps(core, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -875,7 +880,7 @@ def save(root, data: dict, result: dict):
     folder = Path(root) / ".atlas"
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f"{FILE}.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps({**result, "circuit": _fingerprint(data)}), encoding="utf-8")
+    tmp.write_text(json.dumps({**result, "circuit": _fingerprint(data, result["kind"])}), encoding="utf-8")
     os.replace(tmp, folder / FILE)
 
 
@@ -888,7 +893,7 @@ def load(root) -> dict | None:
 
 
 def stale(data: dict, result: dict) -> bool:
-    return result.get("circuit") != _fingerprint(data)
+    return result.get("circuit") != _fingerprint(data, result["kind"])
 
 
 def words(result: dict) -> list[str]:
