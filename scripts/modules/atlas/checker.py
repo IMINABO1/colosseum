@@ -17,20 +17,20 @@ class Checker:
     def __init__(self):
         self.process: subprocess.Popen | None = None
 
-    def run(self, python: str, data: dict, apart) -> Report:
+    def run(self, python: str, data: dict, apart, root=None) -> Report:
         """The report. apart is told early how far each part goes when the design is exploded, since the checks take longer."""
         for last in (False, True):
             if self.process is None or self.process.poll() is not None:
                 self.process = _start(python)
             try:
-                return self._ask(data, apart)
+                return self._ask({"data": data, "root": str(root) if root else None}, apart)
             except (OSError, ValueError):
                 self.stop()
                 if last:
                     raise
 
-    def _ask(self, data, apart) -> Report:
-        self.process.stdin.write(json.dumps(data) + "\n")
+    def _ask(self, job, apart) -> Report:
+        self.process.stdin.write(json.dumps(job) + "\n")
         self.process.stdin.flush()
         while line := self.process.stdout.readline():
             told = json.loads(line)
@@ -51,8 +51,9 @@ def _start(python: str) -> subprocess.Popen:
     return subprocess.Popen([python, "-m", "atlas.checker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def answers(data: dict):
+def answers(data: dict, root=None):
     design = Design.from_data(data)
+    design.root = Path(root) if root else None
     ctx, apart = Context(design), {}
     try:
         ctx.model.order = ctx.model.removal_order()
@@ -60,7 +61,7 @@ def answers(data: dict):
     except Exception:
         traceback.print_exc()
     yield {"apart": apart}
-    yield asdict(check(design, ("mech", "chip"), ctx))
+    yield asdict(check(design, ("mech", "chip", "sim"), ctx))
 
 
 def main():
@@ -69,7 +70,7 @@ def main():
     os.dup2(2, 1)
     try:
         for line in sys.stdin:
-            for a in answers(json.loads(line)):
+            for a in answers(**json.loads(line)):
                 print(json.dumps(a, default=lambda v: v.item() if hasattr(v, "item") else list(v)), file=out, flush=True)
     except OSError:
         os._exit(0)     # the app has gone

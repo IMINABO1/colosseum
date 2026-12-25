@@ -1,10 +1,13 @@
 """What the assistant panel says about the AI apps it drives."""
 import asyncio
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas.agent.providers import Claude, Codex, allows
+from atlas.agent import providers
+from atlas.agent.providers import Antigravity, Claude, Codex, allows
 
 
 def test_the_default_model_is_named():
@@ -165,6 +168,191 @@ def test_codex_searching_the_web_shows_in_the_chat():
         await codex._notify("item/completed", {"item": {"type": "webSearch", "id": "w", "query": "SG90 size"}})
     asyncio.run(go())
     assert told == [("tool", "WebSearch", None), ("tool_done", "WebSearch", True)], told
+
+
+def test_a_simulation_of_four_hours_is_waited_for():
+    codex, calls = Codex(Path(".")), []
+
+    class Rpc:
+        def alive(self):
+            return True
+
+        async def call(self, method, params):
+            calls.append((method, params))
+            if method == "turn/start":
+                codex.turn_done.set_result(True)
+            return {"thread": {"id": params.get("threadId", "new")}, "turn": {"id": "u"}}
+
+    async def emit(e):
+        pass
+
+    async def go():
+        codex.rpc = Rpc()
+        await codex.run("go", {}, None, emit, None)
+        await codex.run("go", {}, "old", emit, None)
+    asyncio.run(go())
+    given = {method: p["config"]["mcp_servers.atlas"] for method, p in calls if "config" in p}
+    assert set(given) == {"thread/start", "thread/resume"}, calls
+    assert all(s["tool_timeout_sec"] > 4 * 3600 and s["required"] for s in given.values()), given
+
+    claude, asked = Claude(Path(".")), {}
+
+    def options(**kw):
+        asked.update(kw)
+        raise InterruptedError
+    claude._options = options
+    try:
+        asyncio.run(claude.run("go", {}, None, emit, None))
+    except InterruptedError:
+        pass
+    assert 4 * 3600_000 < asked["mcp_servers"]["atlas"]["timeout"] < 2 ** 31, asked
+
+
+AGY = r"""
+import json, sys
+from pathlib import Path
+can, broken = json.loads(Path("can.json").read_text())
+def say(**m):
+    print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
+def words(session, kind, text):
+    say(method="session/update", params={"sessionId": session, "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}})
+for line in sys.stdin:
+    m = json.loads(line)
+    how, p = m["method"], m["params"]
+    with open("calls.txt", "a") as f:
+        f.write(json.dumps([how, p]) + "\n")
+    if how == "initialize":
+        say(id=m["id"], result={"protocolVersion": 1, "agentCapabilities": can})
+    elif how == "session/new":
+        n = Path("calls.txt").read_text().count('"session/new"')
+        say(id=m["id"], result={"sessionId": f"new{n}"})
+    elif how in ("session/load", "session/resume"):
+        if how == "session/load":
+            words(p["sessionId"], "user_message_chunk", "an old question")
+            words(p["sessionId"], "agent_message_chunk", "an old answer")
+        if broken == "dies":
+            sys.exit(1)
+        say(id=m["id"], **({"error": {"code": -32002, "message": "no such session"}} if broken else {"result": None}))
+    elif how == "session/prompt":
+        words("another", "agent_message_chunk", "late")
+        words(p["sessionId"], "agent_message_chunk", "hello")
+        say(id=m["id"], result={"stopReason": "end_turn"})
+    else:
+        say(id=m["id"], result={})
+"""
+
+
+def gemini_run(script, can, broken=""):
+    """Run Gemini against a stand-in process that can do these things. script(say, agy) plays the person.
+    Returns what the chat was told, and the sessions that were opened and used."""
+    told = []
+
+    async def emit(e):
+        told.append((e["type"], e.get("text") or e.get("message") or e.get("id")))
+
+    async def go():
+        agy = Antigravity(Path(folder))
+
+        async def say(thread, **opts):
+            return await asyncio.wait_for(agy.run("go", opts, thread, emit, None), 20)
+        try:
+            await script(say, agy)
+        finally:
+            await agy.rpc.close()
+            await agy.rpc.proc.wait()
+
+    real, providers.find_agy = providers.find_agy, providers.python_exe
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "acp").write_text(AGY)
+            (Path(folder) / "can.json").write_text(json.dumps([can, broken]))
+            asyncio.run(go())
+            calls = [json.loads(row) for row in (Path(folder) / "calls.txt").read_text().splitlines()]
+    finally:
+        providers.find_agy = real
+    for how, p in calls:
+        if how in ("session/new", "session/load", "session/resume"):
+            assert p["cwd"] and p["mcpServers"][0]["name"] == "atlas", p
+    return told, [(how[8:], p.get("sessionId")) for how, p in calls if how != "initialize"]
+
+
+LOADS = {"loadSession": True}
+
+
+def test_gemini_goes_on_with_an_earlier_chat():
+    async def script(say, agy):
+        assert await say("old") == "old"
+    told, calls = gemini_run(script, LOADS)
+    assert calls == [("load", "old"), ("prompt", "old")], calls
+    assert told == [("thread", "old"), ("text", "hello")], told
+    told, calls = gemini_run(script, {**LOADS, "sessionCapabilities": {"resume": {}}})
+    assert calls == [("resume", "old"), ("prompt", "old")] and told == [("thread", "old"), ("text", "hello")], (told, calls)
+
+
+def test_gemini_says_when_it_does_not_remember():
+    async def script(say, agy):
+        t = await say("old")
+        assert t.startswith("new") and await say(t) == t
+    for can, broken, tried in (({}, "", []), (LOADS, "refuses", [("load", "old")]), (LOADS, "dies", [("load", "old")])):
+        told, calls = gemini_run(script, can, broken)
+        assert calls == [*tried, ("new", None), ("prompt", "new1"), ("prompt", "new1")], (broken, calls)
+        assert [k for k, _ in told] == ["thread", "error", "text", "thread", "text"] and "doesn't remember" in told[1][1], (broken, told)
+        assert {t for k, t in told if k == "text"} == {"hello"}, told
+
+
+def test_gemini_keeps_chats_apart():
+    async def script(say, agy):
+        await agy.probe()
+        first = await say(None)
+        assert await say(first, model="pro") == first
+        second = await say(None)
+        assert second != first and await say(first) == first
+    told, calls = gemini_run(script, LOADS)
+    assert calls == [("new", None), ("new", None), ("prompt", "new2"), ("set_model", "new2"), ("prompt", "new2"),
+                     ("new", None), ("prompt", "new3"), ("load", "new2"), ("prompt", "new2")], calls
+    assert not [t for k, t in told if k == "error"] and {t for k, t in told if k == "text"} == {"hello"}, told
+
+
+def test_gemini_remembers_after_its_process_ends():
+    async def script(say, agy):
+        t = await say(None)
+        agy.rpc.proc.kill()
+        await agy.rpc.proc.wait()
+        assert await say(t) == t
+    told, calls = gemini_run(script, LOADS)
+    assert calls == [("new", None), ("prompt", "new1"), ("load", "new1"), ("prompt", "new1")], calls
+    assert [t for _, t in told] == ["new1", "hello", "new1", "hello"], told
+
+
+def test_codex_opens_the_chat_again_after_its_process_ends():
+    codex, calls = Codex(Path(".")), []
+
+    class Rpc:
+        def __init__(self, *_):
+            pass
+
+        async def start(self, cwd):
+            pass
+
+        async def notify(self, method):
+            pass
+
+        async def call(self, method, params):
+            calls.append(method)
+            if method == "turn/start":
+                codex.turn_done.set_result(True)
+            return {"thread": {"id": "old"}, "turn": {"id": "u"}}
+
+    async def emit(e):
+        pass
+
+    real, providers.JsonRpc, providers.find_codex = (providers.JsonRpc, providers.find_codex), Rpc, lambda: "codex"
+    try:
+        codex.thread_id = "old"
+        asyncio.run(codex.run("go", {}, "old", emit, None))
+    finally:
+        providers.JsonRpc, providers.find_codex = real
+    assert calls == ["initialize", "thread/resume", "turn/start"], calls
 
 
 if __name__ == "__main__":

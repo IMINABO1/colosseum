@@ -92,6 +92,7 @@ def allows(options: list[dict]) -> str | None:
 
 
 COMPACT = "/compact"      # sent on its own, this sums up the older messages
+LONGEST = 5 * 3600        # seconds a tool may take: more than the 4 hours a simulation may
 
 
 class Provider:
@@ -182,7 +183,9 @@ class Claude(Provider):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}} if why else {}
 
         self.video = wants_video(prompt)
-        kw = dict(hooks={"PreToolUse": [HookMatcher(hooks=[stay])]}, mcp_servers={"atlas": {"type": "stdio", **atlas_server(self.root)}}, strict_mcp_config=True,
+        # Without a timeout of its own (in ms), a tool that says nothing for 30 minutes is given up on.
+        server = {"type": "stdio", **atlas_server(self.root), "timeout": LONGEST * 1000}
+        kw = dict(hooks={"PreToolUse": [HookMatcher(hooks=[stay])]}, mcp_servers={"atlas": server}, strict_mcp_config=True,
                   allowed_tools=["mcp__atlas__*", "Read", "Glob", "Grep", "WebSearch"], include_partial_messages=True,
                   permission_mode=opts.get("mode") or "default", can_use_tool=can_use_tool,
                   setting_sources=["project"], resume=thread or None, extra_args={"replay-user-messages": None})
@@ -287,6 +290,7 @@ class JsonRpc:
         self.ids = itertools.count(1)
         self.pending: dict[int, asyncio.Future] = {}
         self.proc = None
+        self.ended = False
 
     async def start(self, cwd: Path):
         self.proc = await asyncio.create_subprocess_exec(*self.argv, cwd=str(cwd), stdin=asyncio.subprocess.PIPE,
@@ -296,7 +300,7 @@ class JsonRpc:
         asyncio.create_task(self._read())
 
     def alive(self) -> bool:
-        return self.proc is not None and self.proc.returncode is None
+        return self.proc is not None and self.proc.returncode is None and not self.ended
 
     async def _write(self, obj: dict):
         if self.jsonrpc:
@@ -341,6 +345,7 @@ class JsonRpc:
                         fut.set_result(m.get("result"))
             except Exception:
                 continue
+        self.ended = True
         for fut in self.pending.values():
             if not fut.done():
                 fut.set_exception(RuntimeError("agent process exited"))
@@ -377,6 +382,7 @@ class Codex(Provider):
         exe = find_codex()
         if not exe:
             raise RuntimeError("Codex CLI not found")
+        self.turn_id = self.thread_id = None
         env = {**os.environ, "CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "atlas"}
         self.rpc = JsonRpc([exe, "app-server", "-c", "thread_unload_delay_secs=0"], False, self._notify, self._request, env)
         await self.rpc.start(self.root)
@@ -465,7 +471,8 @@ class Codex(Provider):
         self.emit, self.ask, self.video = emit, ask, wants_video(prompt)
         model = opts.get("model") if opts.get("model") not in (None, "", "default") else None
         server = atlas_server(self.root)
-        cfg = {"mcp_servers.atlas": {**server, "default_tools_approval_mode": "approve"}}
+        # Codex waits 1 s for a server that isn't required, and begins without the tools of one that takes longer, as ours does.
+        cfg = {"mcp_servers.atlas": {**server, "default_tools_approval_mode": "approve", "tool_timeout_sec": LONGEST, "required": True}}
         if thread and thread != self.thread_id:
             r = await self.rpc.call("thread/resume", {"threadId": thread, "config": cfg})
             self.thread_id = r["thread"]["id"]
@@ -519,6 +526,7 @@ class Antigravity(Provider):
         super().__init__(root)
         self.rpc: JsonRpc | None = None
         self.session = None
+        self.can: dict = {}         # what this agy says it can do
         self.emit = self.ask = None
         self.tools: dict[str, str] = {}
 
@@ -530,17 +538,33 @@ class Antigravity(Provider):
             raise RuntimeError("agy not found")
         self.rpc = JsonRpc([exe, "acp"], True, self._notify, self._request)
         await self.rpc.start(self.root)
-        await self.rpc.call("initialize", {"protocolVersion": 1,
-                                           "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
-                                                                  "terminal": False}})
+        self.session = None
+        r = await self.rpc.call("initialize", {"protocolVersion": 1,
+                                               "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
+                                                                      "terminal": False}})
+        self.can = (r or {}).get("agentCapabilities") or {}
 
-    async def _new_session(self) -> dict:
+    async def _session(self, how: str, **which) -> dict:
         server = atlas_server(self.root)
-        r = await self.rpc.call("session/new", {"cwd": str(self.root), "mcpServers": [
+        return await self.rpc.call(f"session/{how}", {**which, "cwd": str(self.root), "mcpServers": [
             {"name": "atlas", "command": server["command"], "args": server["args"],
-             "env": [{"name": k, "value": v} for k, v in server["env"].items()]}]})
-        self.session = r.get("sessionId")
-        return r
+             "env": [{"name": k, "value": v} for k, v in server["env"].items()]}]}) or {}
+
+    async def _open(self, thread: str | None) -> bool:
+        """Go on with this chat's session, or begin one. False when the chat has earlier messages that it won't remember."""
+        if thread and thread == self.session:
+            return True
+        self.session = None
+        ways = {"resume": (self.can.get("sessionCapabilities") or {}).get("resume") is not None, "load": self.can.get("loadSession")}
+        for how in [h for h, can in ways.items() if can and thread]:
+            try:
+                await self._session(how, sessionId=thread)
+                self.session = thread
+                return True
+            except (RuntimeError, TimeoutError):
+                await self._ensure()        # it may have died of it
+        self.session = (await self._session("new")).get("sessionId")
+        return not thread
 
     @staticmethod
     def _models(r: dict) -> list[dict]:
@@ -559,12 +583,12 @@ class Antigravity(Provider):
                               "which T3 Code also uses. Install it, run agy once to sign in with Google, then refresh.",
                     "install": "irm https://antigravity.google/cli/install.ps1 | iex"}
         await self._ensure()
-        r = await self._new_session()
+        r = await self._session("new")
         return {"available": True, "account": "Google", "models": self._models(r),
                 "modes": [{"id": "default", "name": "Ask before edits"}]}
 
     async def _notify(self, method, p):
-        if method != "session/update" or not self.emit:
+        if method != "session/update" or not self.emit or p.get("sessionId", self.session) != self.session:
             return
         u = p.get("update") or {}
         kind = u.get("sessionUpdate")
@@ -598,21 +622,26 @@ class Antigravity(Provider):
 
     async def run(self, prompt, opts, thread, emit, ask):
         await self._ensure()
+        remembers = await self._open(thread)
+        await emit({"type": "thread", "id": self.session})
+        if not remembers:
+            await emit({"type": "error", "message": "Gemini doesn't remember the earlier messages in this chat, so tell it again what matters."})
+        # Only now, because loading a session plays back all of it, and the chat already shows that.
         self.emit, self.ask, self.video = emit, ask, wants_video(prompt)
-        if not self.session or (thread and thread != self.session):
-            await self._new_session()
-        if opts.get("model") and opts["model"] != "default":
-            try:
-                await self.rpc.call("session/set_model", {"sessionId": self.session, "modelId": opts["model"]})
-            except RuntimeError:
-                await self.rpc.call("session/set_config_option",
-                                    {"sessionId": self.session, "configId": "model", "value": opts["model"]})
-        r = await self.rpc.call("session/prompt", {"sessionId": self.session, "prompt": [
-            *({"type": "image", "mimeType": kind, "data": data} for kind, data in map(_encoded, opts.get("pictures", ()))), {"type": "text", "text": prompt}]},
-                                timeout=None)
-        if r and r.get("stopReason") not in (None, "end_turn"):
-            await emit({"type": "error", "message": f"stopped: {r.get('stopReason')}"})
-        self.emit = self.ask = None
+        try:
+            if opts.get("model") and opts["model"] != "default":
+                try:
+                    await self.rpc.call("session/set_model", {"sessionId": self.session, "modelId": opts["model"]})
+                except RuntimeError:
+                    await self.rpc.call("session/set_config_option",
+                                        {"sessionId": self.session, "configId": "model", "value": opts["model"]})
+            r = await self.rpc.call("session/prompt", {"sessionId": self.session, "prompt": [
+                *({"type": "image", "mimeType": kind, "data": data} for kind, data in map(_encoded, opts.get("pictures", ()))), {"type": "text", "text": prompt}]},
+                                    timeout=None)
+            if r and r.get("stopReason") not in (None, "end_turn"):
+                await emit({"type": "error", "message": f"stopped: {r.get('stopReason')}"})
+        finally:
+            self.emit = self.ask = None
         return self.session
 
     async def stop(self):

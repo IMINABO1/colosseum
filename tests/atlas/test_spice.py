@@ -187,6 +187,14 @@ def test_refusals_say_what_to_do():
     refused("no supply", spice.over_time, Circuit(build(sym("R", "R1")).data), .001)
 
 
+def test_driving_a_pin_that_is_an_input_is_refused():
+    d = build(supply(9), sym("ARDUINO_UNO", "A1", pins={"D4": "high"}), sym("R", "R1", ohms=1000), wire("PS1.+", "A1.VIN"), wire("PS1.-", "A1.GND"), wire("A1.D9", "R1.1"), wire("R1.2", "PS1.-"))
+    drive = {"A1.D9": [[0, "low"], [.001, "high"]]}
+    refused('{"D4": "high", "D9": "low"}', spice.over_time, Circuit(d.data), .002, ["R1"], drive=drive)
+    d._one({"do": "set_props", "ref": "A1", "props": {"pins": {"D9": "low"}}}, 0)
+    assert spice.over_time(Circuit(d.data), .002, ["R1"], drive=drive)["traces"][0]["max"] > 4
+
+
 def test_kept_result_draws_and_knows_when_it_is_old():
     d = rc()
     with tempfile.TemporaryDirectory() as t:

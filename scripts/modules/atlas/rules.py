@@ -131,7 +131,7 @@ def _where_key(where: dict) -> str:
 def check(design, domains: Iterable[str] | None = None, ctx: Context | None = None) -> Report:
     from .elec import rules as _e  # noqa: F401
     from .elec import board_rules as _b  # noqa: F401
-    wanted = set(domains or ("elec", "board", "mech", "chip"))
+    wanted = set(domains or ("elec", "board", "mech", "chip", "sim"))
     if "mech" in wanted:
         from .mech import rules as _m  # noqa: F401
     ctx = ctx or Context(design)
@@ -152,6 +152,9 @@ def check(design, domains: Iterable[str] | None = None, ctx: Context | None = No
             f.waived = waive.get(f.key, "")
             findings.append(f)
     findings += _asserts(ctx, wanted)
+    if "sim" in wanted and design.root is not None and design.data["rules"].get("goals"):
+        from . import goals
+        findings += goals.findings(design)
     findings.sort(key=lambda f: (bool(f.waived), f.severity != ERROR, f.rule))
     return Report(findings, ctx.device_state, ran)
 

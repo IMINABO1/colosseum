@@ -182,6 +182,7 @@ class State:
             self.say("A simulation is still running.", True)
             return
         data, root = copy.deepcopy(self.data), self.design.root
+        self.progress = "Working out the circuit…"
         self._simulate(root, lambda: spice.save(root, data, analyses.run(data, kind, **ask)), then)
 
     def move(self, then=lambda: None, **ask):
@@ -206,7 +207,8 @@ class State:
         self._simulate(root, run, then)
 
     def stop(self):
-        """Give up on the movement that is being worked out."""
+        """Give up on what is being worked out."""
+        spice.stop()
         if self._process and self._process.poll() is None:
             self._process.stopped = True
             self._process.kill()
@@ -271,20 +273,22 @@ class State:
             return False
         self._scope_at, self.scope, self.scope_span = at, spice.load(self.design.root), None
         self.drawings.pop("scope", None)
+        if self.ctx and self.data["rules"].get("goals"):
+            self.changed()
         return True
 
     def _start_mech(self):
         if self._worker and self._worker.is_alive():
             return
         from ..agent.providers import python_exe
-        rev, data = self.version, copy.deepcopy(self.data)
+        rev, data, root = self.version, copy.deepcopy(self.data), self.design.root
 
         def tell(apart):
             self._apart = rev, apart
 
         def work():
             try:
-                self._result = (rev, self._checker.run(python_exe(), data, tell))
+                self._result = (rev, self._checker.run(python_exe(), data, tell, root))
             except Exception as e:
                 traceback.print_exc()
                 self._result = (rev, Report([Finding("", "Checks could not run", f"The checks of parts and movement stopped: {e}", "This is a fault in Atlas, not in your design. Any change to the design runs them again.", domain="mech")], {}, {}))

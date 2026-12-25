@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import runs
 from ..doc import CommandError, numbers, real
 from ..elec import spice
 from ..elec.library import fmt, in_words
@@ -401,7 +402,7 @@ def _drive(d, joints) -> dict:
 
 
 def simulate(data: dict, params: dict, seconds: float | None = None, show=None, release: bool = False, lift: float = 0, drive: dict | None = None, push: list | None = None, throw: dict | None = None,
-             limit: float = 240, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, tell=None) -> dict:
+             limit: float = spice.PATIENCE, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, tell=None) -> dict:
     """seconds: how long, or None to go on until everything has settled.
     release: let go of what is grounded, so it stands on the floor. lift: how many mm above the floor or its place it starts, which also lets go.
     drive: what the motors do, {"elbow": [[0, 0], [1, 90]]} in degrees or mm, or "loose". A joint with a motor and no plan holds where it is.
@@ -854,7 +855,7 @@ class Run:
         name_pieces(self.shapes, {c["id"] for c in self.cracks if c.get("gone")}, self.m.components)
         over, notes = _story(self, probe)
         out = {"kind": "motion", "title": "how it moves", "seconds": float(ts[-1]), "drive": self.drive, "show": show, **self.asked, "x": {"log": False, "low": 0.0, "high": float(ts[-1]), "unit": "s"},
-               "traces": traces, "over": over, "notes": notes, "events": self.events, "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "pieces": self.shapes, "cracks": self.cracks,
+               "traces": traces, "over": over, "notes": notes, "events": self.events, "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "joints": probe.joints(pick), "pieces": self.shapes, "cracks": self.cracks,
                "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions(), **self._bent_shapes()}
         if self.asked["drops"] > 1:
             out["table"] = [["Drop", "Lands on", "What happened"], *([str(i + 1), _landing(r["land"]), _what(r["events"]) or "nothing"] for i, r in enumerate(self.rows))]
@@ -1012,13 +1013,17 @@ class _Probe:
                 R, p, *_ = self.member(k, pick[rows])
                 line = out.setdefault(k, [None] * len(pick))
                 for r, a, b in zip(rows, p * 1000, _quat(R)):
-                    line[r] = [round(float(v), 4) for v in (*a, *b)]
+                    line[r] = [*(round(float(v), 4) for v in a), *(round(float(v), 6) for v in b)]
         broke = {c["id"] for c in self.run.cracks if c.get("gone")}
         for k, line in out.items():
             last = max(i for i, x in enumerate(line) if x)
             if k not in broke:
                 line[last + 1:] = [line[last]] * (len(line) - last - 1)
         return out
+
+    def joints(self, pick: np.ndarray) -> dict:
+        """Where each joint that moves is at each frame: its unit and values."""
+        return {h.id: ["mm", (self.J[pick, k] * 1000).round(5).tolist()] if h.slides else ["°", np.degrees(self.J[pick, k]).round(5).tolist()] for k, h in enumerate(self.run.hinges)}
 
     def loose(self) -> dict:
         """Member to when it came away from the heaviest part, and what it came away with: {id: [time, the largest thing in its lump]}."""
@@ -1293,10 +1298,11 @@ def rename(root, data: dict, old: str, new: str) -> dict:
 
 # ---- keeping it
 
-def save(root, data: dict, result: dict, ask: dict | None = None):
-    """The frames, for playing in the 3D view, and what was asked for. The graphs are kept with the circuit's."""
+def save(root, data: dict, result: dict, ask: dict | None = None) -> int:
+    """The frames, for playing in the 3D view, and what was asked for. The graphs are kept with the circuit's. Returns the number of the run."""
     _write(root, {"design": fingerprint(data), "ask": ask, **{k: result[k] for k in (*KEPT, *STORY) if k in result}})
-    spice.save(root, data, {k: v for k, v in result.items() if k not in KEPT})
+    spice._write(root, data, {k: v for k, v in result.items() if k not in (*KEPT, "joints")})
+    return runs.keep(root, data, result, ask or {})
 
 
 def _write(root, film: dict):

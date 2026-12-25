@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import runs
 from ..doc import CommandError, Design, command, get, real
 from .circuit import Circuit
 from .library import fmt, props_of
@@ -31,6 +32,9 @@ BREAKDOWN = 1.2                               # a junction starts to conduct bac
 FAST_PINS = ("D5", "D6", "PD5", "PD6")
 FILE = "scope.json"
 KEEP = 700                                    # buckets kept of each trace; every one keeps its highest and lowest point
+FINE = 3000                                   # the same for what is kept to be read later
+PATIENCE = 4 * 3600.                          # s to wait for an answer; long simulations are normal
+RUNNING: set[subprocess.Popen] = set()
 
 
 def ngspice() -> Path | None:
@@ -173,6 +177,9 @@ class Netlist:
             if pin:
                 if not any(m[0] == "MCU" and pin in m[3] for m in dev.model):
                     raise CommandError(f"{key} isn't a pin a program can drive")
+                if not any(e.kind == "IO" and e.ref == ref and e.pins[2] == key for e in self.sv.els):
+                    pins = {**self.ckt.symbols[ref]["props"].get("pins", {}), pin: "low"}
+                    raise CommandError(f"{key} is an input in this design, so driving it would do nothing. Make it an output first: set_props with ref {ref} and pins {json.dumps(pins)}")
                 out[key] = self._steps(key, what, {"high": 1.0, "low": 0.0, "true": 1.0, "false": 0.0, "1": 1.0, "0": 0.0})
             elif "SW" in kinds:
                 out[key] = self._steps(key, what, {"closed": 1.0, "open": 0.0, "true": 1.0, "false": 0.0, "on": 1.0, "off": 0.0, "1": 1.0, "0": 0.0})
@@ -627,6 +634,13 @@ def _raw(path: Path) -> dict[str, np.ndarray]:
     return dict(zip(names, body.T))
 
 
+def stop():
+    """Give up on the circuit that is being worked out."""
+    for r in list(RUNNING):
+        r.stopped = True
+        r.kill()
+
+
 def _run(net: Netlist, analysis: str, done, limit: float) -> dict[str, np.ndarray]:
     exe = ngspice()
     if exe is None:
@@ -641,12 +655,18 @@ def _run(net: Netlist, analysis: str, done, limit: float) -> dict[str, np.ndarra
             Path(t, "c.cir").write_text(net.text(analysis, care), encoding="ascii", errors="replace")
             Path(t, "spinit").write_text(startup, encoding="utf-8")
             args = [str(exe), "-n", *(["-D", "ngbehavior=ltpsa"] if net.maker else []), "-b", "-r", "c.raw", "c.cir"]
-            try:
-                r = subprocess.run(args, cwd=t, env={**os.environ, "SPICE_SCRIPTS": t}, stdin=subprocess.DEVNULL, capture_output=True,
-                                   timeout=max(end - time.monotonic(), 1), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            except subprocess.TimeoutExpired:
-                raise CommandError(f"the simulation took more than {limit:g} s. Simulate a shorter time.") from None
-            said = (r.stdout + r.stderr).decode("utf-8", "replace")
+            with subprocess.Popen(args, cwd=t, env={**os.environ, "SPICE_SCRIPTS": t}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as r:
+                RUNNING.add(r)
+                try:
+                    said = r.communicate(timeout=max(end - time.monotonic(), 1))[0].decode("utf-8", "replace")
+                except subprocess.TimeoutExpired:
+                    r.kill()
+                    raise CommandError(f"the simulation took more than {fmt(limit / 3600)} hours. Simulate a shorter time.") from None
+                finally:
+                    RUNNING.discard(r)
+            if getattr(r, "stopped", False):
+                raise CommandError("Stopped. The last result is still here.")
             got = _raw(Path(t, "c.raw")) if Path(t, "c.raw").exists() else {}
         if got and done(got):
             return got
@@ -739,15 +759,15 @@ def _measure(t, y) -> dict:
     return out
 
 
-def _thin(x, y):
+def _thin(x, y, keep=KEEP):
     """A few points for drawing, keeping every peak."""
-    if len(x) <= 2 * KEEP:
+    if len(x) <= 2 * keep:
         return x, y
-    which = np.minimum(((x - x[0]) / (x[-1] - x[0]) * KEEP).astype(int), KEEP - 1)
-    keep = {0, len(x) - 1}
+    which = np.minimum(((x - x[0]) / (x[-1] - x[0]) * keep).astype(int), keep - 1)
+    some = {0, len(x) - 1}
     for part in np.split(np.arange(len(x)), np.flatnonzero(np.diff(which)) + 1):
-        keep |= {int(part[0]), int(part[np.argmin(y[part])]), int(part[np.argmax(y[part])])}
-    i = np.array(sorted(keep))
+        some |= {int(part[0]), int(part[np.argmin(y[part])]), int(part[np.argmax(y[part])])}
+    i = np.array(sorted(some))
     return x[i], y[i]
 
 
@@ -782,7 +802,7 @@ def _over(probe: Probe, t) -> list[str]:
     return [text for _, text in worst.values()]
 
 
-def run_time(ckt: Circuit, seconds: float, start="off", drive=None, limit: float = 60, celsius: float | None = None, step: float = 1e9) -> tuple[np.ndarray, Probe]:
+def run_time(ckt: Circuit, seconds: float, start="off", drive=None, limit: float = PATIENCE, celsius: float | None = None, step: float = 1e9) -> tuple[np.ndarray, Probe]:
     seconds = real(seconds, "seconds", over=0)
     if start not in ("off", "settled"):
         raise CommandError("start is off or settled")
@@ -807,18 +827,28 @@ def driven(ckt: Circuit, source: str, celsius: float | None = None) -> Netlist:
     return Netlist(ckt, None, 1.0, "settled", source, celsius)
 
 
-def run(net: Netlist, analysis: str, column: str = "", limit: float = 60) -> dict[str, np.ndarray]:
+def run(net: Netlist, analysis: str, column: str = "", limit: float = PATIENCE) -> dict[str, np.ndarray]:
     return _run(net, analysis, lambda g: not column or len(g[column]) > 1, limit)
 
 
-def over_time(ckt: Circuit, seconds: float, show=None, start: str = "off", drive: dict | None = None, limit: float = 60, celsius: float | None = None) -> dict:
+def over_time(ckt: Circuit, seconds: float, show=None, start: str = "off", drive: dict | None = None, limit: float = PATIENCE, celsius: float | None = None) -> dict:
     """start: off means everything is switched on at zero; settled means it has been on for a long time."""
     t, probe = run_time(ckt, seconds, start, drive, limit, celsius)
     traces, notes = _traces(probe, show, t, _measure), probe.net.notes
     late = lambda tr: [v for x, v in zip(tr["x"], tr["y"]) if x > t[-1] * .02]
     if traces and all(np.ptp(late(tr)) < max(.002 * abs(tr["max"]), 1e-6) for tr in traces):
         notes = ["The lines are flat because nothing makes these change. Add a signal generator or a clock, or ask the assistant to switch something.", *notes]
-    return {"kind": "time", "seconds": float(seconds), "start": start, "drive": drive or {}, "show": _shown(show), "traces": traces, "over": _over(probe, t), "notes": notes}
+    return {"kind": "time", "seconds": float(seconds), "start": start, "drive": drive or {}, "show": _shown(show), "traces": traces, "over": _over(probe, t), "notes": notes, "signals": _signals(probe, t)}
+
+
+def _signals(probe: Probe, t) -> dict:
+    """Every voltage and current, for questions nobody has asked yet."""
+    def short(y):
+        a, b = _thin(t, y, FINE)
+        return [[float(f"{v:.9g}") for v in a], [float(f"{v:.7g}") for v in b]]
+
+    return {"nets": {name: short(probe.volts(probe.net.at(members[0]))) for name, members in probe.net.ckt.nets.items() if not name.startswith("unconnected")},
+            "amps": {pin: short(probe.got[f"i(vm{n})"]) for pin, n in probe.net.sense.items()}}
 
 
 def _shown(show) -> list[str]:
@@ -842,7 +872,7 @@ def _response(f, y) -> dict:
     return out
 
 
-def over_frequency(ckt: Circuit, source: str, show=None, low: float = 10, high: float = 1e6, limit: float = 60, celsius: float | None = None) -> dict:
+def over_frequency(ckt: Circuit, source: str, show=None, low: float = 10, high: float = 1e6, limit: float = PATIENCE, celsius: float | None = None) -> dict:
     """How much of a small wobble on the source reaches each point, in dB, with the circuit settled."""
     low, high = real(low, "low", over=0), real(high, "high", over=0)
     if high <= low:
@@ -878,11 +908,17 @@ def _fingerprint(data: dict, kind: str = "time") -> str:
     return hashlib.sha1(json.dumps(core, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def save(root, data: dict, result: dict):
+def save(root, data: dict, result: dict) -> int:
+    """What the graphs show now, and a run to come back to. Returns the run's number."""
+    _write(root, data, result)
+    return runs.keep(root, data, result)
+
+
+def _write(root, data: dict, result: dict):
     folder = Path(root) / ".atlas"
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f"{FILE}.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps({**result, "circuit": _fingerprint(data, result["kind"])}), encoding="utf-8")
+    tmp.write_text(json.dumps({**{k: v for k, v in result.items() if k != "signals"}, "circuit": _fingerprint(data, result["kind"])}), encoding="utf-8")
     os.replace(tmp, folder / FILE)
 
 

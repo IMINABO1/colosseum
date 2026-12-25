@@ -719,7 +719,7 @@ class ATLAS_OT_simulate(bpy.types.Operator):
         return {"FINISHED"}
 
 
-SCREEN = {"elec": "Schematic", "board": "Board", "mech": "Model", "chip": "Chip"}
+SCREEN = {"elec": "Schematic", "board": "Board", "mech": "Model", "chip": "Chip", "sim": motion.TAB}
 
 
 class ATLAS_OT_show_finding(bpy.types.Operator):
@@ -1096,6 +1096,13 @@ def _explode_buttons(layout, name):
     r.prop(S.opts, name, text="", slider=True)
 
 
+def _simulate(la, icon):
+    if S.progress:
+        la.operator("atlas.stop", icon="CANCEL")
+    else:
+        la.operator("atlas.simulate", icon=icon)
+
+
 def _simulate_icon(context) -> str:
     """Where a movement can be played, the play icon is kept for that."""
     return "PHYSICS" if context.workspace.name in (SCREEN["mech"], motion.TAB) else "PLAY"
@@ -1116,7 +1123,7 @@ def node_header(self, context):
     if kind == "scope":
         if context.workspace.name == motion.TAB and motion.film():
             la.operator("atlas.play", text="Pause" if motion.playing() else "Play", icon="PAUSE" if motion.playing() else "PLAY")
-        la.operator("atlas.simulate", icon=_simulate_icon(context))
+        _simulate(la, _simulate_icon(context))
         la.separator_spacer()
         big = context.screen.show_fullscreen
         la.operator("atlas.enlarge", text="Back" if big else "Enlarge", icon="FULLSCREEN_EXIT" if big else "FULLSCREEN_ENTER")
@@ -1130,7 +1137,7 @@ def node_header(self, context):
         if kind == "schematic":
             la.operator("atlas.add_label", text="Net", icon="TAG").net = "GND"
             la.operator("atlas.arrange", text="Arrange selected" if any(t.startswith("symbol:") for t in S.selected) else "Arrange", icon="SNAP_GRID")
-            la.operator("atlas.simulate", icon="GRAPH")
+            _simulate(la, "GRAPH")
     else:
         la.operator("atlas.new_board", text="Board", icon="ADD")
         la.operator("atlas.track", text="Track", icon="NODE")

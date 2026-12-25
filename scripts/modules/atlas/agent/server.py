@@ -6,10 +6,11 @@ import io
 import json
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import browse, importers, pad
+from atlas import browse, goals, importers, pad, runs
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -22,6 +23,7 @@ from atlas.rules import RULES, Context, check
 
 ROOT = Path(os.environ.get("ATLAS_PROJECT", "."))
 AUTHOR = os.environ.get("ATLAS_AGENT", "agent")
+WORKING: dict[str, float] = {}      # the simulations being worked out, and since when
 
 GUIDE = """Atlas holds one hardware design: parts, assembly, circuit, wiring picture and board. The person edits it live in the app while you work.
 
@@ -33,8 +35,10 @@ Work from the ground up, like an engineer:
 5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Put screws in with add_screw; it finds the threaded hole behind and picks the length. When there are several copies of a thing, or many components, put each thing's components in a named group (group, arrange_groups), as the person sees them in the Assembly list. Do that too when they ask you to group, sort or tidy the parts.
 6. Where timing matters (capacitors, coils, motors, PWM, filters, op-amps), run atlas_simulate or atlas_frequency; atlas_check only knows the steady state. atlas_analyse sweeps values, tries tolerances, and finds distortion, noise, stability and truth tables. If you have the maker's SPICE model, set_spice_model uses it.
    For how the assembly moves, falls, slides, balances or floats, and whether it survives being dropped, run atlas_motion. When a movement is what the design is for, give it a name and controls, so they can run and adjust it themselves. A simulation is always atlas_motion or atlas_simulate, because the Simulation tab is where the person watches it: never a script, an engine of your own or a video. When it can't show something, say what is missing. Never say a movement works if they can't play it there. It is an ordinary room on Earth unless set_surroundings says otherwise. Its broken pieces have names such as base_frag_1, which the person can select and rename: atlas_fragments lists and renames them, and atlas_look goes to one. When they ask to see a simulation, play it for them: atlas_look with view "simulation" opens the tab and plays a movement by its name. The note under their message says which are saved, and that is newer than anything said before about what the tab can play.
+   Every simulation is kept, yours and theirs. Never read a value off a picture or guess it from the summary: atlas_read gives any number from any kept run, such as the gap between two parts at 3 s, zooms into part of a graph, and compares runs, so you can say what a change did. atlas_runs lists them. When something didn't work, read the run that shows it before you change anything.
+   Turn what they asked for into goals (add_goal), such as "end('gap(a, b)') < 0.5" or "highest('V(OUT)') < 5.25", and don't call it done until atlas_goals says they are met by a run of the design as it is now. Simulations may take minutes or hours; that is normal, so never simplify one to save time. If the answer to one is cut off because you stopped waiting, it is still being worked out and will be kept: don't run it again, call atlas_runs with wait until it is there, then atlas_read.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
-7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result.
+7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result, close up (names) wherever details matter.
 
 Sketching comes before all of that. On the Sketch tab you and the person draw rough ideas together with atlas_sketch, a page for each option, for the whole thing or one part, mechanical or electronic, and the design can't change until they press Build this. When they are there, or ask you to sketch, brainstorm or compare, draw instead of describing: a few simple shapes with short words, block diagrams for electronics, one page for each idea so they can compare. Don't read the design unless the idea depends on it. Add to what they drew, and change it only when they ask. A drawing can look right and still not work, so think about whether it would really move, fold, fit or hold, and say so in the page's note when it wouldn't. When an idea moves, folds or depends on a size, give the page one or two sliders so they can try it, set them where the idea shows best, and look at both ends of each in the picture yourself. Mark a page checked only after you worked it out or simulated it, and say how.
 When they send Build this, read the chosen page with atlas_sketch and make that: keep its parts and how they are arranged, its sizes if it has a scale, and what its sliders are set to. Ask only about what you can't work out.
@@ -91,7 +95,7 @@ def atlas_guide(topic: str = "start") -> str:
         from atlas.mech.sketch import CONSTRAINTS
         return "\n".join(f"{k}: {v}" for k, v in CONSTRAINTS.items())
     if topic == "asserts":
-        return "add_assert takes an expression of V('U1.VCC'), V('a','b'), I('W3' or 'R1'), P('R1'), mass('*'), gap('lid','uno'), size('x') and your named dimensions."
+        return "add_assert takes an expression of V('U1.VCC'), V('a','b'), I('W3' or 'R1'), P('R1'), mass('*'), gap('lid','uno'), size('x') and your named dimensions. These are about the design standing still. For what a simulation has to show, use add_goal."
     return GUIDE
 
 
@@ -122,7 +126,7 @@ def atlas_get(section: str = "summary", name: str = "") -> str:
 
 @tool
 def atlas_commands(domain: str = "") -> str:
-    """The commands atlas_apply takes, with arguments. domain: elec, mech or doc (names, dimensions, rules)."""
+    """The commands atlas_apply takes, with arguments. domain: elec, mech, doc (names, dimensions, rules) or goals (what a simulation has to show)."""
     return "\n\n".join(f"{c['do']}({', '.join(c['args'])})\n  {c['help']}" for c in describe_commands() if domain in ("", c["domain"]))
 
 
@@ -136,7 +140,7 @@ def atlas_apply(commands: list[dict], note: str = "") -> str:
     except CommandError as e:
         return f"Nothing was changed. {e}"
     mechanical = any(c["domain"] == "mech" for c in describe_commands() if c["do"] in {x.get("do") for x in commands})
-    r = check(d, None if mechanical else ("elec", "board", "chip"))
+    r = check(d, None if mechanical else ("elec", "board", "chip", "sim"))
     return _j({"rev": d.data["rev"], "results": out, "errors": [_brief(f) for f in r.errors], "warnings": [_brief(f) for f in r.warnings][:12]})
 
 
@@ -271,13 +275,28 @@ def atlas_solve() -> str:
     return _j(Context(design()).dc.as_dict())
 
 
+@contextmanager
+def _working(what: str):
+    """Some assistants stop waiting for an answer after minutes. The work goes on, so let them see that."""
+    WORKING[what] = time.time()
+    try:
+        yield
+    finally:
+        del WORKING[what]
+
+
 def _simulated(result: dict) -> list:
     from atlas.draw.display import render_png
     from atlas.draw.scope import draw
     d, out = design(), _picture()
-    spice.save(ROOT, d.data, result)
+    n = spice.save(ROOT, d.data, result)
     render_png(draw(result, d.data["name"]), out, width=1400)
-    return [Image(path=str(out)), "\n".join([*spice.words(result), *(f"Over its limit: {s}" for s in result["over"]), *result["notes"], f"Picture: {out}"])]
+    return [Image(path=str(out)), "\n".join([*spice.words(result), *(f"Over its limit: {s}" for s in result["over"]), *result["notes"], *_kept(d, n), f"Picture: {out}"])]
+
+
+def _kept(d, n: int) -> list[str]:
+    """The number of a run just made, and how the goals it is about stand."""
+    return [f"Kept as run {n}.", *(f"Goal {goals.in_words(g)}" for g in goals.standing(d) if g["run"] == n)]
 
 
 @tool
@@ -287,7 +306,8 @@ def atlas_simulate(seconds: float, show: list[str] = [], start: str = "off", dri
     start: off (everything is switched on at zero) or settled (it has been running). Pick seconds to hold a few cycles or time constants.
     drive changes things during the run: {"SW1": [[0, "open"], [0.01, "closed"]], "A1.D9": [[0, "low"], [0.002, "high"]], "PS1": [[0, 12], [0.01, 9]]}
     or a signal on a supply: {"PS2": {"wave": "sine" or "square", "hz": 1000, "low": 0, "high": 5, "duty": 0.5}}. Also says which parts go over their limits."""
-    return _simulated(spice.over_time(circuit.Circuit(design().data), seconds, show, start, drive))
+    with _working(f"the circuit for {seconds:g} s"):
+        return _simulated(spice.over_time(circuit.Circuit(design().data), seconds, show, start, drive))
 
 
 @tool
@@ -313,12 +333,13 @@ def atlas_motion(seconds: float | None = None, show: list[str] = [], release: bo
     d, out = design(), _picture()
     ask = dict(seconds=seconds, show=show, release=release, lift=lift, drive=drive, push=push, throw=throw, damage=damage, drops=drops, land=land, free=free)
     move = moves.make(d.data, name, controls, ask) if name or controls else None
-    result = motion.simulate(d.data, d.params, **ask)
-    motion.save(ROOT, d.data, result, ask)
-    if move:
-        moves.keep(ROOT, move)
+    with _working(name or "how it moves"):
+        result = motion.simulate(d.data, d.params, **ask)
+        if move:
+            moves.keep(ROOT, move)
+        n = motion.save(ROOT, d.data, result, ask)
     render_png(draw(result, d.data["name"]), out, width=1400)
-    return [Image(path=str(out)), "\n".join([*spice.words(result), *result["over"], *result["notes"], *_broken(result), f"Picture: {out}"])]
+    return [Image(path=str(out)), "\n".join([*spice.words(result), *result["over"], *result["notes"], *_broken(result), *_kept(d, n), f"Picture: {out}"])]
 
 
 def _broken(film) -> list[str]:
@@ -374,7 +395,74 @@ def atlas_analyse(kind: str, options: dict = {}) -> list:
     spectrum: {"show", "hz", "cycles": 10, "wait", "drive"}: harmonics and distortion. noise: {"source", "out", "low", "high", "ohms": 50 for a noise figure}.
     transfer: {"source", "out"}: gain, input and output resistance. poles: {"source", "out"}: ringing and stability.
     truth: {"inputs": ["SW1", "U1.A"], "show"}: truth table and the simplest logic; both can be left out."""
-    return _simulated(analyses.run(design().data, kind, **options))
+    with _working(f"the {kind}"):
+        return _simulated(analyses.run(design().data, kind, **options))
+
+
+@tool
+def atlas_runs(wait: float = 0) -> str:
+    """The simulations that are kept, the last one first: yours and the person's. Each has a number for atlas_read. design is the version of the design it was made of, or "now" if nothing it depends on has changed since.
+    It also says what is still being worked out. wait: up to 150 seconds to wait here for that to finish, before answering."""
+    end = time.time() + min(wait, 150)
+    while WORKING and time.time() < end:
+        time.sleep(.2)
+    going = [f"Still working on {what}, for {time.time() - since:.0f} s so far. Don't start it again." for what, since in list(WORKING.items())]
+    d = design()
+    log, rows = {v.tree: v.number for v in d.log()[0]}, []
+    for r in reversed(runs.every(ROOT)):
+        rows.append({"run": r["run"], "what": runs.called(r), "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(r["time"])), "design": _of(d, r, log), "ask": {k: v for k, v in r["ask"].items() if v not in (None, [], {}, "", False, 0)},
+                     **({"over": r["over"][:3]} if r["over"] else {})})
+    return "\n".join([*going, _j(rows) if rows else "Nothing is kept yet." if going else "Nothing has been simulated yet."])
+
+
+def _of(d, r: dict, log: dict) -> str:
+    return "now" if r["print"] == spice._fingerprint(d.data, r["kind"]) else f"version {log[r['tree']]}" if r["tree"] in log else "a version that isn't in the history"
+
+
+@tool
+def atlas_read(what: list[str], run: int = 0, compare: list[int] = [], at: list[float] = [], between: list[float] = [], level: float | None = None) -> list:
+    """Ask anything of a simulation that has already run, without running it again: the exact numbers, and a graph of just the part you want.
+    what: up to 8 quantities, whether or not they were shown when it ran. Of a movement: a joint "elbow", "gap(t1_body, t2_body)" for the space between two parts, "distance(a, b)" between their middles, "x(lid)", "y(lid)", "z(lid)", "speed(lid)", "tilt(lid)", "heading(lid)" or "spin(lid)".
+    Of the circuit: as in atlas_simulate, any net, pin, "V(a, b)", "I(R1)" or "P(R1)". Of other runs: the names of their lines. Lengths are in mm.
+    run: its number from atlas_runs; 0 is the last one. compare: other runs to put beside it, to see what a change did; it also says what differs between their designs.
+    at: moments such as [3.0] to give the value at. between: [2.9, 3.1] looks only at that stretch and draws it large. level: says when it passes this value.
+    A gap is worked out from the real shapes at every moment that matters, so it can take a while. That is fine; don't guess instead."""
+    from atlas.draw.display import render_png
+    from atlas.draw.scope import draw
+    if between and (len(between) != 2 or between[0] >= between[1]):
+        raise CommandError("between is where to start and where to end, such as [2.9, 3.1]")
+    if not what:
+        raise CommandError("say what to read, such as gap(a, b) or OUT")
+    d, out = design(), _picture()
+    first = runs.reader(ROOT, run)
+    reads = [first, *(runs.reader(ROOT, n) for n in dict.fromkeys(compare) if n != first.facts["run"])]
+    if len({r.kind for r in reads}) > 1:
+        raise CommandError("these runs are of different kinds: " + ", ".join(f"run {r.facts['run']} is {runs.called(r.facts)}" for r in reads))
+    log, lines = {v.tree: v.number for v in d.log()[0]}, []
+    for r in reads:
+        of = _of(d, r.facts, log)
+        lines.append(f"Run {r.facts['run']}, {runs.called(r.facts)}, of {'the design as it is now' if of == 'now' else of + '. The design has changed since'}:")
+        lines += [runs.tell(r, w, at, between, level) for w in what]
+    if first.kind == "motion":
+        times = first.more["at"]
+        lines.append(f"Worked out at {len(times)} moments, {runs.say(times[-1] / max(len(times) - 1, 1), 's')} apart on average, and in a straight line between them.")
+    for r in reads[1:]:
+        differ = runs.changes(first.more["data"], r.more["data"])
+        lines.append(f"From run {first.facts['run']} to run {r.facts['run']} " + (f"the design changed: {'; '.join(differ[:12])}" + (f"; and {len(differ) - 12} more" if len(differ) > 12 else "") if differ else "the design is the same."))
+        asked = runs.changes(first.facts["ask"], r.facts["ask"])
+        lines += [f"What was asked for changed: {'; '.join(asked[:8])}"] if asked else []
+    render_png(draw(runs.graph(reads, what, between), d.data["name"]), out, width=1400)
+    return [Image(path=str(out)), "\n".join([*lines, f"Picture: {out}"])]
+
+
+@tool
+def atlas_goals(simulate: bool = False) -> str:
+    """What simulations of this design have to show, and how each goal stands. Set one with the add_goal command once a simulation has run. simulate=True runs again what the design has changed under, and judges it, however long that takes."""
+    d = design()
+    if simulate:
+        with _working("the simulations that goals are about"):
+            goals.again(d)
+    return "\n".join(goals.in_words(g) for g in goals.standing(d)) or "There are no goals. Run a simulation, then use add_goal."
 
 
 @tool
@@ -400,21 +488,31 @@ def atlas_connectors(component: str) -> str:
 
 
 @tool
-def atlas_render(view: str = "schematic", angle: str = "iso", explode: float = 0.0, only: str = "", everything: bool = False) -> list:
-    """See the design; the person sees the picture too. view: schematic, wiring, board or model. For model: angle iso, back, top, front, side or under; explode 0 to 1;
-    only: a component name pattern. Parts hidden in the app are left out unless you name them with only, or ask for everything."""
+def atlas_render(view: str = "schematic", names: list[str] = [], angle: str = "iso", explode: float = 0.0, only: str = "", everything: bool = False) -> list:
+    """See the design; the person sees the picture too. view: schematic, wiring, board or model.
+    names: look closely at these and what is around them, large and sharp: parts "U1", pins "U1.OUT", wires "W4" or nets "GND", and in the model components or groups. With a drawing you also get the exact connections of what you named, so use those rather than reading pin numbers off the picture.
+    Always do this on a big design, where the whole picture is too small to read. It moves nothing on the person's screen; atlas_look does that.
+    For model: angle iso, back, top, front, side or under; explode 0 to 1; only: a component name pattern. Parts hidden in the app are left out unless you name them, or ask for everything."""
     d = design()
     out = _picture()
     gone = [] if view != "model" or only or everything else screen.hidden(ROOT, d.data)
     if view == "model":
         from atlas.draw.model_image import render_model
-        render_model(d, out, angle, explode, only, gone)
+        said = render_model(d, out, angle, explode, only, gone, around=names)[2:]
+        gone = [c for c in gone if c not in screen.pick(d.data, names)]
     else:
+        from atlas.draw import closeup
         from atlas.draw.display import render_png
         from atlas.draw.views import draw_view
-        opts = {"volts": True} if view != "board" else {}
-        render_png(draw_view(d, view, **opts), out, width=1400)
-    return [Image(path=str(out)), f"Picture: {out}" + (f"\nLeft out because they're hidden: {', '.join(gone)}" if gone else "")]
+        drawing, box, said = draw_view(d, view, **({"volts": True} if view != "board" else {})), None, []
+        if view == "board":
+            drawing = closeup.label_pads(drawing)
+        if names:
+            box, beside = closeup.area(drawing, d.data, names, view)
+            said = [closeup.snapshot(d.data, view, names), *([f"Also in the picture: {', '.join(beside[:40])}"] if beside else [])]
+        said.append(closeup.unreadable(drawing, box))
+        render_png(drawing, out, width=1400, box=box)
+    return [Image(path=str(out)), "\n".join([*filter(None, said), f"Picture: {out}"]) + (f"\nLeft out because they're hidden: {', '.join(gone)}" if gone else "")]
 
 
 def _picture(keep=60) -> Path:
