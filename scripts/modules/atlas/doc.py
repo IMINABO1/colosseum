@@ -1,7 +1,7 @@
 """The design file. People (in Blender) and agents (over MCP) change it only through commands.
 
 One JSON file holds the parts, assembly, circuit and board. Every applied batch of commands is atomic,
-saved under .atlas/history with its author, and can be undone by anyone.
+can be undone by anyone, and is kept for good as a version with its author. .atlas/history is only for undoing.
 """
 from __future__ import annotations
 
@@ -17,9 +17,10 @@ from pathlib import Path
 from typing import Callable
 
 from .expr import ExprError, call_names, names_used, number, resolve_params
+from .versions import Version, Versions
 
 FILE = "design.atlas.json"
-HISTORY_KEEP = 200
+UNDO_KEEP = 200
 
 EMPTY = {
     "name": "Untitled", "rev": 0, "params": {}, "parts": {},
@@ -107,11 +108,39 @@ def get(table: dict, key: str, what: str):
     return table[key]
 
 
+@contextmanager
+def locked(lock: Path, timeout=10.0):
+    """Keep other programs out of a file while it is read, changed and written."""
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except (FileExistsError, PermissionError):
+            try:
+                if time.time() - lock.stat().st_mtime > 30:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.time() - t0 > timeout:
+                raise CommandError("the design is being edited by someone else; try again")
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        os.close(fd)
+        lock.unlink(missing_ok=True)
+
+
 class Design:
     def __init__(self, root: str | Path):
         self.root = Path(root).resolve()
         self.path = self.root / FILE
         self.hist = self.root / ".atlas" / "history"
+        self.versions = Versions(self.root / ".atlas" / "versions")
+        self.unkept = ""                # why the last change isn't in the versions, if it isn't
         self.data: dict = copy.deepcopy(EMPTY)
         self.mtime = 0
         if self.path.exists():
@@ -120,7 +149,7 @@ class Design:
     @classmethod
     def from_data(cls, data: dict) -> "Design":
         d = cls.__new__(cls)
-        d.root = d.path = d.hist = None
+        d.root = d.path = d.hist = d.versions = None
         d.mtime = 0
         d.data = _filled(data)
         return d
@@ -137,37 +166,12 @@ class Design:
     def params(self) -> dict[str, float]:
         return resolve_params(self.data["params"])
 
-    @contextmanager
-    def _lock(self, timeout=10.0):
-        lock = self.root / ".atlas" / "lock"
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        t0 = time.time()
-        while True:
-            try:
-                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                break
-            except (FileExistsError, PermissionError):
-                try:
-                    if time.time() - lock.stat().st_mtime > 30:
-                        lock.unlink(missing_ok=True)
-                        continue
-                except OSError:
-                    pass
-                if time.time() - t0 > timeout:
-                    raise CommandError("the design is being edited by someone else; try again")
-                time.sleep(0.02)
-        try:
-            yield
-        finally:
-            os.close(fd)
-            lock.unlink(missing_ok=True)
+    def _lock(self):
+        return locked(self.root / ".atlas" / "lock")
 
     def _write(self):
-        text = json.dumps(self.data, indent=1, ensure_ascii=False)
-        text = re.sub(r"\[\s+((?:[-\d.eE]+|\"[^\"\n]*\")(?:,\s+(?:[-\d.eE]+|\"[^\"\n]*\"))*)\s+\]",
-                      lambda m: "[" + re.sub(r",\s+", ", ", m.group(1)) + "]", text)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(text, encoding="utf-8")
+        tmp.write_text(_text(self.data), encoding="utf-8")
         for attempt in range(20):
             try:
                 os.replace(tmp, self.path)
@@ -196,17 +200,83 @@ class Design:
                 raise
             if self.data == before:
                 return results
-            self.data["rev"] = before["rev"] + 1
-            self.hist.mkdir(parents=True, exist_ok=True)
-            entry = {"rev": self.data["rev"], "author": author, "time": time.time(),
-                     "note": note or ", ".join(dict.fromkeys(c.get("do", "?") for c in commands)), "before": before}
-            (self.hist / f"{self.data['rev']:06d}.json").write_text(json.dumps(entry), encoding="utf-8")
-            for f in self.hist.glob("*.redo"):
-                f.unlink()
-            for old in sorted(self.hist.glob("*.json"))[:-HISTORY_KEEP]:
-                old.unlink()
-            self._write()
+            self._save(before, author, note or ", ".join(dict.fromkeys(c.get("do", "?") for c in commands)))
         return results
+
+    def _save(self, before: dict, author: str, note: str):
+        entry = {"rev": before["rev"] + 1, "author": author, "time": time.time(), "note": note, "before": before}
+        self.data["rev"], self.unkept = entry["rev"], ""
+        try:
+            log, tree = self._kept(before), self._tree(before)
+            start = next((v.id for v in reversed(log) if v.tree == tree), None)
+            self.versions.save(_files(self.data), author, note, entry["time"], start)
+        except (OSError, ValueError) as e:      # losing a version is no reason to refuse the change
+            self.unkept = str(e)
+        self.hist.mkdir(parents=True, exist_ok=True)
+        (self.hist / f"{self.data['rev']:06d}.json").write_text(json.dumps(entry), encoding="utf-8")
+        for f in self.hist.glob("*.redo"):
+            f.unlink()
+        for old in sorted(self.hist.glob("*.json"))[:-UNDO_KEEP]:
+            old.unlink()
+        self._write()
+
+    def _tree(self, data: dict) -> str:
+        return self.versions.tree(_files(data))
+
+    def _kept(self, now: dict) -> list[Version]:
+        """Every version, after making sure that the design as it is now is one of them. Needs the lock."""
+        if not self.versions.tip():
+            self._keep_undone(now)
+        log, tree = self.versions.log(), self._tree(now)
+        if now["rev"] == 0 and _files(now) == _files(EMPTY) or any(v.tree == tree for v in log):
+            return log
+        self.versions.save(_files(now), "you", "Changed outside Atlas" if log else "As it was before")
+        return self.versions.log()
+
+    def _keep_undone(self, now: dict):
+        """Designs from before there were versions have only the steps of undo. Each says how the design was before it."""
+        steps = [json.loads(f.read_text(encoding="utf-8")) for f in sorted([*self.hist.glob("*.json"), *self.hist.glob("*.redo")], key=lambda f: f.stem)]
+        if steps and steps[0]["before"]["rev"]:
+            self.versions.save(_files(steps[0]["before"]), "you", "As it was before", steps[0]["time"])
+        for e, after in zip(steps, [*(e["before"] for e in steps[1:]), steps[-1].get("after", now) if steps else now]):
+            self.versions.save(_files(after), e["author"], e["note"], e["time"])
+
+    def log(self) -> tuple[list[Version], int]:
+        """Every version, the oldest first, and the number of the one the design is at now."""
+        log, tree = self.versions.log(), self._tree(self.data)
+        if self.path.exists() and not any(v.tree == tree for v in log):
+            with self._lock():
+                self.reload()
+                log, tree = self._kept(self.data), self._tree(self.data)
+        return log, next((v.number for v in reversed(log) if v.tree == tree), 0)
+
+    def version(self, number: int) -> Version:
+        log = self.log()[0]
+        if not 1 <= number <= len(log):
+            raise CommandError(f"there is no version {number}" + (f"; they go from 1 to {len(log)}" if log else ""))
+        return log[number - 1]
+
+    def at(self, v: Version) -> dict:
+        return _filled(json.loads(self.versions.files(v)[FILE]))
+
+    def restore(self, number: int, author: str = "you") -> str | None:
+        """Make the design what it was in a version. That is a new change, so every later version stays and undo works."""
+        v = self.version(number)
+        old = self.at(v)
+        with self._lock():
+            self.reload()
+            before = self.data
+            if v.tree == self._tree(before):
+                return None
+            self.data = old
+            self._save(before, author, f"Back to version {number}: {v.title}")
+        return v.title
+
+    def rename(self, number: int, name: str):
+        """Name a version, so it is easy to find. An empty name takes it away."""
+        v = self.version(number)
+        with self._lock():
+            self.versions.rename(v, name)
 
     def _one(self, c: dict, i: int):
         name = c.pop("do", None)
@@ -265,6 +335,34 @@ class Design:
             self.data = _filled(after)
             self._write()
             return e["note"]
+
+
+class OldVersion(Design):
+    """An earlier version, to look at. It has the design's folder but can't be changed."""
+
+    def __init__(self, now: Design, version: Version):
+        self.root, self.path, self.hist, self.versions = now.root, now.path, now.hist, now.versions
+        self.mtime, self.unkept, self.shown = 0, "", version
+        self.data = {**now.at(version), "rev": now.data["rev"]}
+
+    def reload(self) -> bool:
+        return False
+
+    def _refuse(self, *_, **__):
+        raise CommandError(f"This is version {self.shown.number}, to look at only. To change it, restore it first.")
+
+    apply = undo = redo = restore = _refuse
+
+
+def _text(data: dict) -> str:
+    text = json.dumps(data, indent=1, ensure_ascii=False)
+    return re.sub(r"\[\s+((?:[-\d.eE]+|\"[^\"\n]*\")(?:,\s+(?:[-\d.eE]+|\"[^\"\n]*\"))*)\s+\]",
+                  lambda m: "[" + re.sub(r",\s+", ", ", m.group(1)) + "]", text)
+
+
+def _files(data: dict) -> dict[str, str]:
+    """What a version holds. The revision counts changes and isn't part of the design."""
+    return {FILE: _text({k: v for k, v in data.items() if k != "rev"})}
 
 
 def _filled(data: dict) -> dict:

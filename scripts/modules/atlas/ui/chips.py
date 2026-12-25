@@ -85,7 +85,7 @@ def show(name: str):
     redraw()
 
 
-def _keep():
+def keep():
     """What is typed is saved beside the design as it goes, so nothing is lost before it is built."""
     for name in {t.get("atlas_chip") for t in bpy.data.texts} - {None}:
         kept = _stored(name)
@@ -162,7 +162,7 @@ def tick():
             run(name, *(_stored(name)[k] for k in KINDS), quiet=True)
     if time.time() - _now["kept"] > 1:
         _now["kept"] = time.time()
-        _keep()
+        keep()
 
 
 def on_screen() -> str:

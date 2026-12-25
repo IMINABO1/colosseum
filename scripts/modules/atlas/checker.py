@@ -1,0 +1,79 @@
+"""Checks parts and movement in a process of its own, kept between checks. Sharing one with the app's window makes the window stall for seconds."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import traceback
+from dataclasses import asdict
+from pathlib import Path
+
+from .doc import Design
+from .rules import Context, Finding, Report, check
+
+
+class Checker:
+    def __init__(self):
+        self.process: subprocess.Popen | None = None
+
+    def run(self, python: str, data: dict, apart) -> Report:
+        """The report. apart is told early how far each part goes when the design is exploded, since the checks take longer."""
+        for last in (False, True):
+            if self.process is None or self.process.poll() is not None:
+                self.process = _start(python)
+            try:
+                return self._ask(data, apart)
+            except (OSError, ValueError):
+                self.stop()
+                if last:
+                    raise
+
+    def _ask(self, data, apart) -> Report:
+        self.process.stdin.write(json.dumps(data) + "\n")
+        self.process.stdin.flush()
+        while line := self.process.stdout.readline():
+            told = json.loads(line)
+            if "apart" in told:
+                apart(told["apart"])
+            else:
+                return Report([Finding(**f) for f in told["findings"]], told["device_state"], told["ran"])
+        raise ValueError("the checks stopped by themselves")
+
+    def stop(self):
+        if self.process:
+            self.process.kill()
+            self.process = None
+
+
+def _start(python: str) -> subprocess.Popen:
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8"}
+    return subprocess.Popen([python, "-m", "atlas.checker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def answers(data: dict):
+    design = Design.from_data(data)
+    ctx, apart = Context(design), {}
+    try:
+        ctx.model.order = ctx.model.removal_order()
+        apart = {k: [float(x) for x in v] for k, v in ctx.model.exploded(ctx.model.order).items()}
+    except Exception:
+        traceback.print_exc()
+    yield {"apart": apart}
+    yield asdict(check(design, ("mech", "chip"), ctx))
+
+
+def main():
+    # What libraries print must not get in between the answers.
+    out = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
+    try:
+        for line in sys.stdin:
+            for a in answers(json.loads(line)):
+                print(json.dumps(a, default=lambda v: v.item() if hasattr(v, "item") else list(v)), file=out, flush=True)
+    except OSError:
+        os._exit(0)     # the app has gone
+
+
+if __name__ == "__main__":
+    main()

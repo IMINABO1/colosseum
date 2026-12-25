@@ -29,7 +29,7 @@ _drop: dict = {"cracks": [], "lines": [], "floor": None, "at": None, "marks": ()
 CRUMBS = "Atlas pieces"
 _glow: dict = {"ids": (), "pinned": (), "mouse": (0, 0), "at": (0, 0), "wide": 0, "fills": {}}
 _chosen: set = set()
-_explode: tuple = (None, {}, [])
+_glide = {"name": "", "to": None, "begun": None, "start": 0.0, "each": None}
 
 
 class Geo:
@@ -352,12 +352,40 @@ def offsets() -> dict:
 
 
 def ways() -> dict:
-    """How far each part goes when it is fully exploded."""
-    global _explode
-    if _explode[0] is not S.ctx:
-        order = model().removal_order()
-        _explode = (S.ctx, model().exploded(order), order)
-    return _explode[1]
+    """How far each part goes when it is fully exploded, as the checks last found it: working it out here would freeze the window."""
+    return S.apart[1] if _known() else {}
+
+
+def _known() -> bool:
+    return S.apart is not None and S.design is not None and S.apart[0] == S.design.root
+
+
+def glide(name: str, each=lambda: None):
+    """Pull it apart smoothly, or put it back if it already is."""
+    _glide.update(name=name, to=0.0 if is_apart(name) else 1.0, begun=None, each=each)
+    if _glide["to"] and not _known():
+        S.say("Working out how it comes apart…")
+    if not bpy.app.timers.is_registered(_gliding):
+        bpy.app.timers.register(_gliding, first_interval=0)
+
+
+def is_apart(name: str) -> bool:
+    return _glide["to"] > 0 if _glide["to"] is not None and _glide["name"] == name else getattr(S.opts, name) > 0
+
+
+def _gliding():
+    g = _glide
+    if g["to"] and not _known():
+        return .1
+    if g["begun"] is None:
+        g.update(begun=time.time(), start=getattr(S.opts, g["name"]))
+    part = min((time.time() - g["begun"]) / .35, 1)
+    setattr(S.opts, g["name"], g["start"] + (g["to"] - g["start"]) * part * part * (3 - 2 * part))
+    g["each"]()
+    redraw()
+    if part < 1:
+        return .01
+    g["to"] = None
 
 
 def sync():
@@ -412,10 +440,21 @@ def pin(ids):
 def mouse_at(x, y):
     """Blender tells us when the mouse comes to a button but not when it leaves."""
     _glow["mouse"] = x, y
+    _keep_mouse(x, y)
     if _glow["ids"]:
         x0, y0 = _glow["at"]
         if abs(y - y0) > 11 * bpy.context.preferences.system.ui_scale or abs(x - x0) > _glow["wide"]:
             glow(())
+
+
+def _keep_mouse(x, y):
+    """Blender hides the mouse while a slider is dragged and lets it run past the edge of the screen. On our bars and panels it stays in sight; turning a view still needs the other way."""
+    prefs, inside = bpy.context.preferences, lambda r: r.x <= x < r.x + r.width and r.y <= y < r.y + r.height
+    free = not any(r.type in ("HEADER", "UI") and r.width > 1 and inside(r) for a in bpy.context.screen.areas if a.type in ("VIEW_3D", "NODE_EDITOR") for r in a.regions)
+    if prefs.inputs.use_mouse_continuous != free:
+        was = prefs.is_dirty
+        prefs.inputs.use_mouse_continuous = free
+        prefs.is_dirty = was
 
 
 def glowing() -> set:
@@ -656,11 +695,13 @@ def _marks(sh, region, m, off):
             strip([q[i] for e in ((0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)) for i in e], (1, .2, .1, 1), 2.5)
     if S.opts.explode > 0 and S.opts.style3d in ("drawing", "solid"):
         c = (.3, .3, .3, .8) if S.opts.style3d == "drawing" else (.6, .7, .85, .6)
+        pts = []
         for k, v in off.items():
-            if v.length > 1 and k not in S.hidden:
-                a = Vector(tuple(m.components[k].shape.center()))
-                n = max(2, int(v.length / 2))
-                strip([a + v * ((2 * i + j) / (2 * n)) for i in range(n) for j in (0, 1)], c, 1.0)
+            if v.length > 1 and k in m.components and k not in S.hidden:
+                a, n = Vector(m.components[k].centre), max(2, int(v.length / 2))
+                pts += [a + v * ((2 * i + j) / (2 * n)) for i in range(n) for j in (0, 1)]
+        if pts:
+            strip(pts, c, 1.0)
     for _, c in _circuit_marks():
         strip([c[i] for e in ((0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)) for i in e], (1, .62, .05, 1), 2.5)
     p = S.pick

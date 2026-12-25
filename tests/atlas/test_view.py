@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "modules"))
 from atlas import view  # noqa: E402
 from atlas.doc import CommandError, Design  # noqa: E402
 from atlas.draw.display import Drawing  # noqa: E402
+from atlas.mech import moves  # noqa: E402
 
 
 def project() -> Path:
@@ -99,10 +100,20 @@ def test_pictures_go_to_claude_ahead_of_the_words():
     f.write_bytes(b"xyz")
 
     async def first():
-        return [m async for m in _with_pictures("hello", [str(f)])]
+        return [m async for m in _with_pictures("hello", [str(f)], "m1")]
     (m,) = asyncio.run(first())
     a, b = m["message"]["content"]
     assert a["source"] == {"type": "base64", "media_type": "image/jpeg", "data": "eHl6"} and b["text"] == "hello"
+
+
+def test_a_drawing_out_of_view_or_too_small_to_see_is_lost():
+    d = Drawing()
+    assert not d.lost(0, 0, 10, 10, 1), "there is nothing to go back to"
+    d.hit("symbol:R1", "box", [(0, 0), (10, 4)])
+    d.hit("wire:W1", "line", [(10, 2), (40, 2)])
+    assert not d.lost(-5, -5, 50, 50, 1) and not d.lost(20, 1, 25, 3, 1) and not d.lost(2, 1, 3, 2, 1)
+    assert d.lost(50, 0, 90, 40, 1) and d.lost(0, 10, 40, 30, 1), "beside it and above it"
+    assert d.lost(-500, -500, 500, 500, 50), "a speck in the middle"
 
 
 def test_box_takes_only_what_is_completely_inside():
@@ -132,6 +143,12 @@ def test_assistant_tools_over_a_real_connection():
             assert "Left out" in text(res) and Path(text(res).split("Picture: ")[1].splitlines()[0]).exists()
             assert text(await s.call_tool("atlas_apply", {"commands": [{"do": "nonsense"}]})).startswith("Nothing was changed")
             assert json.loads(text(await s.call_tool("atlas_get", {})))["name"] == "Solar monitor"
+            play = lambda *names: s.call_tool("atlas_look", {"names": list(names), "view": "simulation"})
+            assert "no movement is saved" in text(await play("Open it"))
+            moves.keep(root, {"name": "Open it", "ask": {}, "controls": []})
+            assert "name one saved movement: Open it" in text(await play("Close it"))
+            assert "Atlas didn't answer" in text(await play("Open it"))
+            assert view.wanted(root)["view"] == "simulation" and view.wanted(root)["tags"] == ["Open it"]
 
     asyncio.run(go())
 

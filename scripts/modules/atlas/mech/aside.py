@@ -52,7 +52,7 @@ def main():
     job = json.load(sys.stdin)
     d = Design.from_data(job["data"])
     try:
-        motion.save(job["root"], d.data, motion.simulate(d.data, d.params, tell=lambda text: _say("tell", text), **job["ask"]))
+        motion.save(job["root"], d.data, motion.simulate(d.data, d.params, tell=lambda text: _say("tell", text), **job["ask"]), job["ask"])
     except CommandError as e:
         return _say("wrong", str(e))
     except Exception as e:

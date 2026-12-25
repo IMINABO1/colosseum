@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import functools
+import io
 import json
 import os
 import time
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import browse, importers
+from atlas import browse, importers, pad
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -29,13 +30,18 @@ Work from the ground up, like an engineer:
 2. Circuit first: real devices, real values. Add decoupling, series resistors, flyback diodes and a common ground. Find parts with atlas_library, by kind or name; it holds Atlas's own and KiCad's. Take one of KiCad's with atlas_import, or define_device from a datasheet, and give it its limits with set_behaviour. A whole KiCad project comes in with atlas_import_design. The arrange command tidies the drawing, all of it or some parts; use it if they ask or your additions look messy.
 3. Board: set_board, place_part, autoroute. Keep parts that belong together close. If they'll etch it at home, set_board made="home" before routing; exporting writes board-etch.pdf to print.
 4. Parts: name the main dimensions with set_param and use them as "=wall*2" so everything follows. Build the first feature, then faces, holes, posts.
-5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Put screws in with add_screw; it finds the threaded hole behind and picks the length.
+5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Put screws in with add_screw; it finds the threaded hole behind and picks the length. When there are several copies of a thing, or many components, put each thing's components in a named group (group, arrange_groups), as the person sees them in the Assembly list. Do that too when they ask you to group, sort or tidy the parts.
 6. Where timing matters (capacitors, coils, motors, PWM, filters, op-amps), run atlas_simulate or atlas_frequency; atlas_check only knows the steady state. atlas_analyse sweeps values, tries tolerances, and finds distortion, noise, stability and truth tables. If you have the maker's SPICE model, set_spice_model uses it.
-   For how the assembly moves, falls, slides, balances or floats, and whether it survives being dropped, run atlas_motion. It is an ordinary room on Earth unless set_surroundings says otherwise. Its broken pieces have names such as base_frag_1, which the person can select and rename: atlas_fragments lists and renames them, and atlas_look goes to one.
+   For how the assembly moves, falls, slides, balances or floats, and whether it survives being dropped, run atlas_motion. When a movement is what the design is for, give it a name and controls, so they can run and adjust it themselves. A simulation is always atlas_motion or atlas_simulate, because the Simulation tab is where the person watches it: never a script, an engine of your own or a video. When it can't show something, say what is missing. Never say a movement works if they can't play it there. It is an ordinary room on Earth unless set_surroundings says otherwise. Its broken pieces have names such as base_frag_1, which the person can select and rename: atlas_fragments lists and renames them, and atlas_look goes to one. When they ask to see a simulation, play it for them: atlas_look with view "simulation" opens the tab and plays a movement by its name. The note under their message says which are saved, and that is newer than anything said before about what the tab can play.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
 7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result.
 
-Talk little. Answer in one to three short, plain sentences. No headings, lists, bold text, background, warnings or offers unless they ask for more, or something would hurt them or break the build. Don't announce what you're about to do or retell your steps: they see each step.
+Sketching comes before all of that. On the Sketch tab you and the person draw rough ideas together with atlas_sketch, a page for each option, for the whole thing or one part, mechanical or electronic, and the design can't change until they press Build this. When they are there, or ask you to sketch, brainstorm or compare, draw instead of describing: a few simple shapes with short words, block diagrams for electronics, one page for each idea so they can compare. Don't read the design unless the idea depends on it. Add to what they drew, and change it only when they ask. A drawing can look right and still not work, so think about whether it would really move, fold, fit or hold, and say so in the page's note when it wouldn't. When an idea moves, folds or depends on a size, give the page one or two sliders so they can try it, set them where the idea shows best, and look at both ends of each in the picture yourself. Mark a page checked only after you worked it out or simulated it, and say how.
+When they send Build this, read the chosen page with atlas_sketch and make that: keep its parts and how they are arranged, its sizes if it has a scale, and what its sliders are set to. Ask only about what you can't work out.
+
+Talk little. However much you did, answer in one or two short, plain sentences, 30 words at most in all: the result, then the one thing they have to know or decide. Leave out parts, sizes, checks that passed, assumptions and small print; they can see the design and will ask. No headings, lists, bold text, background or offers. Go over 30 words only if they ask for more, or something would hurt them or break the build. Don't announce what you're about to do or retell your steps: they see each step.
+
+Models of things from films, games and shows are fine: people build them for fun, practice and learning. When someone asks for one, model it as they describe it or show it in pictures. Don't refuse, lecture them about copying, or swap in a design of your own.
 
 What the person sees: each message ends with the tab they're on, what they've selected and what's hidden. "This", "it" and "those" mean the selection, so act on it and name what you acted on. If it says nothing is selected and you can't tell what they mean, ask. atlas_screen reads it again. When they want parts out of the way, use atlas_show, and when they ask to see, find or zoom to something, use atlas_look: it takes them there, down to one resistor on the board, so never describe where to look or tell them to open a tab. atlas_show changes what they see and nothing in the design. They bring parts back with the Show hidden button or Alt H. Speak of what they can click, never of your tools or their arguments. Every picture you render appears in their chat, so don't link to it.
 
@@ -56,8 +62,17 @@ def tool(fn):
     return mcp.tool(structured_output=False)(run)
 
 
+class Held(Design):
+    """The design while the person is sketching: to read, not to change."""
+
+    def _refuse(self, *_, **__):
+        raise CommandError("They are still sketching, so the design can't change. Draw it with atlas_sketch. When they want it made, they press Build this on the Sketch tab, or ask you from another tab.")
+
+    apply = undo = restore = _refuse
+
+
 def design() -> Design:
-    return Design(ROOT)
+    return Held(ROOT) if screen.held(ROOT) else Design(ROOT)
 
 
 def _j(v) -> str:
@@ -90,15 +105,15 @@ def _undrawn(data: dict) -> dict:
 
 @tool
 def atlas_get(section: str = "summary", name: str = "") -> str:
-    """Read the design. section: summary, params, parts, assembly, surroundings, circuit, wiring, pcb, rules or all. name: one part, component or symbol."""
+    """Read the design. section: summary, params, parts, assembly, surroundings, circuit, wiring, pcb, rules or all. name: one part, component, group or symbol."""
     d = _undrawn(design().data)
     if section == "summary":
         c = d["circuit"]
         return _j({"name": d["name"], "rev": d["rev"], "params": d["params"], "parts": {k: p.get("library") or [f["type"] for f in p["features"]] for k, p in d["parts"].items()},
-                   "components": {k: v["part"] for k, v in d["assembly"]["components"].items()}, "joints": list(d["assembly"]["joints"]),
+                   "components": {k: v["part"] for k, v in d["assembly"]["components"].items()}, "joints": list(d["assembly"]["joints"]), **({"groups": screen.groups(d)} if screen.groups(d) else {}),
                    "symbols": {k: s["type"] for k, s in c["symbols"].items()}, "wires": len(c["wires"]), "board": bool(d["pcb"].get("outline")), "placed": list(d["pcb"].get("placement", {}))})
     if name:
-        for t in (d["parts"], d["assembly"]["components"], d["assembly"]["joints"], d["circuit"]["symbols"], d["circuit"]["wires"]):
+        for t in (d["parts"], d["assembly"]["components"], d["assembly"]["joints"], d["circuit"]["symbols"], d["circuit"]["wires"], screen.groups(d)):
             if name in t:
                 return _j(t[name])
         return f"there is nothing called {name!r}"
@@ -277,7 +292,7 @@ def atlas_simulate(seconds: float, show: list[str] = [], start: str = "off", dri
 
 @tool
 def atlas_motion(seconds: float | None = None, show: list[str] = [], release: bool = False, lift: float = 0, drive: dict = {}, push: list[dict] = [], throw: dict = {},
-                 damage: bool = True, drops: int = 1, land: str = "as it is") -> list:
+                 damage: bool = True, drops: int = 1, land: str = "as it is", free: list[str] = [], name: str = "", controls: list[dict] = []) -> list:
     """Run the assembly over time as real solids: gravity, friction, bouncing, air or water drag, buoyancy, wind, magnets, joint friction and motors. The person sees it play on the Simulation tab, with the graphs.
     It runs until everything has come to rest, however high the drop; give seconds only to stop it sooner or later.
     Hard hits do real damage, worked out from the stress in every part: they dent, bend, crack and break parts, slip and loosen screws, strip threads and snap screws, also inside where nothing shows. What held says how close it came.
@@ -285,16 +300,23 @@ def atlas_motion(seconds: float | None = None, show: list[str] = [], release: bo
     Integrity test: drops is how many in a row, each starting with the damage of the ones before. land picks what it lands on: "faces" (6), "edges" (12), "corners" (8), "all" (26) or "as it is". So "all" at 1220 mm is much like a transit drop test. The table says what each drop did.
     The temperature in set_surroundings matters: plastic is brittle in the cold and soft in the heat, and screws lose their squeeze. Try the extremes it will live in.
     What is grounded stays still, and so does what is fixed to it; the grounded part itself never breaks. release lets go of it, to see if it slides or tips over; lift drops it from that many mm.
+    free: rigid joints that only park something where it starts, such as a robot on its mat. They let go for this run, so it can drive, roll or fall by itself; the design keeps them. Never build guides or change joints for that.
     drive: what joints with a motor do, {"elbow": [[0, 0], [1, 90]]} as [seconds, degrees or mm], or "loose" to switch the motor off. The motor is as strong as the joint's torque_nm or force_n; with no plan it holds still.
     push: [{"on": "lid", "force": [x, y, z] in N, "from": 0, "to": 0.1}]. throw: {"ball": {"speed": [x, y, z] in m/s, "spin": [x, y, z] in rad/s}}.
+    name: what the thing does here, such as "Raise the bridge". Always give one to a movement the design is made for, once it works: the person gets it on the Simulation tab, to run themselves. Leave it out while you're still trying things.
+    controls: up to 5 sliders for it, only what they'd want to try, in their words: [{"label": "How far it opens", "of": ["bend_a", "bend_b"]}, {"label": "How long it takes", "of": "time"}]. of is the joints in drive it turns together, or "time", "push", "throw" or "lift". It starts at what you simulated and stops at the joints' limits; most ends the slider sooner.
     show: up to 8 of a joint "elbow", "x(lid)", "y(lid)", "z(lid)", "speed(lid)", "tilt(lid)" or "spin(lid)"; empty picks what moves most.
     Change what is around it with set_surroundings, grip between materials with set_friction, and one part's friction, bounce, drag or magnet with set_physics. Say which values are typical ones."""
     from atlas.draw.display import render_png
     from atlas.draw.scope import draw
-    from atlas.mech import motion
+    from atlas.mech import motion, moves
     d, out = design(), _picture()
-    result = motion.simulate(d.data, d.params, seconds, show, release, lift, drive, push, throw, damage=damage, drops=drops, land=land)
-    motion.save(ROOT, d.data, result)
+    ask = dict(seconds=seconds, show=show, release=release, lift=lift, drive=drive, push=push, throw=throw, damage=damage, drops=drops, land=land, free=free)
+    move = moves.make(d.data, name, controls, ask) if name or controls else None
+    result = motion.simulate(d.data, d.params, **ask)
+    motion.save(ROOT, d.data, result, ask)
+    if move:
+        moves.keep(ROOT, move)
     render_png(draw(result, d.data["name"]), out, width=1400)
     return [Image(path=str(out)), "\n".join([*spice.words(result), *result["over"], *result["notes"], *_broken(result), f"Picture: {out}"])]
 
@@ -403,6 +425,30 @@ def _picture(keep=60) -> Path:
     return folder / f"{time.time_ns()}.png"
 
 
+def atlas_sketch(commands: list[dict] = [], option: str = "", sliders: dict[str, float] = {}) -> list:
+    """The drawing board on the Sketch tab, which you share with the person. Without commands it shows and lists what is on it. option: only that page in the picture. sliders: values such as {"fold": 90} for this picture only, to see how it looks there without moving theirs.
+    Each option is a page 160 wide and 100 tall, with (0, 0) at its bottom left. Shape: {"kind", "pts", "text", "color", "high": height of its letters, 4 unless you say, "id": a name of yours}.
+    kind: box, pts two opposite corners; circle, pts its middle, and r; with sides 3 to 12 it is a regular triangle, hexagon and so on, turned by turn degrees; poly, pts its corners; line and arrow, pts its ends, or from and to with the ids of shapes it stays tied to;
+    pen, pts along a freehand line; text, pts its top left corner. color: ink, grey, blue, green, amber, red or purple. Words inside a shape are fitted to it. Leave room between shapes, and look at the picture you get back.
+    A page can have sliders (add_slider), and then any number of a shape can be a formula with their names in quotes, such as "pts": [["60+20*cos(fold)", "30+20*sin(fold)"]], with + - * / **, min, max, abs, sqrt, sin, cos and tan in degrees.
+    Any shape can also have turn, degrees counterclockwise; scale; about, [x, y] the point it turns and grows around, its middle unless you say; and shift, [x, y] added after that. So a flap on a hinge is a flat box with "turn": "fold" and "about" at the hinge, and what is on the flap gets the same turn and about. A second flap hinged to it: "turn": "2*fold", "about" its own hinge as drawn flat, and "shift" by how far the first flap carries that hinge.
+    Each command is {"do": name, ...arguments}; if one fails nothing changes:
+    """
+    from atlas.draw.display import picture
+    from atlas.draw.pad import draw
+    p = pad.Pad(ROOT)
+    if option and option not in p.data["options"]:
+        raise CommandError(f"there is no option {option!r} (have: {', '.join(p.data['options'])})")
+    made = p.apply(commands, AUTHOR) if commands else None
+    out = io.BytesIO()
+    picture(draw(p.data, only=option if option in p.data["options"] else "", sliders_at=sliders), 1000).save(out, "PNG")
+    return [Image(data=out.getvalue(), format="png"), _j({"made": made} if commands else pad.facts(p.data))]
+
+
+atlas_sketch.__doc__ += "\n" + pad.commands()
+atlas_sketch = tool(atlas_sketch)
+
+
 @tool
 def atlas_screen() -> str:
     """What the person has on screen right now: the tab, what they've selected or clicked, and which parts are hidden."""
@@ -412,18 +458,24 @@ def atlas_screen() -> str:
 @tool
 def atlas_look(names: list[str], view: str = "model") -> str:
     """Take the person to something: opens the view if it isn't on their screen, zooms in, highlights it and hides whatever covers it.
-    names: components such as "lid", circuit parts and wires such as "R2" or "W4", or a fragment from the last simulation such as "base_frag_2". view: model, schematic, wiring or board."""
-    from atlas.mech import motion
+    names: components such as "lid", groups such as "Microbot 1", circuit parts and wires such as "R2" or "W4", or a fragment from the last simulation such as "base_frag_2". view: model, schematic, wiring or board.
+    view "simulation" opens the Simulation tab and plays: names is one saved movement such as ["Raise the bridge"], or [] for the last simulation."""
+    from atlas.mech import motion, moves
     d = design().data
+    if view == "simulation":
+        saved = [k for k, m in moves.load(ROOT).items() if moves.usable(d, m)]
+        if len(names) > 1 or names and names[0] not in saved:
+            raise CommandError(f"name one saved movement: {', '.join(saved)}" if saved else "no movement is saved for this design; run atlas_motion with a name")
+        return screen.look(ROOT, names, view) or "Atlas didn't answer, so nothing plays on their screen. It may be closed."
     film = motion.load(ROOT)
     broken = {p["name"]: k for k, p in film["pieces"].items()} if film and film["design"] == motion.fingerprint(d) else {}
-    did = screen.look(ROOT, [screen.find(d, n, view, broken) for n in names], view)
+    did = screen.look(ROOT, [screen.find(d, n, view, broken) for name in names for n in (screen.groups(d).get(name, [name]) if view == "model" else [name])], view)
     return did or "Atlas didn't answer, so nothing moved on their screen. It may be closed."
 
 
 @tool
 def atlas_show(hide: list[str] = [], show: list[str] = [], only: list[str] = []) -> str:
-    """Hide or show components in the person's 3D view, by name or pattern such as "screw*". only hides everything else; show ["*"] brings everything back.
+    """Hide or show components in the person's 3D view, by name, group or pattern such as "screw*". only hides everything else; show ["*"] brings everything back.
     The design doesn't change, and hidden parts are still checked."""
     gone = screen.change(ROOT, design().data, hide, show, only)
     return f"Hidden now: {', '.join(gone)}" if gone else "Nothing is hidden."
@@ -438,6 +490,32 @@ def atlas_undo() -> str:
         return f"Not undone. The last change ({last[0]['note']}) was made by the person you work with, and only they can undo it. To reverse something you did earlier, make a new change."
     note = d.undo()
     return f"Undid: {note}" if note else "Nothing to undo."
+
+
+@tool
+def atlas_history(search: str = "", limit: int = 30) -> str:
+    """The versions of the design, the newest first. Every change is one, and they are all kept. search: only those with these words in their name or note.
+    The person sees them as threads when they press History at the top right, and can look at any of them there. made_from: the version it grew from, when that isn't the one before it, so a new branch begins there."""
+    log, now = design().log()
+    number = {v.id: v.number for v in log}
+    rows = [v for v in reversed(log) if all(w in f"{v.name} {v.note} {v.author}".lower() for w in search.lower().split())]
+    return _j({"now": now, "versions": [{"version": v.number, "by": "you" if v.author == AUTHOR else "the person", "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(v.time)), **({"made_from": number[v.start]} if number.get(v.start, v.number - 1) != v.number - 1 else {}),
+                                         "note": v.note, **({"name": v.name} if v.name else {})} for v in rows[:max(limit, 1)]], **({"older": len(rows) - limit} if len(rows) > limit else {})})
+
+
+@tool
+def atlas_restore(version: int) -> str:
+    """Make the whole design (parts, assembly, circuit, chips and board) what it was in a version. Only when the person asks for it, because it takes out their later work too.
+    Nothing is lost: it is a new change, so the later versions stay in the list and it can be undone."""
+    name = design().restore(version, AUTHOR)
+    return f"The design is version {version} again: {name}" if name else f"The design is already the same as version {version}."
+
+
+@tool
+def atlas_name_version(version: int, name: str) -> str:
+    """Name a version the person will want to find again, such as "bridge lifts", when they ask or when something finally works. An empty name takes it away."""
+    design().rename(version, name)
+    return f"Version {version} is now called {name}." if name.strip() else f"Version {version} has no name now."
 
 
 if __name__ == "__main__":

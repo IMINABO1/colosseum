@@ -141,7 +141,11 @@ def follow():
     elif _seen[1] != at:
         want = view.wanted(root)
         _seen[1] = at
-        if want.get("view") in TAB:
+        if want.get("view") == "simulation":
+            S.latest()
+            view.answer(root, want["at"], motion.show(*want["tags"]))
+        elif want.get("view") in TAB:
+            S.latest()      # it means the design as it is now
             go(want["tags"], want["view"], lambda did: view.answer(root, want["at"], did))
 
 

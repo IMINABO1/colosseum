@@ -14,7 +14,7 @@ from mathutils import Matrix, Quaternion, Vector
 
 from ..doc import CommandError
 from ..elec.library import fmt, in_words, parse_value
-from ..mech import motion
+from ..mech import motion, moves
 from ..mech.commands import _members
 from ..mech.model import MATERIALS
 from ..mech.surroundings import DEFAULT, MEDIA, PLACES, edits, fluid, surroundings
@@ -69,8 +69,41 @@ def play(asked=True):
     _play.update(paused=False, now=0.0, clock=time.time(), target=None)
 
 
+def show(name="") -> str:
+    """Play a movement for the assistant, or the last simulation. Says what the person sees now."""
+    learn()
+    if name and name not in made_for():
+        return f"Nothing plays: {name} isn't on the list for this design."
+    if name and not ready(name):
+        if S.simulating and S.simulating.is_alive():
+            return "Nothing plays: another simulation is still running."
+        S.move(play, **_asked(name))
+        return f"{name} is being simulated again, because the design or a slider changed. It plays on the Simulation tab when it is done."
+    if film() is None:
+        return "Nothing plays: the design changed since the last simulation. Run it again."
+    play()
+    return f"{name or 'The last simulation'} is playing on the Simulation tab."
+
+
+def saved() -> str:
+    """For the assistant: the movements the person can play."""
+    learn()
+    return f"Saved on the Simulation tab, to play for them: {', '.join(made_for())}." if made_for() else ""
+
+
 def playing() -> bool:
     return _play["on"] and not _play["paused"]
+
+
+def toggle():
+    """Play on from this moment, or hold it."""
+    got = film()
+    if not _play["on"] or got is None:
+        return play()
+    _play["paused"] = not _play["paused"]
+    if not _play["paused"] and _play["now"] >= got["at"][-1]:
+        _play["now"] = 0.0
+    redraw()
 
 
 def get_time(_) -> float:
@@ -242,6 +275,7 @@ def leave():
 
 def tick():
     """On the Simulation tab, put the parts where they are at this moment."""
+    learn()
     got = film() if here() and scene.views_of(TAB) else None
     if got is None:
         if _play["on"]:
@@ -481,14 +515,105 @@ class ATLAS_OT_play(bpy.types.Operator):
         return S.design is not None and context.workspace.name == TAB and view_of(context) != "chat"
 
     def execute(self, context):
-        got = film()
-        if not _play["on"] or got is None:
-            play()
-        else:
-            _play["paused"] = not _play["paused"]
-            if not _play["paused"] and _play["now"] >= got["at"][-1]:
-                _play["now"] = 0.0
-        redraw()
+        toggle()
+        return {"FINISHED"}
+
+
+_moves = {"read": None, "all": {}, "items": [], "keys": {}}
+FREE = "\n"       # no movement can be called this
+
+
+def made_for() -> dict[str, dict]:
+    """The movements this design is made for that its parts can still do."""
+    return {k: m for k, m in _moves["all"].items() if moves.usable(S.data, m)} if S.design else {}
+
+
+def learn():
+    """Pick up the movements the assistant kept, and give each control a slider."""
+    if S.design is None:
+        return
+    try:
+        at = (S.design.root / ".atlas" / moves.FILE).stat().st_mtime_ns
+    except OSError:
+        at = 0
+    if _moves["read"] == (at, S.design.root):
+        return
+    _moves.update(read=(at, S.design.root), all=moves.load(S.design.root) if at else {}, keys={})
+    wm = bpy.context.window_manager
+    for n, (name, m) in enumerate(_moves["all"].items()):
+        for i, c in enumerate(m["controls"]):
+            key = f"atlas_move_{n}_{i}"
+            wm[key] = float(c["value"])
+            wm.id_properties_ui(key).update(min=c["least"], max=c["most"], soft_min=c["least"], soft_max=c["most"], default=float(c["value"]), precision=1, description="Right-click to go back to where it was")
+            _moves["keys"][name, i] = key
+    redraw()
+
+
+def sliders(layout, name):
+    wm = bpy.context.window_manager
+    col = layout.column(align=True)
+    for i, c in enumerate(_moves["all"][name]["controls"]):
+        if key := _moves["keys"].get((name, i)):
+            col.prop(wm, f'["{key}"]', text=f"{c['label']} ({c['unit']})", slider=True)
+
+
+def _asked(name) -> dict:
+    """What to simulate for this movement, with its sliders where they are."""
+    m, wm = _moves["all"][name], bpy.context.window_manager
+    return moves.adjusted(m, [wm[_moves["keys"][name, i]] for i in range(len(m["controls"]))])
+
+
+def ready(name) -> bool:
+    """Whether the last simulation is this movement, with its sliders where they are."""
+    got = film()
+    return bool(got and got.get("ask")) and moves.same(got["ask"], _asked(name))
+
+
+def _what(self, context):
+    _moves["items"] = [(k, k, "") for k in made_for()] + [(FREE, "Something else", "Drop it, let go of it or move one joint")]
+    return _moves["items"]
+
+
+def _motors() -> list[str]:
+    return [k for k, j in S.data["assembly"]["joints"].items() if j.get("torque_nm") or j.get("force_n")]
+
+
+def _to_limit(self, context):
+    """Start from the furthest the joint can go."""
+    lim = S.data["assembly"]["joints"].get(self.joint, {}).get("limits")
+    if lim and all(isinstance(v, (int, float)) for v in lim):
+        self.goal = max(lim, key=abs) if abs(lim[0]) != abs(lim[1]) else lim[1]
+
+
+class ATLAS_OT_run_move(bpy.types.Operator):
+    """Simulate this movement, with the sliders where they are"""
+    bl_idname, bl_label, bl_options = "atlas.run_move", "Simulate", {"INTERNAL"}
+    name: StringProperty()
+    start: BoolProperty(options={"SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, props):
+        return "Play it, or hold this moment. Nothing is simulated again until you move a slider or change the design" if props.name in made_for() and ready(props.name) else cls.__doc__
+
+    def execute(self, context):
+        if self.name not in made_for():
+            return {"CANCELLED"}
+        if ready(self.name):
+            play() if self.start else toggle()
+            return {"FINISHED"}
+        _play["paused"] = True
+        S.move(play, **_asked(self.name))
+        return {"FINISHED"}
+
+
+class ATLAS_OT_forget_move(bpy.types.Operator):
+    """Take this movement off the list. The design stays as it is"""
+    bl_idname, bl_label, bl_options = "atlas.forget_move", "Take off the list", {"INTERNAL"}
+    name: StringProperty()
+
+    def execute(self, context):
+        moves.forget(S.design.root, self.name)
+        learn()
         return {"FINISHED"}
 
 
@@ -502,8 +627,10 @@ class ATLAS_OT_move(bpy.types.Operator):
                                               ("corners", "Every corner", "8 drops"), ("all", "Every face, edge and corner", "26 drops, like a transit drop test")])
     drops: IntProperty(name="Drops in a row", description="Each drop starts with the damage of the ones before. 1 with several sides to land on drops it once on each", default=1, min=1, max=200)
     damage: BoolProperty(name="Can be damaged", description="Hard hits bend, crack and break parts, and work on the screws", default=True)
-    joint: StringProperty(name="Move joint", description="A joint with a motor, or empty")
+    joint: StringProperty(name="Move joint", description="A joint with a motor, or empty", update=_to_limit, search=lambda self, context, text: [k for k in _motors() if text.lower() in k.lower()])
     goal: FloatProperty(name="To (° or mm)", default=90)
+    what: EnumProperty(name="What", items=_what, options={"SKIP_SAVE"})
+    fall: BoolProperty(name="Drop it or let go of it", description="See if it falls, slides, tips or breaks", default=True, options={"SKIP_SAVE"})
     show: StringProperty(name="Graphs", description="Empty shows what moves most. Or name joints and parts: joint_1; z(lid); speed(lid); tilt(base); spin(wheel)")
 
     @classmethod
@@ -511,27 +638,42 @@ class ATLAS_OT_move(bpy.types.Operator):
         return S.design is not None and bool(S.data["assembly"]["components"])
 
     def invoke(self, context, event):
+        if S.refused():
+            return {"CANCELLED"}
         joints = S.data["assembly"]["joints"]
+        learn()
+        self.what = next(iter(made_for()), FREE)
+        self.fall = not _motors()
         if self.joint not in joints:
-            self.joint = next((k for k, j in joints.items() if j.get("torque_nm") or j.get("force_n")), "")
+            self.joint = next(iter(_motors()), "")
+            _to_limit(self, context)
         if not any(j["type"] not in ("rigid", "fastener") for j in joints.values()) and all(c.get("ground") or any(k in _members(j) for j in joints.values()) for k, c in S.data["assembly"]["components"].items()):
             self.release = True
         return context.window_manager.invoke_props_dialog(self, width=360)
 
     def draw(self, context):
         la = self.layout
-        la.prop(self, "lift")
-        if self.lift:
-            la.prop(self, "land")
-            la.prop(self, "drops")
+        if made_for():
+            la.column().prop(self, "what", expand=True)
+            la.separator(type="LINE")
+        if self.what != FREE:
+            sliders(la, self.what)
         else:
-            la.prop(self, "release")
-        la.prop(self, "damage")
-        la.prop(self, "seconds", placeholder="Until it comes to rest")
-        la.prop(self, "joint", placeholder="None")
-        if self.joint:
-            la.prop(self, "goal")
-        la.prop(self, "show", placeholder="What moves most")
+            if _motors():
+                la.prop(self, "joint", placeholder="None")
+                if self.joint:
+                    la.prop(self, "goal")
+                la.prop(self, "fall")
+            if self.fall:
+                la.prop(self, "lift")
+                if self.lift:
+                    la.prop(self, "land")
+                    la.prop(self, "drops")
+                else:
+                    la.prop(self, "release")
+            la.prop(self, "damage")
+            la.prop(self, "seconds", placeholder="Until it comes to rest")
+            la.prop(self, "show", placeholder="What moves most")
         words = surroundings(S.data).words()
         col = la.column(align=True)
         col.scale_y = .8
@@ -539,12 +681,15 @@ class ATLAS_OT_move(bpy.types.Operator):
             col.label(text=line[0].upper() + line[1:])
 
     def execute(self, context):
+        if self.properties.is_property_set("what") and self.what != FREE:
+            return bpy.ops.atlas.run_move(name=self.what, start=True)
         try:
             seconds = parse_value(self.seconds) if self.seconds.strip() else None
         except ValueError as e:
             S.say(str(e), True)
             return {"CANCELLED"}
-        ask = {"release": self.release, "lift": self.lift, "damage": self.damage, "land": self.land if self.lift else "as it is", "drops": self.drops if self.lift else 1, "show": [s.strip() for s in self.show.split(";") if s.strip()]}
+        lift = self.lift if self.fall else 0
+        ask = {"release": self.release and self.fall, "lift": lift, "damage": self.damage, "land": self.land if lift else "as it is", "drops": self.drops if lift else 1, "show": [s.strip() for s in self.show.split(";") if s.strip()]}
         if k := self.joint.strip():
             j = S.data["assembly"]["joints"].get(k)
             if j is None:
@@ -622,6 +767,8 @@ def header(layout, tab=False):
     r.operator("atlas.surroundings", text="", icon="WORLD")
     if tab and S.progress:
         r = layout.row(align=True)
+        if film():
+            r.operator("atlas.play", text="", icon="PAUSE" if playing() else "PLAY")
         r.label(text=S.progress)
         r.operator("atlas.stop", icon="CANCEL")
     elif tab and film():
@@ -699,10 +846,20 @@ class ATLAS_PT_playback(bpy.types.Panel):
 
     def draw(self, context):
         la, o, got = self.layout, S.opts, film()
+        for name in made_for():
+            box = la.box()
+            r = box.row(align=True)
+            is_ready = ready(name)
+            sub = r.row(align=True)
+            sub.enabled = is_ready or not S.progress
+            sub.operator("atlas.run_move", text=name, icon="PHYSICS" if not is_ready else "PAUSE" if playing() else "PLAY", translate=False).name = name
+            r.operator("atlas.forget_move", text="", icon="X").name = name
+            sliders(box, name)
         if got is None:
-            for line in ("Drop it, let go of it, push it", "or run its motors, and see", "what holds and what breaks."):
-                la.label(text=line)
-            la.operator("atlas.move", text="Simulate", icon="PHYSICS")
+            if not made_for():
+                for line in ("Drop it, let go of it, push it", "or run its motors, and see", "what holds and what breaks."):
+                    la.label(text=line)
+            la.operator("atlas.move", text="Something else…" if made_for() else "Simulate", icon="PHYSICS")
             return
         r = la.row(align=True)
         r.operator("atlas.rewind", text="", icon="REW")
@@ -776,7 +933,7 @@ class ATLAS_PT_fragment(bpy.types.Panel):
         col.operator("atlas.watch", text="Go to it", icon="ZOOM_SELECTED", depress=_play["target"] == k).id = k
 
 
-CLASSES = [ATLAS_OT_scrub, ATLAS_OT_stop, ATLAS_PT_fragment, ATLAS_OT_light, ATLAS_OT_mouse, ATLAS_PT_playback, ATLAS_PT_pieces, ATLAS_OT_play, ATLAS_OT_rewind, ATLAS_OT_watch, ATLAS_OT_speed, ATLAS_MT_speed, ATLAS_OT_move, ATLAS_OT_surroundings]
+CLASSES = [ATLAS_OT_scrub, ATLAS_OT_stop, ATLAS_PT_fragment, ATLAS_OT_light, ATLAS_OT_mouse, ATLAS_PT_playback, ATLAS_PT_pieces, ATLAS_OT_play, ATLAS_OT_rewind, ATLAS_OT_watch, ATLAS_OT_speed, ATLAS_MT_speed, ATLAS_OT_run_move, ATLAS_OT_forget_move, ATLAS_OT_move, ATLAS_OT_surroundings]
 
 
 def register():

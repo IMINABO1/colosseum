@@ -91,6 +91,15 @@ def test_mirrored_transistors_match_their_twins():
         near(run(d, .001, "RL", "settled")["traces"][0]["end"], r.across("RL.1", "RL.2"), .03)
 
 
+def test_a_two_way_motor_driver_needs_no_diode_across_the_motor():
+    from atlas.rules import check
+    said = lambda d: [f.key for f in check(d, ("elec",)).findings if f.rule == "E13"]
+    half = lambda n, end: [sym("PMOS", f"P{n}"), sym("NMOS", f"N{n}"), wire(f"P{n}.S", "PS1.+"), wire(f"N{n}.S", "PS1.-"), wire(f"P{n}.G", f"N{n}.G"), wire(f"P{n}.D", f"M1.{end}"), wire(f"N{n}.D", f"M1.{end}")]
+    motor = sym("MOTOR", "M1", v_min=1, volts=5, v_max=6)
+    assert said(build(supply(5), motor, *half(1, "+"), *half(2, "-"), wire("N1.G", "PS1.-"), wire("N2.G", "PS1.+"))) == []
+    assert said(build(supply(5), motor, sym("NMOS", "N1"), wire("M1.+", "PS1.+"), wire("M1.-", "N1.D"), wire("N1.S", "PS1.-"), wire("N1.G", "PS1.+"))) == ["E13:M1"]
+
+
 def test_jfet_current_source():
     d = build(supply(12), sym("NJFET", "Q1", idss=.006, v_pinch=3), sym("R", "RS", ohms=500), sym("R", "RD", ohms=1000), wire("PS1.+", "RD.1"), wire("RD.2", "Q1.D"), wire("Q1.S", "RS.1"), wire("RS.2", "PS1.-"), wire("Q1.G", "PS1.-"))
     x = .003

@@ -4,10 +4,11 @@ from __future__ import annotations
 import math
 
 from .display import Drawing, Flow, fade, mix, rgb
-from .marks import RED
+from .marks import RED, badge
 
 TOP, BOTTOM, HOLE, EDGE, SILK, PAD, VIA = map(rgb, ("#c8342f", "#3f66d6", "#0c0f14", "#d8c84a", "#d9dcc9", "#c9a227", "#b9bcc4"))
 COLOR = {"top": TOP, "bottom": BOTTOM}
+LABELS = 5
 
 
 def draw(board, report=None, layers=("top", "bottom"), selected=(), title="", refs=True) -> Drawing:
@@ -76,20 +77,44 @@ def draw(board, report=None, layers=("top", "bottom"), selected=(), title="", re
     for _, a, b in board.missing():
         d.line([a.center, b.center], fade(rgb("#ffffff"), .75), .06)
     if report:
-        for f in report.findings:
-            if f.domain == "board" and f.where.get("point") and not f.waived and f.rule != "P03":
-                x, y = f.where["point"]
-                d.pulse = True
-                d.circle(x, y, 1.1, None, RED, .18)
-                d.line([(x, y), (x + 1.6, y + 1.6)], RED, .14)
-                d.pulse = False
-                d.text(x + 1.8, y + 1.7, f.title, .9, RED, "l", "c", bold=True)
+        _marks(d, board, [f for f in report.findings if f.domain == "board" and f.where.get("point") and not f.waived and f.rule != "P03"])
     c = rgb("#8b94a3")
     _dim(d, (bx0, by0 - 3.5), (bx1, by0 - 3.5), f"{bx1 - bx0:.2f}", c)
     _dim(d, (bx0 - 3.5, by0), (bx0 - 3.5, by1), f"{by1 - by0:.2f}", c)
     if title:
         d.text(bx0, by1 + 2.2, title, 1.4, rgb("#e6e9ee"), "l", "b", bold=True)
     return d
+
+
+def _marks(d, board, findings):
+    """A ring at every place, and one label for each finding, where no other label is. After a few the rings say enough."""
+    size, taken, white = .8, [], (1, 1, 1, 1)
+    bx0, by0, bx1, _ = board.bounds
+    under = by0 - 6.3
+    for k, f in enumerate(findings):
+        at = f.where.get("points") or [f.where["point"]]
+        d.pulse = True
+        for it in board.items:
+            if it.id in f.where.get("tracks", ()):
+                d.line(it.pts, RED, 2 * it.r)
+        for x, y in at:
+            d.circle(x, y, .45, None, white if len(at) > 1 else RED, .09)
+        d.pulse = False
+        if k >= LABELS:
+            continue
+        text = f.title + (f" in {n} place{'s' * (n != 1)}" if (n := f.where.get("places")) else "")
+        if len(at) > 1:     # it would cover the very places it is about
+            badge(d, (bx0 + bx1) / 2, under, text, RED, size)
+            under -= size * 2.3
+            continue
+        x, y = at[0]
+        half, y0 = len(text) * size * .3 + size, y
+        y += 2.2
+        while any(abs(x - a) < half + h and abs(y - b) < size * 2.2 for a, b, h in taken):
+            y += size * 2.3
+        taken.append((x, y, half))
+        d.line([(x, y0 + .45), (x, y - size)], RED, .1)
+        badge(d, x, y, text, RED, size)
 
 
 def _dim(d, a, b, text, c):

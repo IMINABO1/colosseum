@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .doc import CommandError
 
-HIDDEN, SCREEN, LOOK, LOOKED = "hidden.json", "screen.json", "look.json", "looked.json"
+HIDDEN, SCREEN, LOOK, LOOKED, HELD = "hidden.json", "screen.json", "look.json", "looked.json", "held.json"
 VIEWS = ("model", "schematic", "wiring", "board")
 
 
@@ -43,19 +43,32 @@ def hidden(root, data) -> list[str]:
     return [c for c in data["assembly"]["components"] if c in saved]
 
 
+def groups(data) -> dict[str, list[str]]:
+    """The components put together under a name, in the order they are listed."""
+    return data["assembly"].get("groups", {})
+
+
+def pick(data, patterns) -> list[str]:
+    """Components by name, by pattern, or by the name of their group."""
+    comps, out = list(data["assembly"]["components"]), []
+    for p in patterns:
+        hit = [p] if p in comps else groups(data).get(p) or fnmatch.filter(comps, str(p))
+        if not hit:
+            raise CommandError(f"there is no component or group {p!r} (have: {', '.join([*groups(data), *comps][:40]) or 'none yet'})")
+        out += hit
+    return list(dict.fromkeys(out))
+
+
+def whole_groups(data, ids) -> tuple[list[str], list[str]]:
+    """The groups that are among these components with all their members, and the components left over."""
+    whole = [g for g, cs in groups(data).items() if set(cs) <= set(ids)]
+    inside = {c for g in whole for c in groups(data)[g]}
+    return whole, [c for c in ids if c not in inside]
+
+
 def change(root, data, hide=(), show=(), only=()) -> list[str]:
-    """Hide or show components by name or pattern, and return the ones hidden now. only: hide everything else."""
-    comps = list(data["assembly"]["components"])
-
-    def match(patterns):
-        out = set()
-        for p in patterns:
-            hit = fnmatch.filter(comps, p) if p not in comps else [p]
-            if not hit:
-                raise CommandError(f"there is no component {p!r} (have: {', '.join(comps[:40]) or 'none yet'})")
-            out.update(hit)
-        return out
-
+    """Hide or show components by name, group or pattern, and return the ones hidden now. only: hide everything else."""
+    comps, match = list(data["assembly"]["components"]), lambda patterns: set(pick(data, patterns))
     now = set(comps) - match(only) if only else set(hidden(root, data))
     now = (now | match(hide)) - match(show)
     _write(root, HIDDEN, sorted(now))
@@ -68,7 +81,8 @@ def name(data, tag: str) -> str:
     c = data["circuit"]
     if kind == "component" and key in data["assembly"]["components"]:
         part = data["assembly"]["components"][key]["part"]
-        return f"component {key} ({data['parts'][part].get('title', part)})"
+        its = next((f", in the group {g}" for g, cs in groups(data).items() if key in cs), "")
+        return f"component {key} ({data['parts'][part].get('title', part)}{its})"
     if kind == "symbol" and key in c["symbols"]:
         return f"symbol {key} ({c['symbols'][key]['type']})"
     if kind == "wire" and key in c["wires"]:
@@ -135,16 +149,31 @@ def describe(data, tab: str, selected: list[str], pick: dict | None = None, hidd
     if playing:
         rows.append(playing)
     if selected:
-        more = f"; and {len(selected) - 40} more" if len(selected) > 40 else ""
-        rows.append('Selected, so this is what "this", "it" or "those" means: ' + "; ".join((fragments or {}).get(t) or name(data, t) for t in selected[:40]) + more + ".")
+        whole = whole_groups(data, [t[10:] for t in selected if t.startswith("component:")])[0]
+        inside = {f"component:{c}" for g in whole for c in groups(data)[g]}
+        rest = [t for t in selected if t not in inside]
+        words = [f"the whole group {g} ({len(groups(data)[g])} components)" for g in whole] + [(fragments or {}).get(t) or name(data, t) for t in rest[:40]]
+        more = f"; and {len(rest) - 40} more" if len(rest) > 40 else ""
+        rows.append('Selected, so this is what "this", "it" or "those" means: ' + "; ".join(words) + more + ".")
     else:
         rows.append("Nothing is selected.")
     if pick and f"component:{pick['component']}" in selected:
         at = ", ".join(f"{v:.1f}" for v in pick["point"])
         rows.append(f"They clicked the {'flat' if pick['flat'] else 'curved'} face {json.dumps(pick['select'])} of {pick['component']}, at [{at}] in the part's own coordinates." + (f" That spot is on {pick['on']}, so they probably mean {pick['on']}." if pick.get("on") else ""))
     if hidden:
-        rows.append(f"Hidden from view: {', '.join(hidden)}.")
+        whole, rest = whole_groups(data, hidden)
+        rows.append(f"Hidden from view: {', '.join([*(f'the group {g}' for g in whole), *rest])}.")
     return " ".join(rows)
+
+
+def hold(root, on: bool):
+    """Keep the assistant from changing the design, while the person only wants to sketch."""
+    if held(root) != on:
+        _write(root, HELD, on)
+
+
+def held(root) -> bool:
+    return _read(root, HELD, False)
 
 
 def save_screen(root, text: str):

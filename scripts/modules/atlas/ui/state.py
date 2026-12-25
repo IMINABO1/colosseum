@@ -1,6 +1,7 @@
 """The open design and everything worked out from it. Reloads when anyone, person or agent, changes the file."""
 from __future__ import annotations
 
+import atexit
 import copy
 import functools
 import json
@@ -15,17 +16,21 @@ from pathlib import Path
 import bpy
 
 from .. import view
-from ..doc import FILE, CommandError, Design
+from ..checker import Checker
+from ..doc import FILE, CommandError, Design, OldVersion
 from ..elec import analyses, arrange, board, circuit, spice  # noqa: F401
 from ..mech import commands  # noqa: F401
-from ..rules import Context, Report, check
+from ..pad import Pad
+from ..rules import Context, Finding, Report, check
 
-VIEW_OF = {"AtlasSchematicTree": "schematic", "AtlasWiringTree": "wiring", "AtlasBoardTree": "board", "AtlasScopeTree": "scope", "AtlasChatTree": "chat"}
+VIEW_OF = {"AtlasSchematicTree": "schematic", "AtlasWiringTree": "wiring", "AtlasBoardTree": "board", "AtlasScopeTree": "scope", "AtlasChatTree": "chat", "AtlasLoomTree": "loom", "AtlasPadTree": "sketch"}
 
 
 class State:
     def __init__(self):
-        self.design: Design | None = None
+        self.design: Design | None = None       # what is on screen: the design, or an old version of it
+        self.now: Design | None = None          # the design itself
+        self.pad: Pad | None = None             # the drawing board beside it
         self.ctx: Context | None = None
         self.report: Report | None = None
         self.stale = True               # mechanical checks still running for the current revision
@@ -41,6 +46,10 @@ class State:
         self.listeners: list = []
         self._worker: threading.Thread | None = None
         self._result = None
+        self._checker = Checker()
+        atexit.register(self._checker.stop)
+        self.apart: tuple | None = None     # the design's folder, and how far each part goes when it is exploded
+        self._apart = None
         self.scope: dict | None = None  # the last simulation, whoever ran it
         self._scope_at = 0
         self.scope_pane = None
@@ -59,6 +68,11 @@ class State:
         return self.design.data if self.design else None
 
     @property
+    def looking(self):
+        """The old version on screen, if there is one."""
+        return getattr(self.design, "shown", None)
+
+    @property
     def opts(self):
         return bpy.context.window_manager.atlas
 
@@ -70,7 +84,9 @@ class State:
         root = Path(root)
         if root.is_file():
             root = root.parent
-        self.design = Design(root)
+        self.design, self.pad = Design(root), Pad(root)
+        self.now = self.design
+        view.hold(root, False)
         self.selected, self.pick, self.first_connector = [], None, None
         self._seen = (view.stamp(root), "")
         self.hidden = view.hidden(root, self.data)
@@ -90,7 +106,9 @@ class State:
             text = str(e)
             self.say(text.split("): ", 1)[1] if text.startswith("command ") and "): " in text else text, True)
             return None
-        if time.time() - self.message[2] > .5:
+        if self.design.unkept:
+            self.say(f"Changed, but History couldn't keep this version: {self.design.unkept}", True)
+        elif time.time() - self.message[2] > .5:
             self.say("")
         self.changed()
         return out
@@ -98,9 +116,43 @@ class State:
     def undo(self, redo=False):
         if self.design is None:
             return
+        if self.refused():
+            return
         note = self.design.redo() if redo else self.design.undo()
         self.say((("Redid: " if redo else "Undid: ") + note) if note else f"Nothing to {'redo' if redo else 'undo'}.")
         self.changed()
+
+    def look(self, number: int):
+        """Put a version on screen. The design stays as it is, and nothing can be changed until they go back or restore it."""
+        now, v = self.now, self.now.version(number)
+        self._put_up(OldVersion(now, v))
+        self.say(f"This is version {number}. Your design hasn't changed.")
+
+    def latest(self):
+        if self.looking:
+            self._put_up(self.now)
+            self.say("")
+
+    def restore(self, number: int):
+        try:
+            done = self.now.restore(number)
+        except CommandError as e:
+            return self.say(str(e), True)
+        self._put_up(self.now)
+        self.say(f"Your design is version {number} again. What you change next starts from here." if done else f"Your design is already the same as version {number}.")
+
+    def _put_up(self, design: Design):
+        from . import chips
+        chips.keep()
+        design.reload()
+        self.design, self.pick, self.first_connector = design, None, None
+        self.hidden = view.hidden(design.root, design.data)
+        self.changed()
+
+    def refused(self) -> bool:
+        if self.looking:
+            self.say(f"This is version {self.looking.number}, to look at only. Press Use this version or Back to now first.", True)
+        return bool(self.looking)
 
     def changed(self):
         self.version += 1
@@ -124,6 +176,8 @@ class State:
 
     def simulate(self, then=lambda: None, kind="time", **ask):
         """Run ngspice in the background; tick() shows what it found."""
+        if self.refused():
+            return
         if self.simulating and self.simulating.is_alive():
             self.say("A simulation is still running.", True)
             return
@@ -132,6 +186,8 @@ class State:
 
     def move(self, then=lambda: None, **ask):
         """Work out how the assembly moves, in the background."""
+        if self.refused():
+            return
         if self.simulating and self.simulating.is_alive():
             self.say("A simulation is still running.", True)
             return
@@ -220,14 +276,18 @@ class State:
     def _start_mech(self):
         if self._worker and self._worker.is_alive():
             return
-        rev, snap = self.version, Design.from_data(copy.deepcopy(self.data))
+        from ..agent.providers import python_exe
+        rev, data = self.version, copy.deepcopy(self.data)
+
+        def tell(apart):
+            self._apart = rev, apart
 
         def work():
             try:
-                self._result = (rev, check(snap, ("mech", "chip")))
-            except Exception:
+                self._result = (rev, self._checker.run(python_exe(), data, tell))
+            except Exception as e:
                 traceback.print_exc()
-                self._result = (rev, Report([], {}, {}))
+                self._result = (rev, Report([Finding("", "Checks could not run", f"The checks of parts and movement stopped: {e}", "This is a fault in Atlas, not in your design. Any change to the design runs them again.", domain="mech")], {}, {}))
 
         self._worker = threading.Thread(target=work, daemon=True)
         self._worker.start()
@@ -235,6 +295,13 @@ class State:
     def tick(self):
         if self.design is None:
             return
+        if self._apart:
+            (rev, apart), self._apart = self._apart, None
+            if rev == self.version:
+                self.apart = self.design.root, apart
+                if self.opts.explode > 0:
+                    for fn in self.listeners:
+                        fn()
         if self._result:
             (rev, rep), self._result = self._result, None
             if rev == self.version:
@@ -275,11 +342,14 @@ class State:
                 self.say("The assistant simulated the circuit.")
                 show_scope(asked=False)
         try:
-            if self.design.reload():
-                last = self.design.history(1)
+            if self.now.reload():
+                last = self.now.history(1)
                 if last and last[0]["author"] != "you":
-                    self.say(f"{last[0]['author']}: {last[0]['note']}")
-                self.changed()
+                    self.say(f"{last[0]['author']}: {last[0]['note']}" + (". Press Back to now to see it." if self.looking else ""))
+                if self.looking:
+                    redraw()
+                else:
+                    self.changed()
             at, text = view.stamp(self.design.root), self.screen()
             if at != self._seen[0]:
                 self.hidden = view.hidden(self.design.root, self.data)
@@ -294,9 +364,11 @@ class State:
         """What the person is looking at, in words for the assistant."""
         win = bpy.context.window or bpy.context.window_manager.windows[0]
         panels = ["model" if a.type == "VIEW_3D" else VIEW_OF.get(a.spaces.active.tree_type, "") for a in win.screen.areas if a.type in ("VIEW_3D", "NODE_EDITOR")]
-        from . import chips, motion
+        from . import chips, motion, pad
         fragments, playing = motion.on_screen()
-        return view.describe(self.data, win.workspace.name, self.selected, self.pick, self.hidden, [p for p in panels if p in view.VIEWS], fragments, playing or chips.on_screen())
+        old = f"They are looking at version {self.looking.number} of {len(self.now.versions.log())} from History ({self.looking.title}), not at the design as it is now, which is what you read and change." if self.looking else ""
+        return view.describe(self.data, win.workspace.name, self.selected, self.pick, self.hidden, [p for p in panels if p in view.VIEWS], {**(fragments or {}), **pad.names()},
+                             " ".join(t for t in (old, playing or chips.on_screen() or pad.on_screen(), motion.saved()) if t))
 
     def show(self, hide=(), show=(), only=()):
         """Hide or show components in the 3D view. The design stays the same."""
@@ -309,6 +381,9 @@ class State:
     def exists(self, tag: str) -> bool:
         kind, _, key = tag.partition(":")
         c, d = self.data["circuit"], self.data
+        if kind in ("sketch", "option", "slider"):
+            from .pad import exists
+            return exists(kind, key)
         if kind == "fragment":
             from .motion import film
             return bool(got := film()) and key in got["pieces"]
@@ -345,6 +420,9 @@ class State:
 
     def drawing(self, view: str):
         o = self.opts
+        if view == "sketch":
+            from .pad import drawing
+            return drawing()
         if view == "scope":
             key = (self.version, self.scope_pane, self.scope_span)
             if self.drawings.get(view, (None,))[0] != key:

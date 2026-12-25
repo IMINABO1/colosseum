@@ -9,20 +9,23 @@ import queue
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import blf
 import bpy
 from bpy.props import CollectionProperty, StringProperty
 
+from .. import view
+from ..agent.providers import COMPACT, allows
 from ..draw.display import rgb
-from . import gpu2d
-from .state import S, redraw, view_of
+from . import gpu2d, pad
+from .state import S, redraw, remember, settings, view_of
 
 BG, CARD, INK, SOFT, LINE, BLUE = map(rgb, ("#17191e", "#22252c", "#e8eaee", "#959ca8", "#30343d", "#3b82f6"))
 TYPES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
 MOST = 6
-STYLE = "Reply in one to three short, plain sentences, with no headings, lists, bold or offers, unless the person asks for more. Don't narrate your steps."
+STYLE = "Reply in one or two short, plain sentences, 30 words at most in all, however much you did: the result, then the one thing to know or decide. No parts, sizes, passed checks, assumptions, headings, lists, bold or offers, unless the person asks for more or something is unsafe. Don't narrate your steps."
 OK, BAD, AMBER, SKY = map(rgb, ("#3fbf7f", "#f0564a", "#f2b233", "#7fb2ff"))
 
 
@@ -34,16 +37,30 @@ class Chat:
         self.providers: dict = {}
         self.status: dict[str, dict] = {}
         self.busy = False
+        self.running = ""               # which assistant is at work
+        self.ready = False              # whether it can be told more while it works
+        self.stopped = False
+        self.waiting: list[dict] = []   # what you sent while it works and it hasn't read yet
         self.started = 0.0
         self.asking: dict | None = None
         self.answer: asyncio.Future | None = None
+        self.permit = ""                # who allows commands and file changes, one of PERMITS
         self.threads: dict[str, str] = {}
+        self.context: dict[str, list] = {}      # how many tokens each assistant's side of this holds, and has room for
         self.input, self.cursor, self.focus = "", 0, False
+        self.anchor: int | None = None  # the other end of what's selected in the box, from the cursor
         self.offset, self.height, self.room, self.travel = 0.0, 0.0, 1.0, 1.0
         self.sizes: dict[int, tuple] = {}
         self.pictures: list[str] = []
         self.buttons: list = []
+        self.lines: list[tuple] = []    # the rows of words on screen, for finding what the mouse is on
+        self.marked: list | None = None # where a highlight begins and ends: (message, place in its words)
+        self.places: dict[int, int] = {}
+        self.copied = False
+        self.opened: set[str] = set()   # the folded steps the person has unfolded
+        self.hold = False               # keep what was clicked in place while the rows below it come and go
         self.root = None
+        self.id = ""
 
     def start(self):
         if self.loop:
@@ -64,14 +81,27 @@ class Chat:
         self.start()
         self.root = S.design.root
         self.providers = {p.id: p(self.root) for p in PROVIDERS}
-        saved = {}
-        try:
-            saved = json.loads((self.root / ".atlas" / "chat.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
-        self.items, self.threads = saved.get("items", []), saved.get("threads", {})
-        self.sizes, self.pictures, self.offset = {}, [], 0
+        self.pictures, self.waiting = [], []
+        self._show(self._read(self.root / ".atlas" / "chat.json"))
         self.probe()
+
+    def _read(self, f: Path) -> dict:
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _show(self, saved: dict):
+        self.items, self.threads, self.id = saved.get("items", []), saved.get("threads", {}), saved.get("id") or str(time.time_ns())
+        self.context = saved.get("context", {})
+        self.sizes, self.offset, self.marked, self.opened = {}, 0, None, set()
+        self._halt()
+
+    def _halt(self):
+        """Nothing is running any more, so no step can still be."""
+        for it in self.items:
+            if it.get("state") == "running":
+                it["state"] = "stopped"
 
     def probe(self):
         async def one(p):
@@ -79,47 +109,134 @@ class Chat:
         for p in self.providers.values():
             asyncio.run_coroutine_threadsafe(one(p), self.loop)
 
-    def save(self):
+    def save(self, to="chat.json"):
         if self.root:
-            f = self.root / ".atlas" / "chat.json"
-            f.parent.mkdir(exist_ok=True)
-            f.write_text(json.dumps({"items": self.items[-300:], "threads": self.threads}, ensure_ascii=False), encoding="utf-8")
+            f = self.root / ".atlas" / to
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"id": self.id, "items": self.items[-300:], "threads": self.threads, "context": self.context}, ensure_ascii=False), encoding="utf-8")
 
-    def send(self, text: str):
+    def switch(self, to: str = ""):
+        """Put this conversation with the earlier ones, and open one of those or start a new one."""
+        if any(i["role"] == "you" for i in self.items):
+            self.save(f"chats/{self.id}.json")
+        self._show(self._read(self.root / ".atlas" / "chats" / f"{to}.json") if to else {})
+        self.save()
+
+    def earlier(self) -> list[tuple[str, str]]:
+        """The other conversations about this design as (id, title), the last one used first."""
+        if not self.root:
+            return []
+        out = []
+        for f in sorted((self.root / ".atlas" / "chats").glob("*.json"), key=lambda f: -f.stat().st_mtime):
+            first = next((i for i in self._read(f).get("items", []) if i["role"] == "you"), None)
+            if first and f.stem != self.id:
+                words = " ".join(first["text"].split()) or "Picture"
+                out.append((f.stem, f"{words[:44].rstrip()}{'…' * (len(words) > 44)}   {time.strftime('%d %b %H:%M', time.localtime(f.stat().st_mtime))}"))
+        return out[:20]
+
+    def send(self, text: str, steer=False):
+        """Start a task. While one runs, the message waits its turn, or joins that task at its next step if it's to steer."""
         text = text.strip()
-        if not (text or self.pictures) or self.busy or S.design is None:
+        if not (text or self.pictures) or S.design is None:
             return False
+        if not self.busy and not self._available():
+            return False
+        if text == COMPACT:
+            if self.busy or S.opts.provider not in self.threads:
+                return False
+            self._begin(COMPACT, [])
+            return True
+        item = {"role": "you", "text": text, "about": about(), "pictures": self.pictures}
+        prompt = f"{text or 'Look at the attached picture.'}\n\n({S.screen()})\n({STYLE})"
+        self.pictures, self.offset = [], 0
+        if self.busy:
+            i = str(uuid.uuid4())
+            self.waiting.append({"id": i, "item": {**item, "id": i, "state": "queued"}, "prompt": prompt, "told": False})
+            if steer:
+                self.steer(i)
+        else:
+            self.items.append(item)
+            self._begin(prompt, item["pictures"])
+        return True
+
+    def _available(self) -> bool:
+        st = self.status.get(S.opts.provider, {})
+        if S.opts.provider in self.providers and st.get("available"):
+            return True
+        self.items.append({"role": "error", "text": st.get("reason", "Still connecting. Try again in a moment.")})
+        return False
+
+    def steer(self, which: str = ""):
+        """Send a queued message, or all of them, into the running task."""
+        for w in self.waiting:
+            if which in ("", w["id"]):
+                w["item"]["state"] = "steering"
+        self._tell()
+
+    def _tell(self):
+        for w in self.waiting if self.ready else ():
+            if w["item"]["state"] == "steering" and not w["told"]:
+                w["told"] = True
+                asyncio.run_coroutine_threadsafe(self.providers[self.running].tell(w["id"], w["prompt"], w["item"]["pictures"]), self.loop)
+
+    def _heard(self, w):
+        self.waiting.remove(w)
+        del w["item"]["state"], w["item"]["id"]
+        self.items.append(w["item"])
+
+    def _left_over(self):
+        """What it never read: the next task, or back in the box if you pressed Stop."""
+        left = list(self.waiting)
+        if not left:
+            return
+        if self.stopped or not self._available():
+            self.waiting = []
+            self.input = "\n".join(filter(None, [*(w["item"]["text"] for w in left), self.input]))
+            self.cursor, self.anchor = len(self.input), None
+            self.pictures = [f for w in left for f in w["item"]["pictures"]] + self.pictures
+            return
+        for w in left:
+            self._heard(w)
+        self._begin("\n\n".join(w["prompt"] for w in left), [f for w in left for f in w["item"]["pictures"]])
+
+    def _begin(self, prompt: str, pictures: list[str]):
         o = S.opts
-        p = self.providers.get(o.provider)
-        st = self.status.get(o.provider, {})
-        if p is None or not st.get("available"):
-            self.items.append({"role": "error", "text": st.get("reason", "Still connecting. Try again in a moment.")})
-            return False
-        screen = f"\n\n({S.screen()})\n({STYLE})"
-        pictures, self.pictures = self.pictures, []
+        p, st = self.providers[o.provider], self.status[o.provider]
         first = "Read atlas_guide before your first change.\n\n" if o.provider not in self.threads else ""
-        self.items.append({"role": "you", "text": text, "about": about(), "pictures": pictures})
-        self.busy, self.started, self.offset = True, time.time(), 0
-        opts = {"model": o.model, "effort": "" if o.effort == "default" else o.effort, "mode": st.get("modes", [{}])[0].get("id"), "pictures": pictures}
+        self.busy, self.running, self.ready, self.stopped, self.started = True, o.provider, False, False, time.time()
+        view.hold(self.root, pad.on_tab())
+        opts = {"model": o.model, "effort": "" if o.effort == "default" else o.effort, "mode": self._mode(st), "pictures": pictures}
 
         async def emit(e):
             self.events.put(e)
 
         async def ask(q):
+            if self.permit == "all" and (yes := allows(q["options"])):
+                return yes
             self.answer = asyncio.get_running_loop().create_future()
             self.events.put({"type": "ask", "ask": q})
             return await self.answer
 
         async def go(pid=o.provider):
             try:
-                t = await p.run(first + (text or "Look at the attached picture.") + screen, opts, self.threads.get(pid), emit, ask)
+                t = await p.run(first + prompt, opts, self.threads.get(pid), emit, ask)
                 self.events.put({"type": "end", "provider": pid, "thread": t})
             except Exception as e:
                 self.events.put({"type": "error", "message": f"{e}"})
                 self.events.put({"type": "end", "provider": pid, "thread": self.threads.get(pid)})
 
         asyncio.run_coroutine_threadsafe(go(), self.loop)
-        return True
+
+    def _mode(self, st) -> str | None:
+        modes = [m["id"] for m in st.get("modes", [])]
+        return "auto" if self.permit == "auto" and "auto" in modes else next(iter(modes), None)
+
+    def allow(self, permit: str):
+        """Say who allows commands and file changes from now on, also for what is waiting."""
+        self.permit = permit
+        remember(permit=permit)
+        if permit == "all" and self.asking and (yes := allows(self.asking["options"])):
+            self.reply(yes)
 
     def attach_picture(self, source):
         """Put a picture, from a file or the clipboard, with the next message. Keeps our own copy, small enough for any assistant."""
@@ -151,9 +268,51 @@ class Chat:
         return bool(got)
 
     def stop(self):
-        p = self.providers.get(S.opts.provider)
+        p = self.providers.get(self.running)
         if p and self.busy:
+            self.stopped = True
             asyncio.run_coroutine_threadsafe(p.stop(), self.loop)
+
+    def picked(self) -> tuple[int, int]:
+        """Where the selection in the box begins and ends. Both are the cursor when nothing is selected."""
+        return tuple(sorted((self.cursor, self.cursor if self.anchor is None else min(self.anchor, len(self.input)))))
+
+    def write(self, text: str):
+        """Put text in the box where the cursor is, in place of what's selected."""
+        a, b = self.picked()
+        self.input, self.cursor, self.anchor = self.input[:a] + text + self.input[b:], a + len(text), None
+
+    def go(self, to: int, select: bool):
+        """Move the cursor, taking the selection with it if Shift is held."""
+        self.anchor = (self.cursor if self.anchor is None else self.anchor) if select else None
+        self.cursor = max(0, min(to, len(self.input)))
+
+    def at(self, x, y, near=True):
+        """The message and the place in its words under the mouse, or the closest."""
+        rows = self.lines if near else [r for r in self.lines if r[1] - r[2] * .5 <= y <= r[1] + r[2]]
+        if not rows:
+            return None
+        x0, _, size, row, start, it = min(rows, key=lambda r: abs(r[1] + r[2] * .35 - y))
+        n = next((i for i in range(len(row)) if x < x0 + (blf_width(row[:i], size) + blf_width(row[:i + 1], size)) / 2), len(row))
+        return it, start + n
+
+    def span(self):
+        """The highlight from top to bottom, as ((message number, place), (message number, place)), or None."""
+        if not self.marked or any(id(it) not in self.places for it, _ in self.marked):
+            return None
+        a, b = sorted((self.places[id(it)], n) for it, n in self.marked)
+        return (a, b) if a != b else None
+
+    def highlighted(self) -> str:
+        if not (s := self.span()):
+            return ""
+        (i, a), (j, b) = s
+        words = [(n, spoken(it)) for n, it in enumerate([*self.items, *(w["item"] for w in self.waiting)]) if i <= n <= j and it["role"] != "tool"]
+        return "\n\n".join(t[a if n == i else 0:b if n == j else None] for n, t in words)
+
+    def everything(self) -> str:
+        who = {"you": "You", "assistant": "Assistant"}
+        return "\n\n".join(f"{who[i['role']]}: {spoken(i)}" for i in self.items if i["role"] in who and i["text"].strip())
 
     def reply(self, option: str):
         if self.answer and not self.answer.done():
@@ -189,6 +348,16 @@ class Chat:
                     old.update(state="failed" if bad else "done", output=e.get("output", "")[:400])
                     if shot := re.search(r"Picture: (.+?\.png)", e.get("output", "")):
                         old["picture"] = shot[1]
+            elif t == "context":
+                self.context[self.running] = [e["used"], e["most"] or self.context.get(self.running, [0, None])[1]]
+            elif t == "thread":
+                self.threads[self.running] = e["id"]
+            elif t == "ready":
+                self.ready = True
+                self._tell()
+            elif t == "heard":
+                if w := next((w for w in self.waiting if w["id"] == e["id"]), None):
+                    self._heard(w)
             elif t == "ask":
                 self.asking = e["ask"]
             elif t == "error":
@@ -196,9 +365,12 @@ class Chat:
             elif t == "status":
                 self.status[e["id"]] = e["status"]
             elif t == "end":
-                self.busy, self.asking = False, None
+                self.busy, self.ready, self.asking = False, False, None
+                view.hold(self.root, False)
+                self._halt()
                 if e.get("thread"):
                     self.threads[e["provider"]] = e["thread"]
+                self._left_over()
                 self.save()
 
 
@@ -238,13 +410,29 @@ def wrap(text, width, size) -> list[str]:
     return out
 
 
+@functools.lru_cache(maxsize=1500)
+def starts(text, width, size) -> list[int]:
+    """Where each wrapped row begins in the text it came from."""
+    out, n = [], 0
+    for row in wrap(text, width, size):
+        n = text.index(row, n)
+        out.append(n)
+        n += len(row)
+    return out
+
+
+def spoken(it) -> str:
+    return plain(it["text"].strip())
+
+
 LINK = re.compile(r"!?\[([^\]\n]+)\]\(<?((?:[^()\n]|\([^()\n]*\))+?)>?\)")
 
 
 def about() -> str:
     from . import motion
     broken = (motion.film() or {}).get("pieces", {}) if any(t.startswith("fragment:") for t in S.selected) else {}
-    names = [broken[k]["name"] if (k := t.partition(":")[2]) in broken else k for t in S.selected]
+    whole, rest = view.whole_groups(S.data, [t[10:] for t in S.selected if t.startswith("component:")])
+    names = whole + [pad.label(t) or (broken[k]["name"] if (k := t.partition(":")[2]) in broken else k) for t in S.selected if not t.startswith("component:") or t[10:] in rest]
     return ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
 
 
@@ -268,9 +456,9 @@ def plain(md: str) -> str:
 
 TOOLS = {"atlas_get": "Read the design", "atlas_apply": "Changed the design", "atlas_check": "Checked the rules", "atlas_render": "Looked at a drawing", "atlas_library": "Searched devices", "atlas_import": "Imported a part", "atlas_import_design": "Imported a design",
          "atlas_commands": "Read the commands", "atlas_guide": "Read the guide", "atlas_solve": "Solved the circuit", "atlas_simulate": "Simulated over time", "atlas_motion": "Simulated how it moves", "atlas_frequency": "Tested the frequencies", "atlas_analyse": "Analysed the circuit", "atlas_measure": "Measured", "atlas_connectors": "Read connectors",
-         "atlas_undo": "Undid a change", "atlas_rules": "Read the rules", "atlas_screen": "Looked at your screen", "atlas_show": "Changed what you see",
+         "atlas_undo": "Undid a change", "atlas_history": "Looked through the versions", "atlas_restore": "Went back to a version", "atlas_name_version": "Named a version", "atlas_rules": "Read the rules", "atlas_screen": "Looked at your screen", "atlas_show": "Changed what you see",
          "ToolSearch": "Got its tools ready", "Glob": "Looked for files", "Grep": "Searched the files", "Read": "Read a file", "Write": "Wrote a file", "Edit": "Edited a file",
-         "atlas_look": "Moved your view", "Bash": "Ran a command", "PowerShell": "Ran a command", "WebSearch": "Searched the web", "WebFetch": "Read a web page"}
+         "atlas_look": "Moved your view", "Bash": "Ran a command", "PowerShell": "Ran a command", "WebSearch": "Searched the web", "WebFetch": "Read a web page", "compact": "Summed up the older messages"}
 
 
 QUIET = {"ToolSearch", "Glob", "Grep", "atlas_guide", "atlas_commands", "atlas_screen", "atlas_get", "atlas_library", "atlas_connectors", "atlas_rules"}
@@ -282,7 +470,8 @@ def draw(region):
     W, H = region.width, region.height
     gpu2d.box(region, 0, 0, W, H, BG)
     size, lead, pad = 13 * k, 19 * k, 14 * k
-    C.buttons = []
+    C.buttons, C.lines = [], []
+    C.places = {id(it): n for n, it in enumerate([*C.items, *(w["item"] for w in C.waiting)])}
     lines = wrap(C.input or "", W - 4 * pad, size) if C.input else [""]
     shown = lines[-6:]
     box_h = max(1, len(shown)) * lead + 1.3 * pad
@@ -293,18 +482,25 @@ def draw(region):
         y = _ask(region, y, W, pad, size, lead, k)
     top = y
     y -= C.offset
+    for w in reversed(C.waiting):
+        y = _item(region, w["item"], y, W, pad, size, lead, top, k)
     if C.busy:
         n = int(time.time() * 2.5) % 4
         gpu2d.draw_text(pad, y, f"Working{'.' * n}  {time.time() - C.started:.0f} s", size, SOFT)
         y += lead * 1.4
-    for it in reversed(C.items):
-        key = W, k, len(it.get("text", "")), it.get("state"), it.get("picture")
+    for run in reversed(runs(C.items)):
+        it = run[0]
+        key = W, k, it.get("id") in C.opened, *((len(i.get("text", "")), i.get("state"), i.get("picture")) for i in run)
         known, high = C.sizes.get(id(it), (None, 0))
         if known != key or y <= H and y + high >= top:
-            end = _item(region, it, y, W, pad, size, lead, top, k)
+            end = _steps(region, run, y, W, pad, size, lead, top, k) if it["role"] == "tool" else _item(region, it, y, W, pad, size, lead, top, k)
             C.sizes[id(it)] = key, high = key, end - y
         y += high
     before, C.height, C.room = C.height, y + C.offset - top, H - top - 12 * k
+    if C.hold:
+        C.hold = False
+        slide(C.offset + C.height - before)
+        return draw(region)
     if C.offset:
         slide(C.offset + max(0, C.height - before) if C.busy else C.offset)
     if not C.items:
@@ -312,7 +508,9 @@ def draw(region):
     gpu2d.box(region, 0, 0, W, top - 6 * k, BG)
     if C.asking:
         _ask(region, above, W, pad, size, lead, k)
+    C.lines = [r for r in C.lines if top - 6 * k < r[1] < H]
     _scrollbar(region, W, H, top, k)
+    _copy_button(region, W, H, top, k)
     x, y = pad, base + lead
     for i, path in enumerate(C.pictures):
         if got := gpu2d.picture(path, int(48 * k)):
@@ -324,14 +522,22 @@ def draw(region):
     w = blf_width("+ Picture", size * .92)
     gpu2d.draw_text(W - pad - w, base - 2 * k, "+ Picture", size * .92, SKY)
     C.buttons.append(((W - pad - w - 6 * k, base - 8 * k, W - pad + 6 * k, base + lead - 6 * k), "attach"))
+    left = W - 3 * pad - w
+    if full := C.context.get(S.opts.provider):
+        left -= _meter(region, W - 2 * pad - w, base - 2 * k, full, size * .92, k) + pad
     if S.selected:
-        gpu2d.draw_text(pad, base - 2 * k, _cut(f"Selected: {about()}", W - 3 * pad - w, size * .92), size * .92, SKY)
+        gpu2d.draw_text(pad, base - 2 * k, _cut(f"Selected: {about()}", left, size * .92), size * .92, SKY)
     gpu2d.box(region, pad, 12 * k, W - 2 * pad, box_h, CARD, BLUE if C.focus else LINE, 8 * k, 1.4 if C.focus else 1)
     C.buttons.append(((pad, 12 * k, W - pad, 12 * k + box_h), "input"))
     ty = 12 * k + box_h - .65 * pad - size * .85
     if not C.input and not C.focus:
-        gpu2d.draw_text(2 * pad, ty, wrap("Ask for a circuit, a part, a change…", W - 4 * pad, size)[0], size, SOFT)
+        gpu2d.draw_text(2 * pad, ty, wrap("Enter queues, Ctrl Enter steers" if C.busy else "Ask for a circuit, a part, a change…", W - 4 * pad, size)[0], size, SOFT)
+    a, b = C.picked()
+    begins = starts(C.input, W - 4 * pad, size)[-6:] if a != b else []
     for i, t in enumerate(shown):
+        if begins and (x0 := max(a - begins[i], 0)) < (x1 := min(b - begins[i], len(t))):
+            left = 2 * pad + blf_width(t[:x0], size)
+            gpu2d.box(region, left, ty - i * lead - size * .3, 2 * pad + blf_width(t[:x1], size) - left, size * 1.4, (*BLUE[:3], .5))
         gpu2d.draw_text(2 * pad, ty - i * lead, t, size, INK)
     if C.focus and int(time.time() * 2) % 2 == 0:
         head = wrap(C.input[:C.cursor], W - 4 * pad, size) if C.cursor else [""]
@@ -345,6 +551,16 @@ def draw(region):
 def blf_width(text, size):
     blf.size(0, size)
     return blf.dimensions(0, text)[0]
+
+
+def _meter(region, right, y, full, size, k) -> float:
+    """How full the conversation is, ending at right. Returns its width."""
+    part = min(full[0] / full[1], 1) if full[1] else 0
+    words = f"{part:.0%} full" if full[1] else f"{full[0] / 1000:.0f}k"
+    w = blf_width(words, size)
+    gpu2d.draw_text(right - w, y, words, size, AMBER if part > .8 else SOFT)
+    C.buttons.append(((right - w - 6 * k, y - 6 * k, right + 6 * k, y + size + 4 * k), "context"))
+    return w
 
 
 def _scrollbar(region, W, H, top, k):
@@ -364,6 +580,32 @@ def _scrollbar(region, W, H, top, k):
         C.buttons.insert(0, ((x, top + 4 * k, x + w, top + 28 * k), "newest"))
 
 
+def _copy_button(region, W, H, top, k):
+    span = C.span()
+    ends = [r for r in C.lines if span and (C.places[id(r[5])], r[4]) <= span[1]]
+    if not ends:
+        return
+    low = min(ends, key=lambda r: r[1])
+    w, h = 66 * k, 24 * k
+    x, y = W - w - 18 * k, min(max(low[1] - h - 6 * k, top + 4 * k), H - h - 4 * k)
+    gpu2d.box(region, x, y, w, h, BLUE, None, 12 * k)
+    gpu2d.draw_text(x + w / 2, y + h / 2, "Copied" if C.copied else "Copy", 12 * k, INK, "c", "c")
+    C.buttons.insert(0, ((x, y, x + w, y + h), "copy"))
+
+
+def _row(region, it, x, y, size, row, start, colour):
+    """One row of a message's words, highlighted where the person dragged over it."""
+    C.lines.append((x, y, size, row, start, it))
+    if span := C.span():
+        n = C.places[id(it)]
+        a = 0 if (n, start) >= span[0] else span[0][1] - start if n == span[0][0] else len(row)
+        b = len(row) if (n, start + len(row)) <= span[1] else span[1][1] - start if n == span[1][0] else 0
+        if 0 <= a < b:
+            x0 = x + blf_width(row[:a], size)
+            gpu2d.box(region, x0, y - size * .3, x + blf_width(row[:b], size) - x0, size * 1.4, (*BLUE[:3], .5))
+    gpu2d.draw_text(x, y, row, size, colour)
+
+
 def _welcome(H, W, pad, size, lead):
     y = H * .62
     gpu2d.draw_text(pad, y, "What are we building?", min(size * 1.7, (W - 2 * pad) / 11.5), INK)
@@ -373,23 +615,74 @@ def _welcome(H, W, pad, size, lead):
         y -= lead
 
 
+def runs(items) -> list[list[dict]]:
+    """The conversation with steps that follow each other put together."""
+    out = []
+    for it in items:
+        if out and it["role"] == out[-1][0]["role"] == "tool":
+            out[-1].append(it)
+        else:
+            out.append([it])
+    return out
+
+
+def _tool(it) -> str:
+    return it["name"].split("__")[-1]
+
+
+def _did(it) -> str:
+    name = _tool(it)
+    if name == "atlas_apply" and it["state"] == "failed":
+        return "A change was refused"
+    return TOOLS.get(name, name.replace("_", " ")) + {"failed": " (failed)", "stopped": " (stopped)"}.get(it["state"], "")
+
+
+def summary(steps) -> str:
+    """Steps in one line: how many, then each kind once."""
+    times = {}
+    for it in steps:
+        times[_did(it)] = times.get(_did(it), 0) + 1
+    return f"{len(steps)} steps: " + ", ".join(t[0].lower() + t[1:] + f" ×{c}" * (c > 1) for t, c in times.items())
+
+
+def _steps(region, run, y, W, pad, size, lead, floor, k):
+    """Steps done one after another: one line and small pictures, until the person unfolds them."""
+    steps = [it for it in run if _tool(it) not in QUIET or it["state"] != "done"]
+    past = [it for it in steps if it["state"] != "running"]
+    opened = run[0]["id"] in C.opened
+    if opened or len(past) < 2:
+        for it in reversed(steps):
+            y = _item(region, it, y, W, pad, size, lead, floor, k)
+    else:
+        for it in reversed(steps):
+            if it["state"] == "running":
+                y = _item(region, it, y, W, pad, size, lead, floor, k)
+        wide = W - 2 * pad - 16 * k
+        y = _pictures(region, [it["picture"] for it in past if it.get("picture")][-_across(wide, k):], pad + 16 * k, y, wide, floor, k)
+    if len(past) < 2:
+        return y
+    if y > floor - lead:
+        gpu2d.draw_text(pad, y, "▾" if opened else "▸", size * 1.5, BAD if past[-1]["state"] == "failed" else SOFT)
+        gpu2d.draw_text(pad + 16 * k, y, _cut(summary(past), W - 2 * pad - 16 * k, size * .95), size * .95, SOFT)
+        C.buttons.append(((pad, max(y - 5 * k, floor), W - pad, y + size + 3 * k), f"fold:{run[0]['id']}"))
+    return y + lead * 1.25
+
+
 def _item(region, it, y, W, pad, size, lead, floor, k):
     role = it["role"]
     if role == "tool":
-        name = it["name"].split("__")[-1]
+        name = _tool(it)
         if name in QUIET and it["state"] == "done":
             return y
-        c = {"running": AMBER, "done": OK, "failed": BAD}[it["state"]]
-        text = TOOLS.get(name, name.replace("_", " "))
+        c = {"running": AMBER, "done": OK, "failed": BAD, "stopped": SOFT}[it["state"]]
+        text = _did(it)
         extra = ""
         if name == "atlas_apply":
             m = re.findall(r'"do":\s*"(\w+)"', it.get("input", "")) or re.findall(r"'do': '(\w+)'", it.get("input", ""))
             extra = ", ".join(dict.fromkeys(x.replace("_", " ") for x in m))
-            if it["state"] == "failed":
-                text = "A change was refused"
         rows = wrap(it.get("output", ""), W - 3 * pad, size * .88)[:3] if it["state"] == "failed" else []
         if it.get("picture"):
-            y = _picture(region, it["picture"], pad + 16 * k, y, W - 2 * pad - 16 * k, floor, k)
+            y = _pictures(region, [it["picture"]], pad + 16 * k, y, W - 2 * pad - 16 * k, floor, k)
         for r in reversed(rows):
             gpu2d.draw_text(pad + 16 * k, y, r, size * .88, SOFT)
             y += lead * .9
@@ -398,34 +691,40 @@ def _item(region, it, y, W, pad, size, lead, floor, k):
         if extra:
             gpu2d.draw_text(pad + 24 * k + w, y, wrap(extra, W - 3 * pad - w, size * .88)[0], size * .88, fade_soft())
         return y + lead * 1.25
-    rows = wrap(plain(it["text"].strip()), W - (4 if role == "you" else 2) * pad, size)
+    shape = spoken(it), W - (4 if role == "you" else 2) * pad, size
+    rows = list(zip(wrap(*shape), starts(*shape)))
     if role == "you":
-        if it.get("about"):
-            gpu2d.draw_text(2 * pad, y, _cut(f"About {it['about']}", W - 4 * pad, size * .88), size * .88, SOFT)
+        state = it.get("state")
+        under = "Goes in at its next step" if state == "steering" and C.ready else "Queued" if state else f"About {it['about']}" if it.get("about") else ""
+        if state == "queued" and C.ready:
+            w = blf_width("Steer now", size * .88)
+            gpu2d.draw_text(W - 2 * pad - w, y, "Steer now", size * .88, SKY)
+            C.buttons.append(((W - 2 * pad - w - 6 * k, max(y - 5 * k, floor), W - 2 * pad + 6 * k, y + size + 3 * k), f"steer:{it['id']}"))
+        if under:
+            gpu2d.draw_text(2 * pad, y, _cut(under, W - 4 * pad, size * .88), size * .88, SOFT)
             y += lead * 1.1
-        for path in reversed(it.get("pictures", ())):
-            y = _picture(region, path, 2 * pad, y, (W - 4 * pad) * .7, floor, k)
+        y = _pictures(region, it.get("pictures", ()), 2 * pad, y, W - 4 * pad, floor, k)
         if not it["text"]:
             return y + 6 * k
         h = len(rows) * lead + pad * .9
         gpu2d.box(region, pad, y - 4 * k, W - 2 * pad, h, CARD, None, 8 * k)
         ty = y - 4 * k + h - pad * .45 - size
-        for r in rows:
-            gpu2d.draw_text(2 * pad, ty, r, size, INK)
+        for r, start in rows:
+            _row(region, it, 2 * pad, ty, size, r, start, INK)
             ty -= lead
         return y + h + 10 * k
     for words, target in reversed(links(it["text"]) if role == "assistant" else []):
         if _is_picture(target):
-            y = _picture(region, target, pad, y, W - 2 * pad, floor, k)
+            y = _pictures(region, [target], pad, y, W - 2 * pad, floor, k)
         elif y > floor - lead:
             w = gpu2d.draw_text(pad, y, _cut(f"Open {words}", W - 2 * pad, size), size, SKY)
             C.buttons.append(((pad, max(y - 4 * k, floor), pad + w, y + size), f"open:{target}"))
             y += lead
         else:
             y += lead
-    for r in reversed(rows):
+    for r, start in reversed(rows):
         if y > floor - lead:
-            gpu2d.draw_text(pad, y, r, size, BAD if role == "error" else INK)
+            _row(region, it, pad, y, size, r, start, BAD if role == "error" else INK)
         y += lead
     return y + 8 * k
 
@@ -435,17 +734,29 @@ def _cut(text, width, size) -> str:
     return rows[0] if len(rows) == 1 else rows[0].rstrip(", ") + "…"
 
 
-def _picture(region, path, x, y, width, floor, k):
-    """A picture in the conversation; click it to open it full size. Returns the height above it."""
-    got = gpu2d.picture(path, int(min(width, 420 * k)))
-    if got is None:
-        return y
-    texture, w, h = got
-    gpu2d.box(region, x - 1, y - 1, w + 2, h + 2, LINE)
-    gpu2d.draw_picture(texture, x, y, w, h)
-    if y + h > floor:
-        C.buttons.append(((x, max(y, floor), x + w, y + h), f"open:{path}"))
-    return y + h + 10 * k
+SMALL = 52
+
+
+def _across(width, k) -> int:
+    """How many small pictures fit beside each other."""
+    return max(1, int((width + 6 * k) // ((SMALL + 6) * k)))
+
+
+def _pictures(region, paths, x, y, width, floor, k):
+    """Small pictures in rows; click one to open it full size. Returns the height above them."""
+    n = _across(width, k)
+    got = [(p, *g) for p in paths if (g := gpu2d.picture(p, int(SMALL * k)))]
+    for i in reversed(range(0, len(got), n)):
+        row, left = got[i:i + n], x
+        high = max(h for *_, h in row)
+        for path, texture, w, h in row:
+            gpu2d.box(region, left - 1, y - 1, w + 2, h + 2, LINE)
+            gpu2d.draw_picture(texture, left, y, w, h)
+            if y + h > floor:
+                C.buttons.append(((left, max(y, floor), left + w, y + h), f"open:{path}"))
+            left += w + 6 * k
+        y += high + 8 * k
+    return y
 
 
 def fade_soft():
@@ -457,20 +768,25 @@ def _ask(region, y, W, pad, size, lead, k):
     q = C.asking
     detail = q["input"] if isinstance(q["input"], str) else json.dumps(q["input"], default=str)
     rows = wrap(str(q["title"]), W - 4 * pad, size)[:3] + wrap(detail, W - 4 * pad, size * .88)[:6]
-    h = len(rows) * lead + 44 * k
+    x, line, places = 2 * pad, 0, []
+    for name, does in [*((o["name"], f"ask:{o['id']}") for o in q["options"]), ("Allow everything", "permit:all")]:
+        blf.size(0, size)
+        w = blf.dimensions(0, name)[0] + 22 * k
+        if places and x + w > W - 2 * pad:
+            x, line = 2 * pad, line + 1
+        places.append((x, line, w, name, does))
+        x += w + 8 * k
+    h = len(rows) * lead + (44 + 33 * line) * k
     gpu2d.box(region, pad, y, W - 2 * pad, h, CARD, AMBER, 8 * k, 1.4)
     ty = y + h - lead
     for r in rows:
         gpu2d.draw_text(2 * pad, ty, r, size * .92, INK)
         ty -= lead
-    x = 2 * pad
-    for o in q["options"]:
-        blf.size(0, size)
-        w = blf.dimensions(0, o["name"])[0] + 22 * k
-        gpu2d.box(region, x, y + 9 * k, w, 25 * k, LINE, None, 5 * k)
-        gpu2d.draw_text(x + 11 * k, y + 17 * k, o["name"], size, INK)
-        C.buttons.append(((x, y + 9 * k, x + w, y + 34 * k), f"ask:{o['id']}"))
-        x += w + 8 * k
+    for x, at, w, name, does in places:
+        low = y + (9 + 33 * (line - at)) * k
+        gpu2d.box(region, x, low, w, 25 * k, LINE, None, 5 * k)
+        gpu2d.draw_text(x + 11 * k, low + 8 * k, name, size, INK)
+        C.buttons.append(((x, low, x + w, low + 25 * k), does))
     return y + h + 14 * k
 
 
@@ -490,21 +806,35 @@ class ATLAS_OT_chat_click(bpy.types.Operator):
         kind, _, what = (name or "").partition(":")
         if kind == "ask":
             C.reply(what)
+        elif kind == "permit":
+            S.opts.permit = what
         elif kind == "open":
             bpy.ops.wm.path_open(filepath=what) if _is_picture(what) else bpy.ops.wm.url_open(url=what)
         elif kind == "drop":
             C.pictures.pop(int(what))
+        elif kind == "context":
+            bpy.ops.atlas.chat_context("INVOKE_DEFAULT")
+        elif kind == "steer":
+            C.steer(what)
+        elif kind == "fold":
+            C.opened ^= {what}
+            C.hold = True
         elif kind == "newest":
             C.offset = 0
+        elif kind == "copy":
+            bpy.ops.atlas.chat_copy()
         elif kind == "bar":
             self.grab = event.mouse_y, C.offset
         self.area.tag_redraw()
 
     def invoke(self, context, event):
         name = self._hit(event)
-        self.area, self.region, self.grab = context.area, context.region, None
-        if name is None:
+        self.area, self.region, self.grab, self.marking = context.area, context.region, None, False
+        if name is None and not self._mark(event):
             return {"PASS_THROUGH"}
+        if name is None:
+            context.window_manager.modal_handler_add(self)
+            return {"RUNNING_MODAL"}
         if name == "attach":
             bpy.ops.atlas.chat_picture("INVOKE_DEFAULT")
             return {"FINISHED"}
@@ -513,14 +843,33 @@ class ATLAS_OT_chat_click(bpy.types.Operator):
             if not self.grab:
                 return {"FINISHED"}
         else:
-            C.focus, C.cursor = True, len(C.input)
+            C.focus, C.cursor, C.anchor = True, len(C.input), None
         context.window_manager.modal_handler_add(self)
         context.area.tag_redraw()
         return {"RUNNING_MODAL"}
 
+    def _mark(self, event) -> bool:
+        """Begin highlighting if the press is on a message's words. A press anywhere takes the last highlight off."""
+        spot = C.at(event.mouse_region_x, event.mouse_region_y, near=False)
+        self.marking = spot is not None
+        C.marked, C.copied = [spot, spot] if spot else None, False
+        self.area.tag_redraw()
+        return self.marking
+
     def modal(self, context, event):
         t, press = event.type, event.value == "PRESS"
-        s, c = C.input, C.cursor
+        s, c, (a, b) = C.input, C.cursor, C.picked()
+        if self.marking:
+            if t == "MOUSEMOVE" and C.marked:
+                y = event.mouse_y - self.region.y
+                if not 0 < y < self.region.height:
+                    scroll(1 if y > 0 else -1)
+                C.marked[1] = C.at(event.mouse_x - self.region.x, y) or C.marked[1]
+                self.area.tag_redraw()
+            elif t == "LEFTMOUSE" and event.value == "RELEASE":
+                self.marking = False
+                return {"RUNNING_MODAL"} if C.focus else {"FINISHED"}
+            return {"PASS_THROUGH"} if t in ("WHEELUPMOUSE", "WHEELDOWNMOUSE") else {"RUNNING_MODAL"}
         if self.grab:
             if t == "MOUSEMOVE":
                 slide(self.grab[1] + (event.mouse_y - self.grab[0]) * C.travel)
@@ -543,15 +892,26 @@ class ATLAS_OT_chat_click(bpy.types.Operator):
                 bpy.ops.atlas.chat_picture("INVOKE_DEFAULT")
                 return {"FINISHED"}
             if press:
+                C.anchor = None
+            if press and name is None:
+                self._mark(event)
+            elif press:
                 self._act(name, event)
+            return {"RUNNING_MODAL"}
+        if t == "RIGHTMOUSE" and press and inside:
+            bpy.ops.atlas.chat_menu("INVOKE_DEFAULT")
             return {"RUNNING_MODAL"}
         if not press:
             return {"RUNNING_MODAL"}
         if t in ("RET", "NUMPAD_ENTER") and not event.shift:
-            if C.send(s):
-                C.input, C.cursor = "", 0
+            if event.ctrl and not s.strip() and not C.pictures:
+                C.steer()
+            elif C.send(s, steer=event.ctrl):
+                C.input, C.cursor, C.anchor = "", 0, None
         elif t in ("RET", "NUMPAD_ENTER"):
-            C.input, C.cursor = s[:c] + "\n" + s[c:], c + 1
+            C.write("\n")
+        elif t in ("BACK_SPACE", "DEL") and a != b:
+            C.write("")
         elif t == "BACK_SPACE":
             n = len(s[:c].rstrip().rpartition(" ")[0]) if event.ctrl else c - 1
             if c:
@@ -559,18 +919,27 @@ class ATLAS_OT_chat_click(bpy.types.Operator):
         elif t == "DEL":
             C.input = s[:c] + s[c + 1:]
         elif t in ("LEFT_ARROW", "RIGHT_ARROW"):
-            C.cursor = max(0, min(len(s), c + (1 if t == "RIGHT_ARROW" else -1)))
+            C.go((a if t == "LEFT_ARROW" else b) if a != b and not event.shift else c + (1 if t == "RIGHT_ARROW" else -1), event.shift)
         elif t in ("PAGE_UP", "PAGE_DOWN"):
             slide(C.offset + C.room * (.9 if t == "PAGE_UP" else -.9))
         elif t in ("HOME", "END"):
-            C.cursor = 0 if t == "HOME" else len(s)
+            C.go(0 if t == "HOME" else len(s), event.shift)
+        elif t == "A" and event.ctrl:
+            C.anchor, C.cursor, C.marked = 0, len(s), None
+        elif t in ("C", "X") and event.ctrl:
+            if a != b:
+                context.window_manager.clipboard = s[a:b]
+                if t == "X":
+                    C.write("")
+            elif t == "C" and C.span():
+                bpy.ops.atlas.chat_copy()
         elif t == "V" and event.ctrl:
             clip = context.window_manager.clipboard
             if not clip:
                 C.paste()
-            C.input, C.cursor = s[:c] + clip + s[c:], c + len(clip)
+            C.write(clip)
         elif event.unicode and not event.ctrl and not event.alt:
-            C.input, C.cursor = s[:c] + event.unicode + s[c:], c + len(event.unicode)
+            C.write(event.unicode)
         self.area.tag_redraw()
         return {"RUNNING_MODAL"}
 
@@ -616,6 +985,73 @@ class ATLAS_OT_chat_paste(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ATLAS_OT_chat_copy(bpy.types.Operator):
+    """Copy words from the chat"""
+    bl_idname, bl_label, bl_options = "atlas.chat_copy", "Copy", {"INTERNAL"}
+    what: StringProperty(default="highlighted", options={"SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return view_of(context) == "chat"
+
+    def execute(self, context):
+        text = C.highlighted() if self.what == "highlighted" else C.everything() if self.what == "all" else spoken(C.items[int(self.what)])
+        if text:
+            context.window_manager.clipboard = text
+            self.report({"INFO"}, "Copied")
+            C.copied = self.what == "highlighted"
+            redraw()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_chat_menu(bpy.types.Operator):
+    """Copy from the chat"""
+    bl_idname, bl_label, bl_options = "atlas.chat_menu", "Chat menu", {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return view_of(context) == "chat"
+
+    def invoke(self, context, event):
+        spot = C.at(event.mouse_region_x, event.mouse_region_y, near=False)
+        n = next((i for i, it in enumerate(C.items) if spot and it is spot[0]), None)
+
+        def menu(popup, _):
+            if C.span():
+                popup.layout.operator("atlas.chat_copy", text="Copy", icon="COPYDOWN")
+            if n is not None:
+                popup.layout.operator("atlas.chat_copy", text="Copy this message").what = str(n)
+            popup.layout.operator("atlas.chat_copy", text="Copy the whole chat").what = "all"
+        if C.items:
+            context.window_manager.popup_menu(menu)
+        return {"FINISHED"}
+
+
+class ATLAS_OT_chat_context(bpy.types.Operator):
+    """Make room by putting the older messages into a summary. What you see here stays"""
+    bl_idname, bl_label, bl_options = "atlas.chat_context", "Compact it now", {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return not C.busy and S.opts.provider in C.threads
+
+    def invoke(self, context, event):
+        used, most = C.context[S.opts.provider]
+
+        def menu(popup, _):
+            popup.layout.label(text=f"{used:,} of {most:,} tokens" if most else f"{used:,} tokens")
+            popup.layout.label(text="When it's nearly full, older messages are summed up by themselves.")
+            popup.layout.operator_context = "EXEC_DEFAULT"
+            popup.layout.operator("atlas.chat_context", icon="FULLSCREEN_EXIT")
+        context.window_manager.popup_menu(menu, title="What the assistant remembers")
+        return {"FINISHED"}
+
+    def execute(self, context):
+        C.send(COMPACT)
+        redraw()
+        return {"FINISHED"}
+
+
 class ATLAS_FH_picture(bpy.types.FileHandler):
     bl_idname, bl_label, bl_import_operator = "ATLAS_FH_picture", "Add to your message", "atlas.chat_picture"
     bl_file_extensions = ";".join(TYPES)
@@ -635,7 +1071,7 @@ class ATLAS_OT_chat_stop(bpy.types.Operator):
 
 
 class ATLAS_OT_chat_new(bpy.types.Operator):
-    """Start a new conversation. The design stays as it is"""
+    """Start a new conversation. This one stays in the list of earlier chats, and the design stays as it is"""
     bl_idname, bl_label = "atlas.chat_new", "New chat"
 
     @classmethod
@@ -643,9 +1079,36 @@ class ATLAS_OT_chat_new(bpy.types.Operator):
         return not C.busy
 
     def execute(self, context):
-        C.items, C.threads, C.offset, C.sizes = [], {}, 0, {}
-        C.save()
+        C.switch()
+        redraw()
         return {"FINISHED"}
+
+
+class ATLAS_OT_chat_open(bpy.types.Operator):
+    """Go back to this conversation. The design stays as it is now"""
+    bl_idname, bl_label, bl_options = "atlas.chat_open", "Open chat", {"INTERNAL"}
+    chat: StringProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return not C.busy
+
+    def execute(self, context):
+        C.switch(self.chat)
+        redraw()
+        return {"FINISHED"}
+
+
+class ATLAS_MT_chats(bpy.types.Menu):
+    """Earlier chats about this design"""
+    bl_idname, bl_label = "ATLAS_MT_chats", "Earlier chats"
+
+    def draw(self, context):
+        old = C.earlier()
+        for i, title in old:
+            self.layout.operator("atlas.chat_open", text=title, translate=False).chat = i
+        if not old:
+            self.layout.label(text="No earlier chats yet")
 
 
 class ATLAS_OT_chat_refresh(bpy.types.Operator):
@@ -677,31 +1140,46 @@ def effort_items(self, context):
     return _e
 
 
+PERMITS = [("ask", "Ask me", "Wait for you before each command and each file it changes", "LOCKED", 0),
+           ("auto", "Check by itself", "Claude judges each step and doesn't take risky ones. ChatGPT works inside the design's folder. It seldom has to wait for you", "CHECKMARK", 1),
+           ("all", "Allow everything", "Nothing waits for you. It can run any command and change or delete any file on this computer", "UNLOCKED", 2)]
+
+
+def get_permit(_) -> int:
+    if not C.permit:
+        C.permit = settings().get("permit", "ask")
+    return next((p[4] for p in PERMITS if p[0] == C.permit), 0)
+
+
+def set_permit(_, n):
+    C.allow(PERMITS[n][0])
+
+
 def header(layout, context):
     o, st = S.opts, C.status.get(S.opts.provider)
-
-    def pick(name, width):
-        r = layout.row()
-        r.ui_units_x = width
-        r.prop(o, name, text="")
-
-    pick("provider", 3.6)
-    if st and st.get("available"):
-        pick("model", 6)
-        if len(effort_items(None, None)) > 1:
-            pick("effort", 3)
-    elif st:
-        layout.label(text="Not available", icon="ERROR")
-    else:
-        layout.label(text="Connecting…")
+    ready = st and st.get("available")
+    layout.operator("atlas.chat_new", text="", icon="ADD")      # first, so a narrow panel never cuts it off
+    layout.menu("ATLAS_MT_chats", text="", icon="TIME")
     if C.busy:
         layout.operator("atlas.chat_stop", text="", icon="PAUSE")
-    if st and not st.get("available"):
+    r = layout.row()
+    r.alert = o.permit == "all"
+    r.prop(o, "permit", icon_only=True)
+    picks = [("provider", 3.6)] + [("model", 6)] * bool(ready) + [("effort", 3)] * bool(ready and len(effort_items(None, None)) > 1)
+    room = context.region.width / (20 * context.preferences.system.ui_scale) - 5.6 - C.busy * 1.2
+    fit = min(1, room / sum(w for _, w in picks))
+    for name, width in picks:
+        r = layout.row()
+        r.ui_units_x = width * fit
+        r.prop(o, name, text="")
+    if not st:
+        layout.label(text="Connecting…")
+    elif not ready:
+        layout.label(text="Not available", icon="ERROR")
         layout.operator("atlas.chat_refresh", text="", icon="FILE_REFRESH")
-    layout.operator("atlas.chat_new", text="", icon="ADD")
 
 
-CLASSES = (ATLAS_OT_chat_click, ATLAS_OT_chat_picture, ATLAS_OT_chat_paste, ATLAS_FH_picture, ATLAS_OT_chat_stop, ATLAS_OT_chat_new, ATLAS_OT_chat_refresh)
+CLASSES = (ATLAS_OT_chat_click, ATLAS_OT_chat_picture, ATLAS_OT_chat_paste, ATLAS_OT_chat_copy, ATLAS_OT_chat_menu, ATLAS_OT_chat_context, ATLAS_FH_picture, ATLAS_OT_chat_stop, ATLAS_OT_chat_new, ATLAS_OT_chat_open, ATLAS_MT_chats, ATLAS_OT_chat_refresh)
 _keys: list = []
 
 
@@ -714,6 +1192,8 @@ def register():
         _keys.append((km, km.keymap_items.new("atlas.chat_click", "LEFTMOUSE", "PRESS", head=True)))
         km = kc.keymaps.new(name="Node Editor", space_type="NODE_EDITOR")
         _keys.append((km, km.keymap_items.new("atlas.chat_paste", "V", "PRESS", ctrl=True, head=True)))
+        _keys.append((km, km.keymap_items.new("atlas.chat_copy", "C", "PRESS", ctrl=True, head=True)))
+        _keys.append((km, km.keymap_items.new("atlas.chat_menu", "RIGHTMOUSE", "PRESS", head=True)))
 
 
 def unregister():

@@ -114,6 +114,14 @@ class Drawing:
                 spans.setdefault(h.tag, []).extend(h.pts)
         return [t for t, pts in spans.items() if all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in pts)]
 
+    def lost(self, x0, y0, x1, y1, small) -> bool:
+        """Whether nothing in it is between these corners, or all of it is smaller than this."""
+        spans = [[f(p[i] for p in h.pts) for f, i in ((min, 0), (min, 1), (max, 0), (max, 1))] for h in self.hits if h.pts]
+        if not spans:
+            return False
+        a, b, c, d = (f(s) for f, s in zip((min, min, max, max), zip(*spans)))
+        return max(c - a, d - b) < small or not any(a <= x1 and c >= x0 and b <= y1 and d >= y0 for a, b, c, d in spans)
+
     def box(self, tags=None):
         if tags is None and self.extent:
             return self.extent

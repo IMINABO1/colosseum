@@ -183,6 +183,7 @@ def sweep(ctx):
     """Moves each joint through its limits, or as far as it can go if it has none, and looks for collisions."""
     m = ctx.model
     rest = {frozenset((o["a"], o["b"])) for o in m.overlaps(exact=False)}
+    still = _Still(m)
     for j in m.joints.values():
         if j.type not in ("revolute", "slider", "cylindrical"):
             continue
@@ -193,7 +194,7 @@ def sweep(ctx):
         if lim and not lim[0] <= j.value <= lim[1]:
             yield found(f"{j.id} is posed at {j.value:g}{unit}, outside its limits {lim[0]:g} to {lim[1]:g}{unit}.", "Change its position or its limits.",
                         severity=WARNING, title="Posed outside its limits", measured=j.value, joints=[j.id])
-        hits = _collisions(m, j, carried, rest, lim)
+        hits = _collisions(m, j, carried, rest, lim, still)
         if not hits:
             continue
         v, a, b = min(hits, key=lambda h: abs(h[0] - j.value))
@@ -203,7 +204,40 @@ def sweep(ctx):
                     measured=round(v, 1), unit=unit.strip(), joints=[j.id], parts=[a, b])
 
 
-def _collisions(m, j, carried, rest, lim) -> list[tuple[float, str, str]]:
+class _Still:
+    """The parts where they are now. Every joint starts from there, so what is between two parts is measured once for all of them."""
+
+    def __init__(self, m):
+        self.mesh = {k: c.mesh.transform(_mat(c.loc)) for k, c in m.components.items() if c.placed}
+        self.box = {k: mesh.bounding_box() for k, mesh in self.mesh.items()}
+        self.points = {k: mesh.to_mesh().vert_properties[:, :3] for k, mesh in self.mesh.items()}
+        self.area = {k: mesh.surface_area() for k, mesh in self.mesh.items()}
+        self._between: dict = {}
+
+    def between(self, a, b) -> tuple[float, float]:
+        """The volume they share, and the least distance between them, or a little less."""
+        key = frozenset((a, b))
+        if key not in self._between:
+            self._between[key] = _shared(self.mesh[a], self.box[a], self.mesh[b], self.box[b]), _distance(self.mesh[a], self.box[a], self.mesh[b], self.box[b])
+        return self._between[key]
+
+
+def _shared(a, box_a, b, box_b) -> float:
+    return (a ^ b).volume() if _touch(box_a, box_b) else 0.0
+
+
+def _distance(a, box_a, b, box_b) -> float:
+    gap = math.sqrt(sum(max(box_a[i] - box_b[i + 3], box_b[i] - box_a[i + 3], 0) ** 2 for i in range(3)))
+    if gap >= 5:
+        return gap
+    # The time this takes grows steeply with how far it looks, and parts that move against each other are close.
+    for reach in (.5, 2, 6, 20):
+        if reach > gap and (near := a.min_gap(b, reach)) < reach:
+            return max(gap, near)
+    return 20.0
+
+
+def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str]]:
     """The first collision each way from where the joint is now: (joint value, moving part, what it hits).
 
     Two parts a distance g apart can't meet before one of them has moved g, so each step can be that long and nothing
@@ -211,11 +245,18 @@ def _collisions(m, j, carried, rest, lim) -> list[tuple[float, str, str]]:
     place, axis = m.motion(j, carried)
     origin, along = axis[:, 3], axis[:, 2]
     turn = j.type == "revolute"
-    here = {k: c.mesh.transform(_mat(c.loc)) for k, c in m.components.items() if c.placed}
-    points = {k: mesh.to_mesh().vert_properties[:, :3] for k, mesh in here.items()}
-    span = {k: ((p - origin) @ along) for k, p in points.items()}
-    radius = {k: float(np.linalg.norm((p - origin) - np.outer(span[k], along), axis=1).max()) for k, p in points.items()}
-    fixed = [k for k in here if k not in carried]
+    along_axis = {k: ((p - origin) @ along) for k, p in still.points.items()}
+    radius = {k: float(np.linalg.norm((p - origin) - np.outer(along_axis[k], along), axis=1).max()) for k, p in still.points.items()}
+    span = {k: (float(s.min()), float(s.max())) for k, s in along_axis.items()}
+    fixed = [k for k in still.mesh if k not in carried]
+    moved: dict = {}
+
+    def at(a, v):
+        if (a, v) not in moved:
+            mesh = still.mesh[a].transform(place(v))
+            moved[a, v] = mesh, mesh.bounding_box()
+        return moved[a, v]
+
     start = min(max(j.value, lim[0]), lim[1]) if lim else j.value
     out = []
     for way in (1, -1):
@@ -225,17 +266,17 @@ def _collisions(m, j, carried, rest, lim) -> list[tuple[float, str, str]]:
                 if frozenset((a, b)) in rest:
                     continue
                 if turn:
-                    if span[a].min() > span[b].max() or span[b].min() > span[a].max():
+                    if span[a][0] > span[b][1] or span[b][0] > span[a][1]:
                         continue
                     per_mm, end = math.degrees(1 / max(min(radius[a], radius[b]), .5)), start + way * 360
                 else:
                     per_mm = 1.0
-                    end = start + way * max(0.0, (span[b].max() - span[a].min()) if way > 0 else (span[a].max() - span[b].min()))
+                    end = start + way * max(0.0, (span[b][1] - span[a][0]) if way > 0 else (span[a][1] - span[b][0]))
                 if lim:
                     end = lim[1] if way > 0 else lim[0]
                 if best:
                     end = max(end, best[0]) if way < 0 else min(end, best[0])
-                v = _first_touch(here[a], here[b], place, start, end, way, per_mm)
+                v = _first_touch(still, a, b, at, j.value, start, end, way, per_mm)
                 if v is not None:
                     best = (v, a, b)
         if best and best[0] not in [h[0] for h in out]:
@@ -243,21 +284,19 @@ def _collisions(m, j, carried, rest, lim) -> list[tuple[float, str, str]]:
     return out
 
 
-def _first_touch(a, b, place, start, end, way, per_mm):
-    solid = .1 + 1e-4 * min(a.surface_area(), b.surface_area())
-    box, v = b.bounding_box(), start
+def _first_touch(still, a, b, at, now, start, end, way, per_mm):
+    solid, v = .1 + 1e-4 * min(still.area[a], still.area[b]), start
     while True:
-        now = a.transform(place(v))
-        gap = 0.0
-        if _touch(now.bounding_box(), box):
-            if (now ^ b).volume() > solid:
-                return v
+        left = (end - v) * way
+        if v == now:
+            shared, gap = still.between(a, b)
         else:
-            mine = now.bounding_box()
-            gap = math.sqrt(sum(max(mine[i] - box[i + 3], box[i] - mine[i + 3], 0) ** 2 for i in range(3)))
-        if gap < 5:
-            gap = max(gap, now.min_gap(b, 20))
-        if (end - v) * way <= 1e-9:
+            mesh, box = at(a, v)
+            shared = _shared(mesh, box, still.mesh[b], still.box[b])
+            gap = _distance(mesh, box, still.mesh[b], still.box[b]) if shared <= solid and left > 1e-9 else 0.0
+        if shared > solid:
+            return v
+        if left <= 1e-9 or gap * per_mm > left + 1e-6:      # there, or too far apart to meet on the way
             return None
         v += way * max(gap, .5) * per_mm
         if (v - end) * way > 0:
@@ -367,7 +406,8 @@ def assemblable(ctx):
     m = ctx.model
     if len(m.components) < 2 or m.floating or m.part_errors or m.joint_errors or any(o["volume"] > .05 for o in m.overlaps()):
         return
-    m.order = m.removal_order()
+    if m.order is None:
+        m.order = m.removal_order()
     if m.stuck:
         yield found(f"There is no straight path to insert {', '.join(m.stuck[:6])}: other parts are in the way.",
                     "Split a part, open one side, or change the direction it goes in.", parts=m.stuck)

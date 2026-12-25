@@ -1,6 +1,6 @@
 """Signed-in agent CLIs (Claude Agent SDK, codex app-server, agy acp) with the Atlas MCP server attached.
 
-Approval requests are never answered here: they always go to the user.
+Approval requests are never granted here: they go to the chat, except what guard.py turns down.
 """
 from __future__ import annotations
 
@@ -11,8 +11,11 @@ import json
 import os
 import shutil
 import sys
+import uuid
 from pathlib import Path
 from typing import Awaitable, Callable
+
+from .guard import strays, wants_video
 
 Emit = Callable[[dict], Awaitable[None]]
 Ask = Callable[[dict], Awaitable[str]]
@@ -71,16 +74,24 @@ def _encoded(path: str) -> tuple[str, str]:
     return "image/png" if path.endswith(".png") else "image/jpeg", base64.b64encode(Path(path).read_bytes()).decode()
 
 
-async def _with_pictures(prompt: str, paths: list[str]):
+async def _with_pictures(prompt: str, paths: list[str], id: str):
     """One message for Claude with its pictures ahead of the words."""
     shots = [{"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}} for kind, data in map(_encoded, paths)]
-    yield {"type": "user", "message": {"role": "user", "content": [*shots, {"type": "text", "text": prompt}]}, "parent_tool_use_id": None}
+    yield {"type": "user", "uuid": id, "message": {"role": "user", "content": [*shots, {"type": "text", "text": prompt}]}, "parent_tool_use_id": None}
 
 
 def _tool_text(content) -> str:
     if isinstance(content, list):
         return "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
     return content if isinstance(content, str) else ""
+
+
+def allows(options: list[dict]) -> str | None:
+    """The answer that lets it do this one thing."""
+    return next((o["id"] for o in options if o.get("kind") == "allow_once" or o["id"] in ("allow", "accept")), None)
+
+
+COMPACT = "/compact"      # sent on its own, this sums up the older messages
 
 
 class Provider:
@@ -90,6 +101,7 @@ class Provider:
 
     def __init__(self, project_root: Path):
         self.root = project_root
+        self.video = False      # whether the person asked for a video in this task
         self._status: dict | None = None
 
     async def status(self, refresh: bool = False) -> dict:
@@ -105,7 +117,12 @@ class Provider:
         raise NotImplementedError
 
     async def run(self, prompt: str, opts: dict, thread: str | None, emit: Emit, ask: Ask) -> str | None:
+        """Emits "ready" once tell() can add to the task, and "heard" with a message's id when the assistant has read it.
+        One that is never heard came too late, and is the caller's to send again."""
         raise NotImplementedError
+
+    async def tell(self, id: str, prompt: str, pictures: list[str]):
+        """Add a message to the task that is running."""
 
     async def stop(self):
         pass
@@ -117,10 +134,13 @@ class Claude(Provider):
     def __init__(self, root):
         super().__init__(root)
         self.client = None
+        self.unheard: set[str] = set()
+        self.stopped = False
 
     def _options(self, **kw):
         from claude_agent_sdk import ClaudeAgentOptions
-        return ClaudeAgentOptions(cli_path=find_claude(), cwd=str(self.root), **kw)
+        # One picture comes back twice in a message, and goes over the usual limit of 1 MB.
+        return ClaudeAgentOptions(cli_path=find_claude(), cwd=str(self.root), max_buffer_size=64 * 1024 * 1024, **kw)
 
     async def probe(self) -> dict:
         from claude_agent_sdk import ClaudeSDKClient
@@ -132,7 +152,7 @@ class Claude(Provider):
             info = await c.get_server_info()
         acct = info.get("account") or {}
         return {"available": True, "account": acct.get("subscriptionType") or acct.get("apiProvider"), "models": self._models(info),
-                "modes": [{"id": "default", "name": "Ask before edits"}, {"id": "acceptEdits", "name": "Auto-accept edits"}]}
+                "modes": [{"id": "default", "name": "Ask before edits"}, {"id": "auto", "name": "Claude checks each step itself"}]}
 
     @staticmethod
     def _models(info: dict) -> list[dict]:
@@ -145,7 +165,7 @@ class Claude(Provider):
         return out
 
     async def run(self, prompt, opts, thread, emit, ask):
-        from claude_agent_sdk import (AssistantMessage, ClaudeSDKClient, PermissionResultAllow, PermissionResultDeny,
+        from claude_agent_sdk import (AssistantMessage, ClaudeSDKClient, HookMatcher, PermissionResultAllow, PermissionResultDeny,
                                       ResultMessage, StreamEvent, SystemMessage, ToolResultBlock, ToolUseBlock,
                                       UserMessage)
 
@@ -156,22 +176,58 @@ class Claude(Provider):
                 return PermissionResultAllow(updated_input=tool_input)
             return PermissionResultDeny(message="The user declined this action in Atlas.")
 
-        kw = dict(mcp_servers={"atlas": {"type": "stdio", **atlas_server(self.root)}}, strict_mcp_config=True,
-                  allowed_tools=["mcp__atlas__*", "Read", "Glob", "Grep"], include_partial_messages=True,
+        async def stay(call, _id, _context):
+            """Asked before every tool, also those that need no permission."""
+            why = strays(call["tool_name"], call["tool_input"], self.video)
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}} if why else {}
+
+        self.video = wants_video(prompt)
+        kw = dict(hooks={"PreToolUse": [HookMatcher(hooks=[stay])]}, mcp_servers={"atlas": {"type": "stdio", **atlas_server(self.root)}}, strict_mcp_config=True,
+                  allowed_tools=["mcp__atlas__*", "Read", "Glob", "Grep", "WebSearch"], include_partial_messages=True,
                   permission_mode=opts.get("mode") or "default", can_use_tool=can_use_tool,
-                  setting_sources=["project"], resume=thread or None)
+                  setting_sources=["project"], resume=thread or None, extra_args={"replay-user-messages": None})
         if opts.get("model") and opts["model"] != "default":
             kw["model"] = opts["model"]
         if opts.get("effort"):
             kw["effort"] = opts["effort"]
         session = thread
         names: dict[str, str] = {}
+        first, answered = str(uuid.uuid4()), False
+        self.unheard, self.stopped = {first}, False
+        shrinking = 0
+
+        async def room():
+            """Say how full the conversation is."""
+            try:
+                u = await asyncio.wait_for(client.get_context_usage(), 8)
+                await emit({"type": "context", "used": u["totalTokens"], "most": None if prompt == COMPACT else u.get("autoCompactThreshold") or u["rawMaxTokens"]})     # compacting has a limit of its own
+            except Exception:
+                pass        # an older Claude Code can't say
+
         async with ClaudeSDKClient(self._options(**kw)) as client:
+            await client.query(_with_pictures(prompt, opts.get("pictures", ()), first))
             self.client = client
-            await client.query(_with_pictures(prompt, opts["pictures"]) if opts.get("pictures") else prompt)
-            async for msg in client.receive_response():
-                if isinstance(msg, SystemMessage) and msg.subtype == "init":
+            await emit({"type": "ready"})
+            stream = client.receive_messages()
+            while True:
+                try:
+                    # After an answer, what was added too late for it starts another by itself, and at once.
+                    msg = await asyncio.wait_for(anext(stream), 10 if answered else None)
+                except (StopAsyncIteration, asyncio.TimeoutError):
+                    break
+                answered = False
+                if isinstance(msg, UserMessage) and msg.uuid in self.unheard:
+                    self.unheard.discard(msg.uuid)
+                    await emit({"type": "heard", "id": msg.uuid})
+                elif isinstance(msg, SystemMessage) and msg.subtype == "init":
                     session = msg.data.get("session_id", session)
+                    await emit({"type": "thread", "id": session})
+                elif isinstance(msg, SystemMessage) and msg.subtype == "status" and msg.data.get("status") == "compacting":
+                    shrinking += 1
+                    await emit({"type": "tool", "id": f"{first}-{shrinking}", "name": "compact", "input": ""})
+                elif isinstance(msg, SystemMessage) and msg.subtype == "compact_boundary":
+                    await emit({"type": "tool_done", "id": f"{first}-{shrinking}", "name": "compact", "ok": True, "output": ""})
+                    await room()
                 elif isinstance(msg, StreamEvent) and msg.parent_tool_use_id is None:
                     ev = msg.event
                     if ev.get("type") == "content_block_delta":
@@ -203,11 +259,22 @@ class Claude(Provider):
                                 "seconds": round((msg.duration_ms or 0) / 1000, 1)})
                     if msg.is_error:
                         await emit({"type": "error", "message": msg.result or msg.subtype})
-        self.client = None
+                    await room()
+                    if self.stopped or not self.unheard or first in self.unheard:
+                        break
+                    answered = True
+            self.client = None
         return session
+
+    async def tell(self, id, prompt, pictures):
+        if self.client:
+            self.video = self.video or wants_video(prompt)
+            self.unheard.add(id)
+            await self.client.query(_with_pictures(prompt, pictures, id))
 
     async def stop(self):
         if self.client:
+            self.stopped = True
             await self.client.interrupt()
 
 
@@ -335,22 +402,30 @@ class Codex(Provider):
             if not cursor:
                 break
         return {"available": True, "account": "ChatGPT", "models": models,
-                "modes": [{"id": "untrusted", "name": "Ask before edits"}, {"id": "auto", "name": "Auto-edit in project"}]}
+                "modes": [{"id": "untrusted", "name": "Ask before edits"}, {"id": "auto", "name": "Works inside the design's folder"}]}
 
     async def _notify(self, method, p):
         if not self.emit:
             return
         item = p.get("item") or {}
-        if method == "item/agentMessage/delta":
+        if item.get("type") == "contextCompaction":
+            start = {"type": "tool", "id": item["id"], "name": "compact", "input": ""}
+            await self.emit(start if method == "item/started" else {**start, "type": "tool_done", "ok": True, "output": ""})
+        elif method == "thread/tokenUsage/updated":
+            u = p["tokenUsage"]
+            await self.emit({"type": "context", "used": u["last"]["totalTokens"], "most": u.get("modelContextWindow")})
+        elif method == "item/agentMessage/delta":
             await self.emit({"type": "text", "text": p.get("delta", "")})
         elif method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
             await self.emit({"type": "thinking", "text": p.get("delta", "")})
-        elif method == "item/started" and item.get("type") in ("mcpToolCall", "commandExecution", "fileChange"):
+        elif method == "item/started" and item.get("type") in ("mcpToolCall", "commandExecution", "fileChange", "webSearch"):
             name = (item.get("tool") if item["type"] == "mcpToolCall" else
-                    "shell" if item["type"] == "commandExecution" else "edit files")
+                    {"commandExecution": "shell", "webSearch": "WebSearch"}.get(item["type"], "edit files"))
             self.items[item.get("id")] = name
-            detail = item.get("arguments") or item.get("command") or item.get("changes")
+            detail = item.get("arguments") or item.get("command") or item.get("changes") or item.get("query") or ""
             await self.emit({"type": "tool", "id": item.get("id"), "name": name, "input": _short(detail, 600)})
+        elif method == "item/started" and item.get("type") == "userMessage" and item.get("clientId"):
+            await self.emit({"type": "heard", "id": item["clientId"]})
         elif method == "item/completed" and item.get("id") in self.items:
             out = item.get("result") or item.get("aggregatedOutput") or item.get("error") or ""
             ok = not item.get("error") and item.get("status") not in ("failed", "declined")
@@ -372,6 +447,9 @@ class Codex(Provider):
     async def _request(self, method, p):
         if method.endswith("requestApproval") and self.ask:
             what = p.get("command") or p.get("reason") or p.get("changes") or p
+            if why := strays(method, [p.get("command"), p.get("changes")], self.video):
+                asyncio.create_task(self._steer(str(uuid.uuid4()), why, []))      # a refusal can't carry its reason
+                return {"decision": "denied" if method in ("execCommandApproval", "applyPatchApproval") else "decline"}
             answer = await self.ask({"tool": method.split("/")[1] if "/" in method else method, "input": what,
                                      "title": p.get("reason") or "Codex wants to run this",
                                      "options": [{"id": "accept", "name": "Allow"},
@@ -384,7 +462,7 @@ class Codex(Provider):
 
     async def run(self, prompt, opts, thread, emit, ask):
         await self._ensure()
-        self.emit, self.ask = emit, ask
+        self.emit, self.ask, self.video = emit, ask, wants_video(prompt)
         model = opts.get("model") if opts.get("model") not in (None, "", "default") else None
         server = atlas_server(self.root)
         cfg = {"mcp_servers.atlas": {**server, "default_tools_approval_mode": "approve"}}
@@ -394,9 +472,15 @@ class Codex(Provider):
         elif not thread:
             r = await self.rpc.call("thread/start", {"cwd": str(self.root), "model": model, "config": cfg})
             self.thread_id = r["thread"]["id"]
+        if prompt == COMPACT:
+            self.turn_done = asyncio.get_running_loop().create_future()
+            await self.rpc.call("thread/compact/start", {"threadId": self.thread_id})
+            await self.turn_done
+            self.emit = self.ask = None
+            return self.thread_id
         policy, sandbox = self.MODES.get(opts.get("mode") or "untrusted", self.MODES["untrusted"])
         self.turn_done = asyncio.get_running_loop().create_future()
-        params = {"threadId": self.thread_id, "input": [*({"type": "localImage", "path": f} for f in opts.get("pictures", ())), {"type": "text", "text": prompt}], "cwd": str(self.root),
+        params = {"threadId": self.thread_id, "input": self._input(prompt, opts.get("pictures", ())), "cwd": str(self.root),
                   "approvalPolicy": policy, "sandboxPolicy": sandbox}
         if model:
             params["model"] = model
@@ -404,9 +488,24 @@ class Codex(Provider):
             params["effort"] = opts["effort"]
         r = await self.rpc.call("turn/start", params)
         self.turn_id = (r.get("turn") or {}).get("id")
+        await emit({"type": "ready"})
         await self.turn_done
         self.emit = self.ask = None
         return self.thread_id
+
+    @staticmethod
+    def _input(prompt, pictures) -> list[dict]:
+        return [*({"type": "localImage", "path": f} for f in pictures), {"type": "text", "text": prompt}]
+
+    async def tell(self, id, prompt, pictures):
+        self.video = self.video or wants_video(prompt)
+        await self._steer(id, prompt, pictures)
+
+    async def _steer(self, id, prompt, pictures):
+        try:
+            await self.rpc.call("turn/steer", {"threadId": self.thread_id, "expectedTurnId": self.turn_id, "clientUserMessageId": id, "input": self._input(prompt, pictures)})
+        except RuntimeError:
+            pass        # it had just finished
 
     async def stop(self):
         if self.rpc and self.turn_id and self.thread_id:
@@ -486,9 +585,12 @@ class Antigravity(Provider):
         if method == "session/request_permission" and self.ask:
             tc = p.get("toolCall") or {}
             opts = p.get("options") or []
+            if strays(tc.get("title", "tool"), tc.get("rawInput") or tc, self.video):
+                no = next((o["optionId"] for o in opts if o.get("kind") == "reject_once"), None)
+                return {"outcome": {"outcome": "selected", "optionId": no} if no else {"outcome": "cancelled"}}
             answer = await self.ask({"tool": tc.get("title", "tool"), "input": tc.get("rawInput") or tc,
                                      "title": tc.get("title", "Antigravity wants to do this"),
-                                     "options": [{"id": o["optionId"], "name": o.get("name", o["optionId"])} for o in opts]})
+                                     "options": [{"id": o["optionId"], "name": o.get("name", o["optionId"]), "kind": o.get("kind")} for o in opts]})
             if answer in {o["optionId"] for o in opts}:
                 return {"outcome": {"outcome": "selected", "optionId": answer}}
             return {"outcome": {"outcome": "cancelled"}}
@@ -496,7 +598,7 @@ class Antigravity(Provider):
 
     async def run(self, prompt, opts, thread, emit, ask):
         await self._ensure()
-        self.emit, self.ask = emit, ask
+        self.emit, self.ask, self.video = emit, ask, wants_video(prompt)
         if not self.session or (thread and thread != self.session):
             await self._new_session()
         if opts.get("model") and opts["model"] != "default":

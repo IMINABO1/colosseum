@@ -58,6 +58,39 @@ def test_short_on_the_board_and_edge():
     assert "P04" in errs(d)
 
 
+def test_one_track_across_many_is_one_problem():
+    from atlas.elec.board import Copper, distance, meeting
+    from atlas.rules import Context
+    d = small()
+    d._one({"do": "autoroute"}, 0)
+    net = next(t["net"] for t in d.data["pcb"]["tracks"].values())
+    old, line = Context(d).board, [(1, 16), (41, 16)]
+    hits = {}
+    for y in range(2, 31):
+        ends = [(1, y), (41, y)]
+        got = old.in_the_way([Copper("", net, ("top",), ends, .15, "track")])
+        if len(got) > len(hits):
+            hits, line = got, ends
+    assert len(hits) >= 3, hits
+    new = d._one({"do": "add_track", "net": net, "pts": [list(p) for p in line], "w": .3}, 0)
+    f = [x for x in check(d, ["board"]).errors if x.rule == "P01"]
+    assert len(f) == 1 and f[0].where["tracks"] == [new] and set(f[0].where["items"]) == {new, *hits}, [x.message for x in f]
+    assert len(f[0].where["points"]) == len(hits) and all(abs(y - line[0][1]) < 1 for _, y in f[0].where["points"]), "the marks are on the track"
+    a, b = Copper("a", "A", ("top",), [(0, 0), (10, 0)], .1, "track"), Copper("b", "B", ("top",), [(4, -5), (4, 5)], .1, "track")
+    c = Copper("c", "C", ("top",), [(7, 1), (7, 5)], .1, "track")
+    assert meeting(a, b) == (4, 0) and meeting(a, c) == (7, .5) and distance(a, b) < 0
+
+
+def test_labels_do_not_cover_each_other():
+    from atlas.draw.board2d import _marks
+    from atlas.draw.display import Drawing
+    from atlas.rules import Context, found
+    d, b = Drawing(unit=2), Context(small()).board
+    _marks(d, b, [found("", title="Short circuit on the board", point=[10 + k * .2, 10]) for k in range(9)])
+    assert len(d.tags) == 5 and sum(o.kind == "circle" for o in d.ops) == 9
+    assert all(abs(p.at[1] - q.at[1]) > 1.6 for i, p in enumerate(d.tags) for q in d.tags[i + 1:])
+
+
 def test_overlap_and_width():
     d = small()
     d._one({"do": "place_part", "ref": "C1", "at": [22.5, 16.5]}, 0)

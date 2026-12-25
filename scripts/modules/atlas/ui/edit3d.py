@@ -9,6 +9,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 from bpy_extras import view3d_utils as vu
 from mathutils import Matrix, Vector
 
+from .. import view
 from . import scene
 from .state import S, on_canvas, redraw, while_shown
 
@@ -585,7 +586,7 @@ class ATLAS_OT_hide(In3D, bpy.types.Operator):
             S.say("Click a part first, or drag a box over several.", True)
         elif self.what == "only":
             S.show(only=ids)
-        elif self.what == "toggle" and self.id in S.hidden:
+        elif self.what == "toggle" and set(view.pick(S.data, ids)) <= set(S.hidden):
             S.show(show=ids)
         else:
             S.show(hide=ids)
@@ -784,6 +785,7 @@ def register():
             (km, "atlas.pick", "LEFTMOUSE", "CLICK", {}, {}), (km, "atlas.pick", "LEFTMOUSE", "CLICK", {"shift": True}, {"extend": True}),
             (km2, "atlas.delete3d", "X", "PRESS", {}, {}), (km2, "atlas.delete3d", "DEL", "PRESS", {}, {}), (km, "atlas.frame", "HOME", "PRESS", {}, {}),
             (km2, "atlas.hide", "H", "PRESS", {}, {"what": "hide"}), (km2, "atlas.hide", "H", "PRESS", {"shift": True}, {"what": "only"}), (km2, "atlas.hide", "H", "PRESS", {"alt": True}, {"what": "all"}),
+            (km2, "atlas.group", "G", "PRESS", {"ctrl": True}, {}),
             (km2, "wm.call_menu", "A", "PRESS", {"shift": True}, {"name": "ATLAS_MT_add"})):
         it = m.keymap_items.new(op, typ, val, head=True, **mods)
         for k, v in props.items():

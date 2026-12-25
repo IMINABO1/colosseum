@@ -10,11 +10,13 @@ from pathlib import Path
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, StringProperty
 
+from .. import view
 from ..doc import CommandError
 from ..elec.library import fmt, parse_value
 from ..mech import motion as mechanics
 from ..mech.commands import _members
-from . import chat, edit3d, motion, scene
+from ..pad import COLORS
+from . import chat, edit3d, groups, history, loom, motion, pad, scene
 from .edit3d import num
 from .state import S, VIEW_OF, example, home, redraw, settings, view_of
 
@@ -73,9 +75,12 @@ class AtlasSettings(bpy.types.PropertyGroup):
     show_connectors: BoolProperty(name="Connectors", description="Show where parts can be joined", update=_touch)
     joint_type: EnumProperty(name="Joint", items=[(k, k.capitalize(), d) for k, d in (("rigid", "Fixed"), ("revolute", "Turns about its axis"), ("slider", "Slides along its axis"),
                                                                                      ("cylindrical", "Turns and slides"), ("planar", "Slides on a plane"), ("ball", "Swivels"))])
+    pad_tool: EnumProperty(name="Tool", items=pad.TOOLS, update=_touch)
+    pad_color: EnumProperty(name="Colour", description="For what you draw next, and for the shapes that are selected", items=[(c, c.capitalize(), "") for c in COLORS], update=pad.recolour)
     provider: EnumProperty(name="Assistant", items=chat.provider_items, update=_provider)
     model: EnumProperty(name="Model", items=chat.model_items)
     effort: EnumProperty(name="Effort", items=chat.effort_items)
+    permit: EnumProperty(name="Permission", description="Whether the assistant waits for you before it runs commands and changes files. Changing the design never waits", items=chat.PERMITS, get=chat.get_permit, set=chat.set_permit)
     feature: StringProperty()
     new_dim: StringProperty(name="Name")
     new_dim_value: StringProperty(name="Value", default="10")
@@ -327,6 +332,13 @@ class SelectionPanel(Side):
         la = self.layout
         kind, key = S.active or ("", "")
         if len(S.selected) > 1:
+            ids = groups.chosen()
+            whole, rest = view.whole_groups(S.data, ids)
+            if whole and not rest and len(ids) == len(S.selected):
+                have = scene.model().components
+                la.label(text=", ".join(whole[:3]) + (f" and {len(whole) - 3} more" if len(whole) > 3 else ""), icon="OUTLINER_COLLECTION")
+                la.label(text=f"{len(ids)} parts, {sum(have[c].mass for c in ids if c in have):.1f} g")
+                return
             la.label(text=f"{len(S.selected)} selected. Showing the last one")
         if not kind:
             la.label(text="Nothing selected")
@@ -406,25 +418,7 @@ class PartsPanel(Side):
         return Side.poll.__func__(cls, context) and context.space_data.type == "VIEW_3D"
 
     def draw(self, context):
-        col = self.layout.column(align=True)
-        joints = S.data["assembly"]["joints"]
-        if S.hidden:
-            col.operator("atlas.hide", text=f"Show {len(S.hidden)} hidden", icon="HIDE_OFF").what = "all"
-        for k, c in S.data["assembly"]["components"].items():
-            r = col.row(align=True)
-            r.alignment = "LEFT"
-            eye = r.operator("atlas.hide", text="", icon="HIDE_ON" if k in S.hidden else "HIDE_OFF", emboss=False)
-            eye.what, eye.id = "toggle", k
-            op = r.operator("atlas.select_tag", text=k, icon="PINNED" if c.get("ground") else "CUBE", emboss=f"component:{k}" in S.selected)
-            op.tag = f"component:{k}"
-        if joints:
-            self.layout.separator()
-            col = self.layout.column(align=True)
-            for k, j in joints.items():
-                r = col.row(align=True)
-                r.alignment = "LEFT"
-                op = r.operator("atlas.select_tag", text=f"{k}   {j['type']}", icon="LINKED" if j["type"] != "fastener" else "MOD_SCREW", emboss=f"joint:{k}" in S.selected)
-                op.tag = f"joint:{k}"
+        groups.draw(self.layout)
 
 
 def list_checks(la, context, wide=None):
@@ -472,6 +466,13 @@ class ChecksPanel(Side):
 
     def draw(self, context):
         list_checks(self.layout, context)
+
+
+class HistoryPanel(Side):
+    bl_label, bl_category, bl_order = "History", history.TAB, 0
+
+    def draw(self, context):
+        history.draw(self.layout, context, paragraphs)
 
 
 class ATLAS_PT_problems(bpy.types.Panel):
@@ -659,6 +660,8 @@ class ATLAS_OT_simulate(bpy.types.Operator):
         if context.workspace.name == "Chip":
             bpy.ops.atlas.chip_run() if bpy.ops.atlas.chip_run.poll() else S.say("Make a chip first, with New chip.")
             return {"CANCELLED"}
+        if S.refused():
+            return {"CANCELLED"}
         if context.workspace.name in (SCREEN["mech"], motion.TAB) and bpy.ops.atlas.move.poll():
             bpy.ops.atlas.move("INVOKE_DEFAULT")
             return {"CANCELLED"}
@@ -732,6 +735,7 @@ class ATLAS_OT_show_finding(bpy.types.Operator):
         tags = [f"component:{p}" for p in w.get("parts", ())] + [f"wire:{x}" for x in w.get("wires", ())] + [f"symbol:{s}" for s in w.get("symbols", ())]
         tags += [f"symbol:{p.partition('.')[0]}" for p in w.get("pins", ())] if not tags else []
         tags += [f"joint:{j}" for j in w.get("joints", ())] if not tags else []
+        tags += [f"track:{t}" for t in w.get("tracks", ())]
         if unseen := [p for p in w.get("parts", ()) if p in S.hidden]:
             S.show(show=unseen)
         S.choose(t for t in tags if S.exists(t))
@@ -757,7 +761,8 @@ def _go(f):
                     continue
                 d = S.drawing(kind)
                 p = f.where.get("point") if kind == "board" else None
-                b = (p[0] - 6, p[1] - 6, p[0] + 6, p[1] + 6) if p else d.box(set(S.selected) | {f"pad:{i}" for i in f.where.get("items", ())})
+                xs, ys = zip(*(f.where.get("points") or [p])) if p else ((), ())
+                b = (min(xs) - 6, min(ys) - 6, max(xs) + 6, max(ys) + 6) if p else d.box(set(S.selected) | {f"pad:{i}" for i in f.where.get("items", ())})
                 region = next(r for r in a.regions if r.type == "WINDOW")
                 if b:
                     m = 6 * d.unit
@@ -776,6 +781,20 @@ def show_tab(name):
                 except (TypeError, AttributeError):
                     pass
                 a.tag_redraw()
+
+
+class ATLAS_OT_explode(bpy.types.Operator):
+    """Pull the assembly apart the way it really comes apart, or put it back together"""
+    bl_idname, bl_label, bl_options = "atlas.explode", "Explode", {"INTERNAL"}
+    name: StringProperty(default="explode")
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and bool(S.data["assembly"]["components"])
+
+    def execute(self, context):
+        scene.glide(self.name, motion.tick if self.name == "play_explode" else lambda: None)
+        return {"FINISHED"}
 
 
 class ATLAS_OT_open_checks(bpy.types.Operator):
@@ -898,6 +917,7 @@ class ATLAS_OT_new(bpy.types.Operator):
 framed: set = set()       # panes already set up for the open design
 
 
+seen: set[int] = set()      # these have their side tab, and only need fitting again
 was_empty = False
 
 
@@ -913,17 +933,20 @@ def settle(area):
     region = next((r for r in area.regions if r.type == "WINDOW"), None)
     if key in framed or region is None or region.width < 60:
         return
+    again = area.type == "VIEW_3D" and key in seen
     framed.add(key)
+    seen.add(key)
     ui = next((r for r in area.regions if r.type == "UI"), None)
     if area.type == "VIEW_3D":
         area.spaces.active.show_region_tool_header = False
         edit3d.frame_all(area)
         scene.apply_style()
-    if ui and ui.width > 1:
+    if ui and ui.width > 1 and not again:
         try:
             ui.active_panel_category = motion.TAB if bpy.context.window_manager.windows[0].workspace.name == motion.TAB and area.type == "VIEW_3D" else "Design"
         except (TypeError, AttributeError):
             framed.discard(key)     # its tabs haven't been drawn yet
+            seen.discard(key)
 
 
 def open_design(root):
@@ -931,6 +954,7 @@ def open_design(root):
     S.open(root)
     edit2d.VIEWS.clear()
     framed.clear()
+    seen.clear()
 
 
 class ATLAS_OT_export(bpy.types.Operator):
@@ -943,6 +967,8 @@ class ATLAS_OT_export(bpy.types.Operator):
 
     def execute(self, context):
         from ..export import everything
+        if S.refused():
+            return {"CANCELLED"}
         if S.report.errors:
             S.say(f"Exported with {len(S.report.errors)} open problems. Look at Checks before you make it.", True)
         files = everything(S.design)
@@ -997,6 +1023,7 @@ class ATLAS_MT_edit(bpy.types.Menu):
     def draw(self, context):
         self.layout.operator("atlas.undo", text="Undo", icon="LOOP_BACK").redo = False
         self.layout.operator("atlas.undo", text="Redo", icon="LOOP_FORWARDS").redo = True
+        self.layout.operator("atlas.history", icon="RECOVER_LAST")
         self.layout.separator()
         self.layout.operator("screen.userpref_show", text="Preferences…", icon="PREFERENCES")
 
@@ -1038,9 +1065,7 @@ def view3d_header(self, context):
         la.menu("VIEW3D_MT_view")
         motion.header(la, True)
         la.separator_spacer()
-        r = la.row()
-        r.ui_units_x = 7
-        r.prop(o, "play_explode", slider=True)
+        _explode_buttons(la, "play_explode")
         la.prop(o, "style3d", text="")
         return
     la.menu("ATLAS_MT_add")
@@ -1059,10 +1084,21 @@ def view3d_header(self, context):
     if S.hidden:
         r.operator("atlas.hide", text=f"Show {len(S.hidden)} hidden", icon="HIDE_OFF").what = "all"
     la.prop(o, "show_connectors", toggle=True, icon="EMPTY_ARROWS", text="")
-    r = la.row()
-    r.ui_units_x = 7
-    r.prop(o, "explode", slider=True)
+    _explode_buttons(la, "explode")
     la.prop(o, "style3d", text="")
+
+
+def _explode_buttons(layout, name):
+    r = layout.row(align=True)
+    r.operator("atlas.explode", depress=scene.is_apart(name)).name = name
+    r = r.row(align=True)
+    r.ui_units_x = 3
+    r.prop(S.opts, name, text="", slider=True)
+
+
+def _simulate_icon(context) -> str:
+    """Where a movement can be played, the play icon is kept for that."""
+    return "PHYSICS" if context.workspace.name in (SCREEN["mech"], motion.TAB) else "PLAY"
 
 
 def node_header(self, context):
@@ -1072,13 +1108,20 @@ def node_header(self, context):
     la, o = self.layout, S.opts
     if kind == "chat":
         return chat.header(la, context)
+    if kind == "loom":
+        return loom.header(la, context)
+    if kind == "sketch":
+        return pad.header(la, context)
     la.template_header()
     if kind == "scope":
-        la.operator("atlas.simulate", icon="PLAY")
+        if context.workspace.name == motion.TAB and motion.film():
+            la.operator("atlas.play", text="Pause" if motion.playing() else "Play", icon="PAUSE" if motion.playing() else "PLAY")
+        la.operator("atlas.simulate", icon=_simulate_icon(context))
         la.separator_spacer()
         big = context.screen.show_fullscreen
         la.operator("atlas.enlarge", text="Back" if big else "Enlarge", icon="FULLSCREEN_EXIT" if big else "FULLSCREEN_ENTER")
         return
+    la.operator("atlas.view_all", text="", icon="FULLSCREEN_ENTER")
     if kind != "board":
         la.operator("atlas.add_device", text="Device", icon="ADD")
         if kind == "schematic":
@@ -1104,12 +1147,13 @@ def node_header(self, context):
     if kind == "schematic":
         la.prop(o, "ansi", toggle=True, text="ANSI")
         la.prop(o, "sheet_style", text="")
-    la.operator("atlas.view_all", text="", icon="FULLSCREEN_ENTER")
 
 
 def topbar(self, context):
     la, region = self.layout, context.region
     if region.alignment == "RIGHT":
+        if S.design:
+            history.topbar(la, loom.shown(context.window))
         if S.design and S.report:
             n = len(S.report.errors)
             r = la.row()
@@ -1126,16 +1170,16 @@ def topbar(self, context):
     la.template_ID_tabs(context.window, "workspace", new="workspace.add", menu="TOPBAR_MT_workspace_menu")
     la.separator()
     if S.design:
-        la.operator("atlas.simulate", icon="PLAY")
+        la.operator("atlas.simulate", icon=_simulate_icon(context))
         la.label(text=S.data["name"])
 
 
 _old_node_header = None
 _hidden: list = []
 _saved: list = []
-CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_open_checks, ATLAS_OT_close_checks,
+CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_explode, ATLAS_OT_open_checks, ATLAS_OT_close_checks,
            ATLAS_OT_accept, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_face]
-PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), ATLAS_PT_problems]
+PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), *_pair(HistoryPanel, "history"), ATLAS_PT_problems]
 
 
 def _swap(cls, fn):

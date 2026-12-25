@@ -684,5 +684,7 @@ def flyback(ctx):
         nets = {a, b}
         switched = any(e.kind in ("NMOS", "NPN", "IGBT") and ctx.ckt.net_of[e.pins[1]] in nets for e in ctx.dc.elements)
         clamped = any(_kinds(ctx.ckt.devices[r]) == {"D"} and {p.name for p in ctx.ckt.devices[r].pins} == {"A", "K"} and {ctx.ckt.net_of[f"{r}.A"], ctx.ckt.net_of[f"{r}.K"]} == nets for r in ctx.ckt.symbols)
-        if switched and not clamped:
+        # In an H-bridge both ends already have a diode to each supply, and one across the motor would short it in reverse.
+        bridged = all({bool(e.p.get("mirror")) for e in ctx.dc.elements if e.kind == "NMOS" and ctx.ckt.net_of[e.pins[1]] == n} == {True, False} for n in nets)
+        if switched and not clamped and not bridged:
             yield found(f"{ref} is switched by a transistor with no flyback diode.", f"Add a diode across {ref}, cathode to the positive side.", symbols=[ref])

@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
+from collections import Counter
 
 from ..rules import WARNING, found, rule
-from .board import _boxes, distance, width_for, overlap
+from .board import _boxes, distance, meeting, overlap, width_for
 from .copper_current import track_amps
 from .footprints import footprint
 from .library import fmt
@@ -17,7 +19,7 @@ def clearance(ctx):
     b = ctx.board
     if not b.exists:
         return
-    need, seen = b.rules["clearance"], set()
+    need, seen, close = b.rules["clearance"], set(), []
     for x, y in itertools.combinations(b.items, 2):
         if (x.net is not None and x.net == y.net) or not set(x.layers) & set(y.layers) or not _boxes(x.box, y.box, need):
             continue
@@ -25,13 +27,28 @@ def clearance(ctx):
         key = tuple(sorted((x.id, y.id)))
         if d < need - 1e-3 and key not in seen:
             seen.add(key)
-            cx, cy = (x.center[0] + y.center[0]) / 2, (x.center[1] + y.center[1]) / 2
-            where = {"items": [x.id, y.id], "nets": [n for n in (x.net, y.net) if n], "point": [round(cx, 2), round(cy, 2)]}
-            if d <= 0:
-                yield found(f"{x.id} ({x.net}) touches {y.id} ({y.net}). That is a short circuit on the board.", "Move or reroute one of them.",
-                            title="Short circuit on the board", measured=0, limit=need, unit="mm", **where)
-            else:
-                yield found(f"{x.id} and {y.id} are {d:.2f} mm apart; {need:g} mm is the minimum.", "Move or reroute one of them.", measured=round(d, 3), limit=need, unit="mm", **where)
+            close.append((x, y, d, [round(v, 2) for v in meeting(x, y)]))
+    while close:
+        # One track laid across others is one mistake, however much it touches. The newest is the likeliest to be it.
+        count = Counter(i.id for x, y, *_ in close for i in (x, y) if i.kind == "track")
+        worst = max(count, key=lambda i: (count[i], int(re.sub(r"\D", "", i) or 0)), default=None)
+        if worst is None or count[worst] < 3:
+            break
+        mine = sorted((c for c in close if worst in (c[0].id, c[1].id)), key=lambda c: c[2] > 0)
+        close = [c for c in close if c not in mine]
+        track = next(i for i in mine[0][:2] if i.id == worst)
+        others, shorts = [next(i.id for i in c[:2] if i.id != worst) for c in mine], sum(c[2] <= 0 for c in mine)
+        did = " and ".join(([f"touches {shorts} other thing{'s' * (shorts != 1)}"] if shorts else []) + ([f"comes too close to {len(mine) - shorts}{' more' if shorts else ' other things'}"] if len(mine) > shorts else []))
+        yield found(f"The {track.net} track {worst} {did}: {', '.join(others[:4])}{f' and {len(others) - 4} more' if len(others) > 4 else ''}." + (" That is a short circuit on the board." if shorts else ""),
+                    f"Delete {worst}, and if its ends still need joining, lead it round them.", title="Short circuit on the board" if shorts else "", measured=max(round(mine[0][2], 3), 0), limit=need, unit="mm",
+                    items=[worst, *others], nets=[track.net], tracks=[worst], point=mine[0][3], points=[c[3] for c in mine], places=shorts or len(mine))
+    for x, y, d, at in close:
+        where = {"items": [x.id, y.id], "nets": [n for n in (x.net, y.net) if n], "point": at}
+        if d <= 0:
+            yield found(f"{x.id} ({x.net}) touches {y.id} ({y.net}). That is a short circuit on the board.", "Move or reroute one of them.",
+                        title="Short circuit on the board", measured=0, limit=need, unit="mm", **where)
+        else:
+            yield found(f"{x.id} and {y.id} are {d:.2f} mm apart; {need:g} mm is the minimum.", "Move or reroute one of them.", measured=round(d, 3), limit=need, unit="mm", **where)
 
 
 @rule("P02", "Track too thin for its current", "board", rise_c=10.0)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from ..doc import CommandError, Design, check_id, command, fresh_id, get, numbers, real
 from ..expr import ExprError, number
+from ..view import groups, pick
 from . import surroundings  # noqa: F401
 
 JOINTS = ("rigid", "revolute", "slider", "cylindrical", "planar", "ball")
@@ -228,6 +229,70 @@ def delete_component(d: Design, id: str):
     del asm["components"][id]
     for k in [k for k, j in asm["joints"].items() if id in _members(j)]:
         del asm["joints"][k]
+    _leave(asm, [id])
+
+
+def _leave(asm, ids):
+    """Take components out of whatever groups they are in. A group nobody is in is gone."""
+    left = {name: [c for c in cs if c not in ids] for name, cs in asm.get("groups", {}).items()}
+    asm["groups"] = {name: cs for name, cs in left.items() if cs}
+    if not asm["groups"]:
+        del asm["groups"]
+
+
+def _group_name(asm, name) -> str:
+    name = " ".join(name.split()) if isinstance(name, str) else ""
+    if not name or len(name) > 60:
+        raise CommandError("a group needs a name, of 60 letters at most")
+    if name in asm["components"]:
+        raise CommandError(f"{name!r} is already the name of a component; give the group another one")
+    return name
+
+
+@command
+def group(d: Design, name: str, members: list):
+    """Put components together under a name in the Assembly list, such as "Microbot 1". members: names, or patterns such as "*_2", in the order to list them.
+    They leave any group they were in; a group that exists gets them at its end. Only the list changes: nothing moves and no joint is made."""
+    asm = d.data["assembly"]
+    name, ids = _group_name(asm, name), pick(d.data, [members] if isinstance(members, str) else members)
+    if not ids:
+        raise CommandError("say which components go in the group")
+    order = [*groups(d.data), name]
+    _leave(asm, ids)
+    left = groups(d.data)
+    now = {**left, name: left.get(name, []) + ids}
+    asm["groups"] = {k: now[k] for k in dict.fromkeys(order) if k in now}
+    return name
+
+
+@command
+def ungroup(d: Design, name: str, members: list | None = None):
+    """Break up a group, or only take some members out of it. The components themselves stay."""
+    ids = get(groups(d.data), name, "group")
+    out = ids if members is None else pick(d.data, members)
+    if strangers := [c for c in out if c not in ids]:
+        raise CommandError(f"{strangers[0]} isn't in {name}")
+    _leave(d.data["assembly"], out)
+
+
+@command
+def rename_group(d: Design, name: str, to: str):
+    """Give a group another name."""
+    asm = d.data["assembly"]
+    get(groups(d.data), name, "group")
+    to = _group_name(asm, to)
+    if to != name and to in asm["groups"]:
+        raise CommandError(f"there is already a group {to!r}")
+    asm["groups"] = {to if k == name else k: v for k, v in asm["groups"].items()}
+
+
+@command
+def arrange_groups(d: Design, order: list):
+    """Put the groups in this order in the Assembly list. Ones you leave out come after, in the order they had."""
+    have = groups(d.data)
+    first = {k: get(have, k, "group") for k in order}
+    if have:
+        d.data["assembly"]["groups"] = {**first, **{k: v for k, v in have.items() if k not in first}}
 
 
 def _check_ends(d, refs):

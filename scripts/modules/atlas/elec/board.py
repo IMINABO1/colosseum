@@ -107,6 +107,26 @@ def distance(a: Copper, b: Copper) -> float:
     return best - a.r - b.r
 
 
+def meeting(a: Copper, b: Copper) -> tuple[float, float]:
+    """Where two pieces of copper touch, or the middle of the narrowest gap between them."""
+    for p, q in ((a, b), (b, a)):
+        if _inside(p.pts[0], q.pts):
+            return p.pts[0]
+    best = (1e9, a.center)
+    for p, q in a.edges():
+        for s, t in b.edges():
+            if _cross(p, q, s, t):
+                dx, dy, ex, ey = q[0] - p[0], q[1] - p[1], t[0] - s[0], t[1] - s[1]
+                k = ((s[0] - p[0]) * ey - (s[1] - p[1]) * ex) / (dx * ey - dy * ex)
+                return p[0] + k * dx, p[1] + k * dy
+            for at, u, v in ((p, s, t), (q, s, t), (s, p, q), (t, p, q)):
+                if (gap := _pt_seg(at, u, v)) < best[0]:
+                    dx, dy = v[0] - u[0], v[1] - u[1]
+                    k = max(0, min(1, ((at[0] - u[0]) * dx + (at[1] - u[1]) * dy) / ((dx * dx + dy * dy) or 1)))
+                    best = gap, ((at[0] + u[0] + k * dx) / 2, (at[1] + u[1] + k * dy) / 2)
+    return best[1]
+
+
 class Board:
     def __init__(self, ckt: Circuit):
         self.ckt = ckt
@@ -162,6 +182,15 @@ class Board:
     def bounds(self):
         xs, ys = [p[0] for p in self.outline], [p[1] for p in self.outline]
         return min(xs), min(ys), max(xs), max(ys)
+
+    def in_the_way(self, new: list[Copper]) -> dict[str, tuple[float, float]]:
+        """What copper that isn't on the board yet would touch or come too close to, and where."""
+        need, out = self.rules["clearance"] - 1e-3, {}
+        for a in new:
+            for b in self.items:
+                if a.net != b.net and set(a.layers) & set(b.layers) and _boxes(a.box, b.box, need) and distance(a, b) < need:
+                    out.setdefault(b.id, meeting(a, b))
+        return out
 
     def edge_gap(self, item: Copper) -> float:
         """Copper to the nearest board edge or mounting hole. Zero or less if it hangs over."""

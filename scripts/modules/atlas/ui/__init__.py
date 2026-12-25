@@ -5,7 +5,7 @@ import traceback
 
 import bpy
 
-from . import chat, chips, edit2d, edit3d, look, motion, panels, parts, scene
+from . import chat, chips, edit2d, edit3d, groups, history, look, loom, motion, pad, panels, parts, scene
 from .state import S, redraw, start_project, view_of  # noqa: F401
 
 _last = [0.0]
@@ -17,12 +17,14 @@ def tick():
         panels.run_edits()
         S.tick()
         chips.tick()
+        pad.tick()
         if chat.C.pump():
             redraw()
         motion.tick()
         scene.moved_by_hand()
         scene.selected_by_hand()
         look.follow()
+        loom.follow()
         live = False
         for win in bpy.context.window_manager.windows:
             for a in win.screen.areas:
@@ -31,6 +33,9 @@ def tick():
                     panels.settle(a)
                 bad = a.type == "VIEW_3D" and S.report and any(f.domain == "mech" and f.severity == "error" and not f.waived for f in S.report.findings)
                 if kind in ("schematic", "wiring") and S.design and (S.opts.show_flow or S.report.errors) or kind == "board" and S.report and S.report.errors or bad:
+                    a.tag_redraw()
+                    live = True
+                elif kind == "loom":
                     a.tag_redraw()
                     live = True
                 elif kind == "chat" and (chat.C.busy or chat.C.focus) and time.time() - _last[0] > .25:
@@ -61,7 +66,7 @@ def begin():
 
 
 def register():
-    for m in (edit2d, parts, edit3d, chat, look, motion, panels, chips, scene):
+    for m in (edit2d, pad, parts, edit3d, chat, look, motion, history, loom, groups, panels, chips, scene):
         m.register()
     bpy.app.timers.register(tick, first_interval=.5, persistent=True)
     bpy.app.timers.register(begin, first_interval=.2, persistent=True)
@@ -71,5 +76,5 @@ def unregister():
     for fn in (tick, begin):
         if bpy.app.timers.is_registered(fn):
             bpy.app.timers.unregister(fn)
-    for m in (scene, chips, panels, motion, look, chat, edit3d, parts, edit2d):
+    for m in (scene, chips, panels, groups, loom, history, motion, look, chat, edit3d, parts, pad, edit2d):
         m.unregister()

@@ -16,6 +16,8 @@ from atlas.mech.motion import convex_pieces, mass_properties, simulate, solid_of
 from atlas.mech.surroundings import MEDIA, edits, surroundings  # noqa: E402
 from atlas.rules import check  # noqa: E402
 
+import manifold3d as m3  # noqa: E402
+
 G = 9.80665
 
 
@@ -226,6 +228,31 @@ def test_hollow_things_hold_what_is_inside():
     assert 5 <= len(pieces) <= 9, len(pieces)
     _, t = run(d, 1.5, "z(b)")
     near(t["z(b)"][1][-1], .0105, .03)
+
+
+def test_driven_parts_keep_their_pockets_open():
+    grid = [(x, y) for x in range(-40, 41, 10) for y in (-10, 0, 10)]
+    d = make(part("rack", {"type": "box", "size": [90, 30, 10]}, *({"type": "box", "size": [6, 6, 8], "at": [x, y, 2], "op": "cut"} for x, y in grid)),
+             {"do": "add_component", "id": "rack", "part": "rack", "ground": True})
+    c = Model.of(d).components["rack"]
+    volume = lambda hulls: sum(m3.Manifold.hull_points(p).volume() for p in hulls) * 1e9 / c.mesh.volume()
+    assert volume(motion._hulls(c, True)) < 1.005 and volume(motion._hulls(c, False)) < 1.031
+
+
+def test_a_parked_part_is_let_go_for_one_run():
+    d = make(part("block", {"type": "box", "size": [20, 20, 20]}, {"type": "connector", "name": "out", "origin": [10, 0, 0], "z": [1, 0, 0]}, {"type": "connector", "name": "in", "origin": [-10, 0, 0], "z": [1, 0, 0]}),
+             put("block", id="shelf", ground=True), put("block", id="toy"),
+             {"do": "add_joint", "id": "parked", "type": "rigid", "a": "shelf.out", "b": "toy.in", "flush": True}, around(medium="vacuum", floor=False))
+    before = repr(d.data)
+    for ask, says in (({}, "held still"), ({"free": ["nothing"]}, "there is parked")):
+        try:
+            run(d, .1, **ask)
+            raise AssertionError(f"{ask} went through")
+        except CommandError as e:
+            assert says in str(e), e
+    r, t = run(d, .1, "z(toy)", free=["parked"])
+    near(t["z(toy)"][1][0] - t["z(toy)"][1][-1], G * .1 ** 2 / 2)
+    assert r["free"] == ["parked"] and repr(d.data) == before
 
 
 def test_the_floor_is_named_in_what_happened():

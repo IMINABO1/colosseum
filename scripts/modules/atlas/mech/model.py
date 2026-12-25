@@ -55,6 +55,10 @@ class Component:
         return self.loc * self.built.solid
 
     @cached_property
+    def centre(self) -> tuple[float, float, float]:
+        return tuple(self.shape.center())
+
+    @cached_property
     def mass(self) -> float:
         return self.built.solid.volume * material(self.material)[0] / 1000
 
@@ -125,6 +129,7 @@ class Model:
         self.joints: dict[str, Joint] = {}
         self.part_errors: dict[str, FeatureError] = {}
         self.joint_errors: dict[str, str] = {}
+        self.order: list | None = None      # how it comes apart, once that is worked out
         self._build()
 
     @classmethod
@@ -378,6 +383,7 @@ class Model:
         screws = {j.ends[0][0]: j for j in self.joints.values() if j.type == "fastener"}
         order = []
         axes = [(0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
+        blocked = {}        # what stopped a part from leaving that way: no use trying again until it has gone
         progress = True
         while progress and len(left) > 1:
             progress = False
@@ -399,7 +405,10 @@ class Model:
                         z = _mat(self.components[j.ends[0][0]].world(j.ends[0][1]))[:, 2]
                         dirs = [tuple(z), tuple(-z), *axes]
                 for d in dirs:
-                    if self._clear(k, d, left, meshes, boxes, screws):
+                    if blocked.get((k, d)) in left:
+                        continue
+                    blocked[k, d] = self._in_the_way(k, d, left, meshes, boxes, screws)
+                    if blocked[k, d] is None:
                         order.append((k, tuple(float(x) for x in d)))
                         del left[k]
                         progress = True
@@ -407,7 +416,8 @@ class Model:
         self.stuck = [k for k in left if k not in ground] if len(left) > 1 else []
         return order
 
-    def _clear(self, k, d, left, meshes, boxes, screws) -> bool:
+    def _in_the_way(self, k, d, left, meshes, boxes, screws) -> str | None:
+        """The first part it would hit on its way out in this direction."""
         d = np.array(d, float)
         b = boxes[k]
         others = [o for o in left if o != k]
@@ -416,16 +426,19 @@ class Model:
         thin = max(1.0, min(b[i + 3] - b[i] for i in range(3)) / 2)
         steps = np.unique(np.concatenate([[.15, .5], np.arange(1, 6, 1.0), np.linspace(6, max(far, 7), int(min(28, max(6, far / thin))))]))
         ok = {screws[k].ends[-1][0]} if k in screws else set()
+        end = d * steps[-1]
+        way = [b[i] + min(end[i], 0) for i in range(3)] + [b[i + 3] + max(end[i], 0) for i in range(3)]
+        others = [o for o in others if o not in ok and _touch(way, boxes[o])]
         for s in steps:
             t = d * s
             nb = [b[0] + t[0], b[1] + t[1], b[2] + t[2], b[3] + t[0], b[4] + t[1], b[5] + t[2]]
             for o in others:
-                if o in ok or not _touch(nb, boxes[o]):
+                if not _touch(nb, boxes[o]):
                     continue
                 base = self._rest_overlap(k, o, meshes)
                 if (meshes[k].translate(tuple(t)) ^ meshes[o]).volume() > base + max(.05, meshes[k].volume() * 1e-4):
-                    return False
-        return True
+                    return o
+        return None
 
     def _rest_overlap(self, a, b, meshes):
         memo = self.__dict__.setdefault("_rest", {})

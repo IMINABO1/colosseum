@@ -192,6 +192,7 @@ class View:
         self.cx = self.cy = 0.0
         self.scroll = self.beyond = 0.0       # graphs only: pixels scrolled down, and how many there are to scroll
         self.anim = None
+        self.back = None        # where the button back to a lost drawing is, in pixels
 
     def to_px(self, region, p):
         return (p[0] - self.cx) * self.k + region.width / 2, (p[1] - self.cy) * self.k + region.height / 2
@@ -226,7 +227,6 @@ def paint(region, view: View, d: Drawing, t: float, over: Drawing | None = None)
     k, W, H = view.k, region.width, region.height
     place = (2 * k / W, 2 * k / H, -2 * view.cx * k / W, -2 * view.cy * k / H)
     sh = shader()
-    gpu.state.blend_set("ALPHA")
     if id(d) not in _cache or _cache[id(d)][0] is not d:
         a, b = Mesh(), Mesh()
         for o in d.ops:
@@ -251,6 +251,7 @@ def paint(region, view: View, d: Drawing, t: float, over: Drawing | None = None)
 
     def show(batch, alpha=1.0):
         if batch:
+            gpu.state.blend_set("ALPHA")        # drawing text turns blending off
             sh.bind()
             sh.uniform_float("place", place)
             sh.uniform_float("look", (k, alpha, 0, 0))

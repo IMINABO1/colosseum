@@ -75,7 +75,7 @@ def _notches(m) -> list[tuple[np.ndarray, float]]:
     return [(np.array(k[:3]), k[3]) for k in sorted(found, key=found.get, reverse=True)[:16]]
 
 
-def convex_pieces(m, spare=.03, most=24) -> list[np.ndarray]:
+def convex_pieces(m, spare=.03, most=500) -> list[np.ndarray]:
     """Convex pieces whose hulls together fill the shape to within `spare` of its volume, or the best of `most`."""
     whole = m.volume()
     extra = lambda p: p.hull().volume() - p.volume()
@@ -108,7 +108,6 @@ class Solid:
     centre: np.ndarray
     inertia: np.ndarray
     points: np.ndarray
-    pieces: list[np.ndarray]
 
 
 def solid_of(c) -> Solid:
@@ -118,8 +117,16 @@ def solid_of(c) -> Solid:
         volume = sum(p[0] for p in parts)
         centre = sum(p[0] * p[1] for p in parts) / volume
         inertia = sum(i + v * _shift(at - centre) for v, at, i in parts)
-        keep["_moving"] = Solid(volume, centre, inertia, c.mesh.hull().to_mesh().vert_properties[:, :3].astype(float) / 1000, [p / 1000 for p in convex_pieces(c.mesh)])
+        keep["_moving"] = Solid(volume, centre, inertia, c.mesh.hull().to_mesh().vert_properties[:, :3].astype(float) / 1000)
     return keep["_moving"]
+
+
+def _hulls(c, driven: bool) -> list[np.ndarray]:
+    """What it touches others with, in metres. A dropped part hits with its outside, but one that is driven may have to reach into a pocket."""
+    kept = c.built.__dict__.setdefault("_hulls", {})
+    if driven not in kept:
+        kept[driven] = [p / 1000 for p in convex_pieces(c.mesh, .004 if driven else .03)]
+    return kept[driven]
 
 
 def _shift(r) -> np.ndarray:
@@ -394,12 +401,13 @@ def _drive(d, joints) -> dict:
 
 
 def simulate(data: dict, params: dict, seconds: float | None = None, show=None, release: bool = False, lift: float = 0, drive: dict | None = None, push: list | None = None, throw: dict | None = None,
-             limit: float = 240, damage: bool = True, drops: int = 1, land: str = "as it is", tell=None) -> dict:
+             limit: float = 240, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, tell=None) -> dict:
     """seconds: how long, or None to go on until everything has settled.
     release: let go of what is grounded, so it stands on the floor. lift: how many mm above the floor or its place it starts, which also lets go.
     drive: what the motors do, {"elbow": [[0, 0], [1, 90]]} in degrees or mm, or "loose". A joint with a motor and no plan holds where it is.
     push: [{"on": "lid", "force": [x, y, z] in N, "from": 0, "to": 0.1}]. throw: {"ball": {"speed": [x, y, z] in m/s, "spin": [x, y, z] in rad/s}}.
     damage: hard hits bend, crack and break parts and work on the screws. limit: after this many seconds of work the hits are no longer looked into, so that it can still come to rest. drops: how many times in a row, keeping the damage.
+    free: rigid joints that only park something where it starts, and hold nothing during this run.
     land: "as it is", or on every one of its "faces", "edges", "corners" or "all" 26 in turn, going round again if there are more drops."""
     seconds = None if seconds is None else real(seconds, "seconds", over=0, most=LONGEST)
     lift = real(lift, "lift", least=0, most=1e5) / 1000
@@ -416,8 +424,8 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
     if not m.components:
         raise CommandError("there is nothing in the assembly to move")
     release = bool(release or lift)
-    drive = _drive(drive, m.joints)
-    asked = dict(release=release, lift=lift * 1000, push=push or [], throw=throw or {}, damage=bool(damage), drops=drops, land=land)
+    drive, free = _drive(drive, m.joints), _parked(free, m.joints)
+    asked = dict(release=release, lift=lift * 1000, push=push or [], throw=throw or {}, damage=bool(damage), drops=drops, land=land, free=free)
     try:
         run = Run(m, data, around, drive, asked, seconds, limit * (1 + .5 * (drops - 1)), tell)
         if all(b.fixed for b in run.bodies):
@@ -433,6 +441,14 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
         raise CommandError(str(e)) from None
 
 
+def _parked(free, joints) -> list[str]:
+    free = [free] if isinstance(free, str) else list(free or [])
+    rigid = [i for i, j in joints.items() if j.type == "rigid"]
+    if wrong := [j for j in free if j not in rigid]:
+        raise CommandError(f"free takes rigid joints, and {in_words(wrong)} {'is' if len(wrong) == 1 else 'are'} not; there is {', '.join(rigid) or 'none'}")
+    return free
+
+
 SIDES = (("left", "right"), ("front", "back"), ("bottom", "top"))
 _all = [tuple(p) for p in np.stack(np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1], indexing="ij"), -1).reshape(-1, 3).tolist() if any(p)]
 _all.sort(key=lambda p: (sum(map(abs, p)), p[2], p[1], p[0]))
@@ -444,17 +460,17 @@ def _landing(p) -> str:
     return f"{'-'.join(names)} {('face', 'edge', 'corner')[len(names) - 1]}" if names else "as it is"
 
 
-def _members(m: Model, data: dict, faces: dict, let_go: bool, celsius: float) -> list[Member]:
+def _members(m: Model, data: dict, faces: dict, let_go: bool, celsius: float, driven=False) -> list[Member]:
     out = []
     for k, c in m.components.items():
         T, s = _mat(c.loc), solid_of(c)
-        out.append(Member(k, k, c.mesh, s.volume, s.centre, s.inertia, s.points, s.pieces, material(c.material)[0] * 1000, matter(c.material, celsius), faces[k],
+        out.append(Member(k, k, c.mesh, s.volume, s.centre, s.inertia, s.points, _hulls(c, driven), material(c.material)[0] * 1000, matter(c.material, celsius), faces[k],
                           not let_go and bool(data["assembly"]["components"][k].get("ground")), T[:, :3], T[:, 3] / 1000, kept=c.built.__dict__.setdefault("_bricks", {}),
                           solid=data["parts"][c.part].get("library") != "screw"))
     return out
 
 
-def _links(m: Model, celsius: float) -> list[Link]:
+def _links(m: Model, celsius: float, free=()) -> list[Link]:
     """Screws are taken as tightened at 20 °C to half of what they can hold. From there heat and cold change the squeeze."""
     from .rules import SCREW_PROOF_MPA
     out, bolted = [], set()
@@ -486,7 +502,7 @@ def _links(m: Model, celsius: float) -> list[Link]:
             out.append(Link(j.id, a, b, inside(a, spot(b, bn)[:, 3] / 1000), along=_mat(m.components[a].loc)[:, :3].T @ -way, screw=sc, room=max(hole - wide, 0) / 2000,
                             clamp=min(max(first + swell, 0), .8 * proof), first=first, proof=proof, shear=.6 * THREADS[size][2] * SCREW_PROOF_MPA, strips=strips, radius=wide))
     for j in m.joints.values():
-        if j.type == "rigid" and frozenset((j.ends[0][0], j.ends[1][0])) not in bolted:
+        if j.type == "rigid" and j.id not in free and frozenset((j.ends[0][0], j.ends[1][0])) not in bolted:
             (a, an), (b, _) = j.ends
             out.append(Link(j.id, a, b, inside(a, spot(a, an)[:, 3] / 1000), holds=j.data.get("holds_n")))
     return out
@@ -499,9 +515,9 @@ class Run:
         self.m, self.data, self.around, self.drive, self.asked, self.seconds, self.limit = m, data, around, drive, asked, seconds, limit
         self.surfaces, faces = _surfaces(m, data)
         self.ground_face = faces[FLOOR]
-        members = _members(m, data, faces, asked["release"], around.temperature)
+        members = _members(m, data, faces, asked["release"], around.temperature, bool(drive))
         self.home = {x.id: (x.R.copy(), x.p.copy()) for x in members}
-        self.damage = Damage(members, _links(m, around.temperature), lambda a, b: around.grip(a.matter.name, b.matter.name))
+        self.damage = Damage(members, _links(m, around.temperature, asked["free"]), lambda a, b: around.grip(a.matter.name, b.matter.name))
         self.squeezed = [replace(k) for k in self.damage.links]
         self.floor = matter(around.floor_material, around.temperature)
         self.drags = {c: v["physics"]["drag"] for c, v in data["assembly"]["components"].items() if v.get("physics", {}).get("drag") is not None}
@@ -1277,9 +1293,9 @@ def rename(root, data: dict, old: str, new: str) -> dict:
 
 # ---- keeping it
 
-def save(root, data: dict, result: dict):
-    """The frames, for playing in the 3D view. The graphs are kept with the circuit's."""
-    _write(root, {"design": fingerprint(data), **{k: result[k] for k in (*KEPT, *STORY) if k in result}})
+def save(root, data: dict, result: dict, ask: dict | None = None):
+    """The frames, for playing in the 3D view, and what was asked for. The graphs are kept with the circuit's."""
+    _write(root, {"design": fingerprint(data), "ask": ask, **{k: result[k] for k in (*KEPT, *STORY) if k in result}})
     spice.save(root, data, {k: v for k, v in result.items() if k not in KEPT})
 
 

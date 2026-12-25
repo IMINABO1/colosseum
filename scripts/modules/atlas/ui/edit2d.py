@@ -4,14 +4,16 @@ from __future__ import annotations
 import math
 import time
 
+import blf
 import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
 from .. import importers
 from ..doc import CommandError
 from ..draw.display import Drawing, fade, rgb
+from ..elec.board import LAYERS, Copper
 from ..elec.library import fmt, value_text
-from . import gpu2d
+from . import gpu2d, loom
 from .gpu2d import View
 from .state import S, on_canvas, redraw, view_of, while_shown
 
@@ -44,6 +46,8 @@ def draw():
     if region.width < 60 or region.height < 60:
         return
     v = view_for(ctx.area)
+    if kind == "loom":
+        return loom.draw(region, v)
     if kind == "scope":
         from ..draw.scope import least
         wide, tall, _ = _room(region)
@@ -73,7 +77,23 @@ def draw():
     gpu2d.paint(region, v, d, time.time() - T0, extra)
     if kind == "scope" and hasattr(d, "axis"):
         _edges(region, v, d)
+    _way_back(region, v, d if kind != "scope" else None)
     _status(region, kind, reading)
+
+
+def _way_back(region, v, d):
+    """A button in the middle of the view when the drawing has been lost from it."""
+    v.back = None
+    s, wide = bpy.context.preferences.system.ui_scale, region.width - gpu2d._overlap(region)
+    if d is None or not d.lost(*v.to_unit(region, 0, 0), *v.to_unit(region, wide, region.height), 40 * s / v.k):
+        return
+    text, size = "Back to the drawing", 15 * s
+    blf.size(0, size)
+    w, h = blf.dimensions(0, text)[0] + 36 * s, 36 * s
+    x, y = (wide - w) / 2, (region.height - h) / 2
+    v.back = x, y, x + w, y + h
+    gpu2d.box(region, x, y, w, h, BLUE, None, 8 * s)
+    gpu2d.draw_text(x + 18 * s, y + h / 2 - size * .35, text, size, (1, 1, 1, 1))
 
 
 def _room(region) -> tuple[float, float, float]:
@@ -140,7 +160,10 @@ def _hover(d):
 def _status(region, kind, reading=None):
     dark = kind in ("board", "scope") or S.opts.sheet_style == "dark" and kind == "schematic"
     ink = rgb("#c9ced6") if dark else rgb("#4b5260")
-    line = reading or hint or describe(S.hover) or {
+    if kind == "sketch":
+        from .pad import HINTS
+        reading = HINTS["slider" if (S.hover or "").startswith("slider:") else S.opts.pad_tool]
+    line = hint or reading or describe(S.hover) or {
         "schematic": "Drag a part to move it. Drag from a pin to wire it. Shift A adds a device, R rotates, X deletes, E edits.",
         "wiring": "Drag a part to move it on the bench. Drag from a terminal to wire it.",
         "board": "Drag a part to move it. T draws a track, R rotates, X deletes.",
@@ -149,7 +172,6 @@ def _status(region, kind, reading=None):
     msg, bad, at = S.message
     if msg and time.time() - at < (9 if bad else 4) and not (kind == "scope" and bpy.context.workspace.name == "Simulation"):      # the 3D view above says it
         s = 13 * bpy.context.preferences.system.ui_scale
-        import blf
         blf.size(0, s)
         w = blf.dimensions(0, msg)[0]
         gpu2d.box(region, 12, 34, w + 24, s * 2, rgb("#b3261e") if bad else rgb("#1f2937"), None, 6)
@@ -228,6 +250,8 @@ class ATLAS_OT_view_zoom(bpy.types.Operator):
             from . import chat
             dy = event.mouse_y - event.mouse_prev_y
             chat.scroll(-dy / 40 if event.type == "TRACKPADPAN" else 1 if self.factor > 1 else -1)
+        elif view_of(context) == "loom":
+            loom.zoom(context, view_for(context.area), event.mouse_region_x, 1.01 ** (event.mouse_x - event.mouse_prev_x) if event.type == "TRACKPADZOOM" else self.factor)
         else:
             v, pinch = view_for(context.area), event.type == "TRACKPADZOOM"
             f = 1.01 ** (event.mouse_x - event.mouse_prev_x) if pinch else self.factor
@@ -246,11 +270,11 @@ class ATLAS_OT_view_zoom(bpy.types.Operator):
 
 
 class Looks(In2D):
-    """For tools that only move the view, so they work on graphs too."""
+    """For tools that only move the view, so they work on graphs and History too."""
 
     @classmethod
     def poll(cls, context):
-        return view_of(context) in ("schematic", "wiring", "board", "scope") and S.design is not None
+        return view_of(context) in ("schematic", "wiring", "board", "scope", "loom", "sketch") and S.design is not None
 
 
 class ATLAS_OT_hover(Looks, bpy.types.Operator):
@@ -258,6 +282,9 @@ class ATLAS_OT_hover(Looks, bpy.types.Operator):
 
     def invoke(self, context, event):
         if context.region.type == "WINDOW" and view_for(context.area).k:
+            if view_of(context) == "loom":
+                loom.hover(context, event)
+                return {"PASS_THROUGH"}
             if view_of(context) == "scope":
                 S.scope_mouse = view_for(context.area).to_unit(context.region, event.mouse_region_x, event.mouse_region_y)[0]
                 context.area.tag_redraw()
@@ -294,9 +321,11 @@ class ATLAS_OT_view_pan(Looks, bpy.types.Operator):
 
     def _by(self, context, dx, dy):
         v, ax = view_for(context.area), _graphs(context)
-        if not v.k:
+        if view_of(context) == "loom":
+            loom.pan(context, v, dx, dy)
+        elif not v.k:
             return
-        if ax is None:
+        elif ax is None:
             v.cx -= dx / v.k
             v.cy -= dy / v.k
         elif self.closer is not None:
@@ -317,6 +346,10 @@ class ATLAS_OT_view_all(Looks, bpy.types.Operator):
             context.area.tag_redraw()
             return {"FINISHED"}
         region = next(r for r in context.area.regions if r.type == "WINDOW")
+        if view_of(context) == "loom":
+            loom.fit(region, view_for(context.area))
+            context.area.tag_redraw()
+            return {"FINISHED"}
         view_for(context.area).fit(region, S.drawing(view_of(context)).box() or (0, 0, 40, 25))
         context.area.tag_redraw()
         return {"FINISHED"}
@@ -339,8 +372,10 @@ class ATLAS_OT_select(In2D, bpy.types.Operator):
     extend: BoolProperty()
 
     def invoke(self, context, event):
-        self.kind, self.d, self.start, self.tag = _find(context, event)
         self.px = event.mouse_region_x, event.mouse_region_y
+        if (b := view_for(context.area).back) and b[0] <= self.px[0] <= b[2] and b[1] <= self.px[1] <= b[3]:
+            return bpy.ops.atlas.view_all()
+        self.kind, self.d, self.start, self.tag = _find(context, event)
         self.moving = False
         if self.tag and self.tag.startswith("pin:") and self.kind != "board":
             bpy.ops.atlas.wire("INVOKE_DEFAULT")
@@ -746,6 +781,11 @@ class ATLAS_OT_delete(In2D, bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _some(names) -> str:
+    names = list(names)
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
 class ATLAS_OT_track(In2D, bpy.types.Operator):
     """Draw copper: click a pad, then corners, then another pad. V changes layer with a via"""
     bl_idname, bl_label, bl_options = "atlas.track", "Draw track", {"REGISTER", "BLOCKING"}
@@ -786,14 +826,28 @@ class ATLAS_OT_track(In2D, bpy.types.Operator):
         for c in self.cmds:
             if c["do"] == "add_track":
                 o.line(c["pts"], fade(COLOR[c["layer"]], .8), S.opts.track_width)
+        hits = S.ctx.board.in_the_way(self._copper([*self.pts, at])) if self.pts else {}
         if self.pts:
-            o.line([*self.pts, at], fade(COLOR[self.layer], .8), S.opts.track_width)
+            o.line([*self.pts, at], fade(rgb("#ffffff") if hits else COLOR[self.layer], .8), S.opts.track_width)
+        for x, y in hits.values():
+            o.circle(x, y, .45, None, rgb("#ff5a52"), .12)
         if self.net:
             for g in S.ctx.board.groups.get(self.net, ()):
                 for i in g:
                     if i.kind == "pad":
                         o.circle(*i.center, i.r or .7, None, (1, 1, 1, 1), .12)
-        show_over(context, o, f"{self.net or 'Click a pad to start'}    {self.layer} copper, {S.opts.track_width:g} mm    V: via    Esc: stop")
+        show_over(context, o, f"{self.net or 'Click a pad to start'}    " + (f"Would touch {_some(hits)}    " if hits else "") + f"{self.layer} copper, {S.opts.track_width:g} mm    V: via    Esc: stop")
+
+    def _copper(self, pts, layer="") -> list[Copper]:
+        return [Copper("", self.net, (layer or self.layer,), [a, b], S.opts.track_width / 2, "track") for a, b in zip(pts, pts[1:])]
+
+    def _finish(self):
+        b, new = S.ctx.board, []
+        for c in self.cmds:
+            new += self._copper(c["pts"], c["layer"]) if c["do"] == "add_track" else [Copper("", self.net, LAYERS, [tuple(c["at"])], b.rules["via"] / 2, "via")]
+        hits = b.in_the_way(new)
+        if S.do(*self.cmds, note="draw a track") is not None and hits:
+            S.say(f"That track touches or crowds {_some(hits)}. Ctrl Z takes it away.", True)
 
     def _commit(self):
         if len(self.pts) > 1:
@@ -803,7 +857,7 @@ class ATLAS_OT_track(In2D, bpy.types.Operator):
         super().leave(context)
         self._commit()
         if self.cmds:
-            S.do(*self.cmds, note="draw a track")
+            self._finish()
 
     @while_shown
     def modal(self, context, event):
@@ -836,7 +890,7 @@ class ATLAS_OT_track(In2D, bpy.types.Operator):
                 if pad is not None:
                     self._commit()
                     show_over(context, None)
-                    S.do(*self.cmds, note="draw a track")
+                    self._finish()
                     return {"FINISHED"}
             self._show(context, event)
         elif event.type in ("WHEELUPMOUSE", "WHEELDOWNMOUSE", "MIDDLEMOUSE"):
@@ -861,7 +915,7 @@ class ATLAS_OT_autoroute(bpy.types.Operator):
 
 
 class ATLAS_OT_undo(bpy.types.Operator):
-    """Undo the last change to the design, whoever made it"""
+    """Undo the last change to the design, or to the drawing board on the Sketch tab, whoever made it"""
     bl_idname, bl_label = "atlas.undo", "Undo"
     redo: BoolProperty()
 
@@ -870,7 +924,11 @@ class ATLAS_OT_undo(bpy.types.Operator):
         return S.design is not None
 
     def execute(self, context):
-        S.undo(self.redo)
+        from . import pad
+        if pad.on_tab(context.window):
+            pad.undo(self.redo)
+        else:
+            S.undo(self.redo)
         return {"FINISHED"}
 
 
@@ -945,6 +1003,7 @@ def register():
     key("atlas.delete", "X")
     key("atlas.delete", "DEL")
     key("atlas.track", "T")
+    key("atlas.track", "T", km=kc.keymaps.new(name="Node Generic", space_type="NODE_EDITOR"))     # where Blender's T, its toolbar, is tried first
     km2 = kc.keymaps.new(name="Screen", space_type="EMPTY")
     _keys.append((km2, km2.keymap_items.new("atlas.mouse", "MOUSEMOVE", "ANY", any=True, head=True)))
     for typ, mods, redo in (("Z", ("ctrl",), False), ("Z", ("ctrl", "shift"), True), ("Y", ("ctrl",), True)):
