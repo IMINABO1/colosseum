@@ -338,7 +338,7 @@ def note(region, message: tuple[str, bool, float], y):
     if not text or time.time() - at > max(9 if bad else 4, 2 + len(text) / 12):
         return
     k = bpy.context.preferences.system.ui_scale
-    size, lead, y = 13 * k, 18 * k, floor(region, y)
+    size, lead, y = max(round(13 * k), 4), 18 * k, floor(region, y)      # as draw_text rounds it, or the box is too narrow
     rows = beside(region, text, size)
     blf.size(0, size)
     box(region, 12, y, max(blf.dimensions(0, r)[0] for r in rows) + 24, len(rows) * lead + 8 * k, rgb("#b3261e") if bad else rgb("#1f2937"), None, 6)

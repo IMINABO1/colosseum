@@ -8,7 +8,7 @@ from . import gears, loads, push, scale, stack, surroundings  # noqa: F401
 JOINTS = ("rigid", "revolute", "slider", "cylindrical", "planar", "ball")
 from .meshed import links
 
-JOINT_FIELDS = ("type", "a", "b", "offset", "angle", "flush", "value", "limits", "torque_nm", "force_n", "friction", "holds_n", "geared")
+JOINT_FIELDS = ("type", "a", "b", "offset", "angle", "flush", "value", "limits", "torque_nm", "force_n", "friction", "holds_n", "geared", "shift", "tilt")
 FASTENER_FIELDS = ("type", "screw", "through", "into", "load_n")
 
 
@@ -54,6 +54,11 @@ def _check_joint(d, j, model=None):
     for k in ("offset", "angle", "value"):
         if k in j:
             _length(d, j[k], k)
+    for k in ("shift", "tilt"):
+        if k in j:
+            if j["type"] != "rigid":
+                raise CommandError(f"only a rigid joint can have a {k}; set {k} to null first")
+            j[k] = _three(d, j[k], k)
     if "flush" in j and not isinstance(j["flush"], bool):
         raise CommandError(f"flush must be true or false, not {j['flush']!r}")
     if "limits" in j:
@@ -351,12 +356,14 @@ def _check_ends(d, refs, model=None):
 
 @command
 def add_joint(d: Design, a: str, b: str, type: str = "rigid", id: str | None = None, offset: float | str = 0, angle: float | str = 0,
-              flush: bool = False, value: float = 0, limits: list | None = None, torque_nm: float | None = None, force_n: float | None = None, friction: float | None = None, holds_n: float | None = None):
+              flush: bool = False, value: float = 0, limits: list | None = None, torque_nm: float | None = None, force_n: float | None = None, friction: float | None = None, holds_n: float | None = None,
+              shift: list | None = None, tilt: list | None = None):
     """Join two connectors, e.g. a="base.rim", b="lid.under". They face each other and their centres meet.
     type: rigid, revolute, slider, cylindrical, planar or ball. offset is a gap along the axis, angle a twist.
     flush: point the same way instead of facing. value: current position; limits [min, max] are swept for collisions.
     torque_nm: what the motor on a revolute joint can deliver; force_n the same for a slider. friction: what it takes to get the joint moving, in N·m, or N for a slider.
-    holds_n: the force in N that pulls a rigid joint apart, for a snap fit, glue or pins in a socket. Without it the joint never lets go when something hits it."""
+    holds_n: the force in N that pulls a rigid joint apart, for a snap fit, glue or pins in a socket. Without it the joint never lets go when something hits it.
+    shift [x, y, z] in mm and tilt [x, y, z] in degrees: a rigid joint only, how far b sits from where the connectors meet, along the axes of a. Dragging a part by hand sets them."""
     if type not in JOINTS:
         raise CommandError(f"joint type must be one of {', '.join(JOINTS)}; use add_fastener for screws")
     joints = d.data["assembly"]["joints"]
@@ -364,7 +371,7 @@ def add_joint(d: Design, a: str, b: str, type: str = "rigid", id: str | None = N
     if jid in joints:
         raise CommandError(f"joint {jid!r} already exists")
     j = {"type": type, "a": a, "b": b}
-    for k, v, dv in (("offset", offset, 0), ("angle", angle, 0), ("flush", flush, False), ("value", value, 0), ("limits", limits, None), ("torque_nm", torque_nm, None), ("force_n", force_n, None), ("friction", friction, None), ("holds_n", holds_n, None)):
+    for k, v, dv in (("offset", offset, 0), ("angle", angle, 0), ("flush", flush, False), ("value", value, 0), ("limits", limits, None), ("torque_nm", torque_nm, None), ("force_n", force_n, None), ("friction", friction, None), ("holds_n", holds_n, None), ("shift", shift, None), ("tilt", tilt, None)):
         if v != dv:
             j[k] = v
     _check_joint(d, j)

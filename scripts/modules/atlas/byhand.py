@@ -505,7 +505,8 @@ STEPS = {
     "holes": ("Connectors at every round hole", dict(of=("At", Choice({"pins": "Round pins", "holes": "Round holes"})), d=_mm("Only this diameter"), thread=("They are tapped", Words("thread"))))}
 STEP = Either({title: _feature(type=Field("Kind", Fixed(k)), **more) for k, (title, more) in STEPS.items()})
 _ONE_JOINT = dict(offset=_mm("Gap along the axis"), angle=("Twist", Num("°", sums=True)), flush=("Point the same way", Switch(), "Instead of facing each other"), value=("Position now", Num("° or mm", sums=True)), limits=("Can go", Vec("° or mm", ("From", "To"), sums=True)),
-                  torque_nm=("Motor torque", Num("N·m")), force_n=("Motor force", Num("N")), friction=("Friction", Num("N·m or N")), holds_n=("Comes apart at", Num("N"), "For a snap fit or glue. Empty never lets go"))
+                  torque_nm=("Motor torque", Num("N·m")), force_n=("Motor force", Num("N")), friction=("Friction", Num("N·m or N")), holds_n=("Comes apart at", Num("N"), "For a snap fit or glue. Empty never lets go"),
+                  shift=("Moved off its place", AT, "For a fixed joint. Along the axes of the connector it starts from"), tilt=("Turned from its place", TURN, "For a fixed joint"))
 JOINT = Choice({"rigid": "Fixed", "revolute": "Turns", "slider": "Slides", "cylindrical": "Turns and slides", "planar": "Slides on a plane", "ball": "Swivels"})
 _change = lambda k, v: (v[0], Choice({True: "Yes", False: "No"}) if isinstance(v[1], Switch) else v[1], *v[2:]) if not isinstance(v, Field) else Field(v.label, v.kind, v.hint)
 _NOW = "Only what you fill in changes"

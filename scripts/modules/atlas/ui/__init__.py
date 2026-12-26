@@ -65,6 +65,7 @@ def begin():
     if S.design is None and not bpy.app.background:
         try:
             bpy.context.preferences.view.show_navigate_ui = False  # ATLAS_GGT_view draws these buttons
+            bpy.context.scene.tool_settings.use_keyframe_insert_auto = False    # a drag changes the design; Blender's own animation isn't used
             panels.open_design(start_project())
             scene.apply_style()
         except Exception:

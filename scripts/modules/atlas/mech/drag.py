@@ -1,7 +1,8 @@
-"""What it means to drag a part that joints hold: a hinge turns, a slide moves, and what is fixed together goes together."""
+"""What it means to drag a part that joints hold: a hinge turns, a slide moves, and a fixed part gets a new place of its own."""
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -21,14 +22,15 @@ def dragged(m: Model, to: dict[str, np.ndarray]) -> tuple[list[dict], list[str]]
         turn = there[:, :3] @ here[:, :3].T
         move = np.column_stack([turn, there[:, 3] - turn @ here[:, 3]])
         k, j = next(((k, j) for k, j in chain if j is None or j.type not in ("rigid", "fastener")), chain[-1])
-        if (j.id if j else k) in done:
+        if (j.id if j else cid) in done:
             continue
-        done.add(j.id if j else k)
+        if j or k == cid:
+            done.add(j.id if j else k)
         if j is None:
             if k != cid:
-                said.append(f"{cid} is fixed to {k}, so everything on it moved together.")
-            if k != cid and not m.data["assembly"]["components"][k].get("ground"):
-                said[-1] = f"{cid} is held by a joint. Change the joint, or delete it, to move it."
+                cmd, why = _apart(m, chain[0][1], cid, move, k)
+                said.append(why)
+                cmds += [cmd] if cmd else []
                 continue
             old = _mat(m.components[k].loc)
             at = move[:, :3] @ old[:, 3] + move[:, 3]
@@ -44,6 +46,23 @@ def dragged(m: Model, to: dict[str, np.ndarray]) -> tuple[list[dict], list[str]]
             if v is not None:
                 cmds.append({"do": "set_joint", "id": j.id, "changes": {"value": v}})
     return cmds, said
+
+
+def _apart(m: Model, j, cid: str, move: np.ndarray, root: str) -> tuple[dict | None, str]:
+    """The command that takes a part off the place where a fixed joint holds it, and what hangs from it along, and what to say."""
+    other = next(e[0] for e in j.ends if e[0] != cid)
+    if j.type == "fastener":
+        return None, f"{cid} is screwed into {other} by {j.id}. Drag {other}, or delete {j.id} to move the screw by itself."
+    if any(isinstance(v, str) for k in ("shift", "tilt") for v in j.data.get(k) or ()):
+        return None, f"{j.id} gets its place from a formula, so it can't be dragged. Change the formula instead."
+    full = lambda a: np.vstack([a, [0, 0, 0, 1]])
+    A, B = ((full(move) if c == cid else np.eye(4)) @ full(_mat(m.components[c].world(n))) for c, n in j.ends)
+    plain = full(_mat(m.transform(replace(j, data={k: v for k, v in j.data.items() if k not in ("shift", "tilt")}))))
+    off = np.linalg.inv(A) @ B @ np.linalg.inv(plain)
+    shift, tilt = [round(float(v), 2) + 0.0 for v in off[:3, 3]], [v + 0.0 for v in turns(off[:3, :3])]
+    back = math.hypot(*shift) < .05 and max(map(abs, tilt)) < .05
+    cmd = {"do": "set_joint", "id": j.id, "changes": {"shift": None if back or not any(shift) else shift, "tilt": None if back or not any(tilt) else tilt}}
+    return cmd, f"{cid} is back in its place on {other}." if back else f"Moved {cid} off its place on {other}. To move everything together, drag {root}. Ctrl Z takes it back."
 
 
 SHAPES = {"Cube": "block", "Cylinder": "cylinder", "Cone": "cone", "Sphere": "ball", "Icosphere": "ball"}     # what Blender calls it

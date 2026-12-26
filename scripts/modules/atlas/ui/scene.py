@@ -672,7 +672,8 @@ def moved_by_hand():
             S.say(" ".join(out[:2]) + (f" And {len(out) - 2} more." if len(out) > 2 else ""))
         return
     cmds, said = dragged(model(), to)
-    if not cmds or S.do(*cmds, note="move"):
+    who = [next((k for k, c in model().components.items() if c.via == q["id"]), q["id"]) if q["do"] == "set_joint" else q["id"] for q in cmds]
+    if not cmds or S.do(*cmds, note=f"move {who[0]}" + (f" and {len(who) - 1} more" if len(who) > 1 else "")):
         for x in said[:1]:
             S.say(x, not cmds)
 

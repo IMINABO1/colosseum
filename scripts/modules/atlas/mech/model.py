@@ -240,6 +240,8 @@ class Model:
             t = t * Pos(0, 0, v)
         elif j.type in ("revolute", "planar"):
             ang += v
+        if j.data.get("shift") or j.data.get("tilt"):
+            t = Location(*(tuple(number(v, self.params) for v in j.data.get(k) or (0, 0, 0)) for k in ("shift", "tilt"))) * t
         return t * Rot(0, 0, ang) * (Location() if j.data.get("flush") else FLIP)
 
     def _place(self, override: dict[str, float] | None = None):

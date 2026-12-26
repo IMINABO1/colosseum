@@ -78,16 +78,68 @@ def test_a_slide_moves_along_and_stops_at_its_limit():
     assert "stops at 12 mm" in said[0] and np.allclose(after(d, cmds)["arm"][:, 3], at["arm"][:, 3] + [0, 0, 12], atol=1e-6)
 
 
-def test_what_is_fixed_together_goes_together():
+def test_a_fixed_part_moves_by_itself_and_what_hangs_from_it_goes_along():
+    for flush in (False, True):
+        d = arm("rigid", flush=flush, angle=30, offset=2)
+        at = places(d)
+        want = moved(at["arm"], by=(5, 6, 7), deg=40)
+        cmds, said = dragged(Model.of(d), {"arm": want})
+        now = after(d, cmds)
+        assert [(c["do"], c["id"]) for c in cmds] == [("set_joint", "swing")] and "off its place on base" in said[0] and "drag base" in said[0]
+        assert np.allclose(now["base"], at["base"]) and np.allclose(now["arm"], want, atol=.02)
+        T = np.vstack([at["arm"], [0, 0, 0, 1]])
+        along = np.vstack([want, [0, 0, 0, 1]]) @ np.linalg.inv(T) @ np.vstack([at["tip"], [0, 0, 0, 1]])
+        assert np.allclose(now["tip"], along[:3], atol=.03)
+        cmds, said = dragged(Model.of(d), {"arm": moved(now["arm"], by=(1, 0, 0))})
+        assert np.allclose(after(d, cmds)["arm"][:, 3], now["arm"][:, 3] + [1, 0, 0], atol=.02), "again, from where it is"
+        cmds, said = dragged(Model.of(d), {"arm": at["arm"]})
+        after(d, cmds)
+        assert "back in its place" in said[0] and not {"shift", "tilt"} & set(d.data["assembly"]["joints"]["swing"])
+        assert np.allclose(places(d)["arm"], at["arm"], atol=1e-6)
+
+
+def test_the_end_that_is_placed_can_be_either():
+    d = arm("rigid")
+    j = d.data["assembly"]["joints"]["swing"]
+    j["a"], j["b"] = j["b"], j["a"]
+    at = places(d)
+    want = moved(at["arm"], by=(5, 6, 7), deg=40)
+    cmds, _ = dragged(Model.of(d), {"arm": want})
+    assert np.allclose(after(d, cmds)["arm"], want, atol=.02)
+
+
+def test_dragging_what_everything_stands_on_moves_it_all():
     d = arm("rigid")
     at = places(d)
-    cmds, said = dragged(Model.of(d), {"tip": moved(at["tip"], by=(5, 6, 0), deg=40)})
+    for what in (["base"], list(at)):
+        cmds, said = dragged(Model.of(d), {k: moved(at[k], by=(5, 6, 0)) for k in what})
+        assert [c["do"] for c in cmds] == ["move_component"] and cmds[0]["id"] == "base" and not said
     now = after(d, cmds)
-    assert [c["id"] for c in cmds] == ["base"] and "moved together" in said[0]
-    assert np.allclose(now["tip"], moved(at["tip"], by=(5, 6, 0), deg=40), atol=.02)
+    assert all(np.allclose(now[k], moved(at[k], by=(5, 6, 0)), atol=.02) for k in at)
+
+
+def test_several_fixed_parts_each_go_where_they_were_dragged():
     d = arm("rigid")
-    cmds, said = dragged(Model.of(d), {k: moved(T, by=(5, 6, 0)) for k, T in at.items()})
-    assert len(cmds) == 1 and not said, "dragging all of it is one move"
+    for i in range(3):
+        after(d, [{"do": "add_component", "part": "tip", "id": f"t{i}"}, {"do": "add_joint", "id": f"h{i}", "a": "base.top", "b": f"t{i}.foot", "offset": 9 * i}])
+    at = places(d)
+    cmds, _ = dragged(Model.of(d), {f"t{i}": moved(at[f"t{i}"], by=(20, 0, 0)) for i in range(3)})
+    now = after(d, cmds)
+    assert len(cmds) == 3 and all(np.allclose(now[k][:, 3] - at[k][:, 3], [20, 0, 0] if k in ("t0", "t1", "t2") else 0, atol=.02) for k in at)
+
+
+def test_only_a_fixed_joint_can_be_moved_off_its_place():
+    from atlas.doc import CommandError
+    d = arm()
+    try:
+        after(d, [{"do": "set_joint", "id": "swing", "changes": {"shift": [1, 0, 0]}}])
+        raise AssertionError("a hinge took a shift")
+    except CommandError as e:
+        assert "only a rigid joint" in str(e)
+    m = Model.of(arm("rigid"))
+    m.joints["fixed"].data = {**m.joints["fixed"].data, "shift": ["=w", 0, 0]}
+    cmds, said = dragged(m, {"tip": moved(_mat(m.components["tip"].loc), by=(1, 0, 0))})
+    assert not cmds and "formula" in said[0]
 
 
 def test_what_a_joint_cant_do_is_said_and_changes_nothing():

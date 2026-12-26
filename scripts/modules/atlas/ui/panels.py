@@ -213,6 +213,10 @@ def _joint_rows(add, k, j):
         return
     add("joint", "Gap", f"joint:{k}", "offset", j.get("offset", 0), "mm")
     add("joint", "Twist", f"joint:{k}", "angle", j.get("angle", 0), "°")
+    for key, label, unit in (("shift", "Moved", "mm"), ("tilt", "Turned", "°")):
+        if key in j or key == "shift" and "tilt" in j:
+            for i, v in enumerate(j.get(key) or (0, 0, 0)):
+                add("joint", f"{label} {'XYZ'[i]}", f"joint:{k}", f"{key}.{i}", v, unit)
     if j["type"] != "rigid":
         lim = j.get("limits") or ["", ""]
         add("joint", "Position", f"joint:{k}", "value", j.get("value", 0), "mm" if j["type"] in ("slider", "cylindrical") else "°")
@@ -267,6 +271,11 @@ def run_edits():
                 if lim[0] > lim[1]:
                     lim[1 - end] = lim[end]
                 key, v = "limits", lim
+            elif key.startswith(("shift.", "tilt.")):
+                key, _, i = key.partition(".")
+                own = list(j.get(key) or (0, 0, 0))
+                own[int(i)] = v or 0
+                v = own if any(own) else None
             ok = S.do({"do": "set_joint", "id": ref, "changes": {key: v}}, note=f"{ref} {key}")
         elif kind == "physics":
             own = copy.deepcopy(d["assembly"]["components"][ref].get("physics", {}))
