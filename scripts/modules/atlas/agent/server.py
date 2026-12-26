@@ -94,7 +94,7 @@ def here() -> Path:
 
 
 def design() -> Design:
-    return Held(ROOT) if screen.held(ROOT) and not drafts.current(ROOT) else Design(here())
+    return Held(ROOT) if screen.held(ROOT) and not drafts.current(ROOT) and AUTHOR != "you" else Design(here())
 
 
 def _j(v) -> str:

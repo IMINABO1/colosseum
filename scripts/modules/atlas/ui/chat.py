@@ -168,7 +168,7 @@ class Chat:
         if not self.root or time.time() - self.looked < 2:
             return False
         self.looked = time.time()
-        known, self.behind = [j["id"] for j in self.behind], [j for j in jobs.every(self.root) if j["state"] == "working"]
+        known, self.behind = [j["id"] for j in self.behind], [j for j in jobs.every(self.root) if j["state"] == "working" and not j.get("hand")]
         new = [] if self.busy else jobs.news(self.root, self.id)
         for j in new:
             jobs.told(self.root, j["id"])

@@ -333,17 +333,19 @@ class State:
                 if not wrong:
                     then()
         elif not (self.simulating and self.simulating.is_alive()) and self._read_scope():
+            from .forms import working
             from .motion import play
             from .panels import show_scope
+            who = "You" if working() else "The assistant"
             if self.scope and self.scope["kind"] == "motion":
-                self.say("The assistant simulated how it moves. It is on the Simulation tab.")
+                self.say(f"{who} simulated how it moves. It is on the Simulation tab.")
                 play(asked=False)
             elif self.scope and self.scope["kind"] == "chip":
                 from .chips import show
-                self.say(f"The assistant tested {self.scope['chip']}. It is on the Chip tab.")
+                self.say(f"{who} tested {self.scope['chip']}. It is on the Chip tab.")
                 show(self.scope["chip"])
             else:
-                self.say("The assistant simulated the circuit.")
+                self.say(f"{who} simulated the circuit.")
                 show_scope(asked=False)
         try:
             if self.now.reload():

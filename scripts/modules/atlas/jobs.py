@@ -57,19 +57,20 @@ def _alive(j: dict) -> bool:
         return False
 
 
-def start(root, tool: str, args: dict, then: str = "", thread: str = "", draft: str = "", python: str | None = None) -> int:
-    """Run one of the slow tools in a program of its own. then: what the assistant means to do with the answer, which also wakes it."""
-    if tool not in SLOW:
+def start(root, tool: str, args: dict, then: str = "", thread: str = "", draft: str = "", python: str | None = None, hand=False) -> int:
+    """Run one of the slow tools in a program of its own. then: what the assistant means to do with the answer, which also wakes it. hand: the person asked for it, with any tool, and its pictures are kept."""
+    if tool not in SLOW and not hand:
         raise CommandError(f"{tool} can't run in the background; {', '.join(SLOW)} can")
     folder = _folder(root)
     folder.mkdir(parents=True, exist_ok=True)
     with locked(folder / "lock"):
         n = max((int(f.stem) for f in folder.glob("[0-9]*.json") if f.stem.isdigit()), default=0) + 1
-        _write(folder / f"{n:05d}.json", {"id": n, "tool": tool, "args": args, "then": then, "thread": thread, "draft": draft, "state": "working", "begun": time.time(), "said": "", "told": not then})
+        _write(folder / f"{n:05d}.json", {"id": n, "tool": tool, "args": args, "then": then, "thread": thread, "draft": draft, "state": "working", "begun": time.time(), "said": "", "told": not then, "hand": hand})
         for old in sorted(folder.glob("[0-9]*.json"))[:-KEEP]:
             if (_read(old) or {}).get("state") != "working":
-                old.unlink(missing_ok=True)
-    env = {**os.environ, "ATLAS_PROJECT": str(root), "ATLAS_DRAFT": draft, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8"}
+                for f in (old, *folder.glob(f"{old.stem}_*.png")):
+                    f.unlink(missing_ok=True)
+    env = {**os.environ, "ATLAS_PROJECT": str(root), "ATLAS_DRAFT": draft, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8", **({"ATLAS_AGENT": "you"} if hand else {})}
     # The one in between ends at once, so that nothing that closes this program's children finds the real one.
     go = "import subprocess, sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, creationflags=FLAGS)"
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -144,8 +145,16 @@ def long(took: float) -> str:
 def line(j: dict) -> str:
     much = lasted(j)
     args = json.dumps(j["args"], ensure_ascii=False)
-    return f"Job {j['id']}, {j['tool'].removeprefix('atlas_')} {args[:160]}{'…' * (len(args) > 160)}" + (f" in the scratch copy {j['draft']}" if j.get("draft") else "") + ": " + \
+    return f"Job {j['id']}, {j['tool'].removeprefix('atlas_')} {args[:160]}{'…' * (len(args) > 160)}" + (f" in the scratch copy {j['draft']}" if j.get("draft") else "") + (" asked for by the person" if j.get("hand") else "") + ": " + \
         {"working": f"still working, for {much} so far", "done": f"finished after {much}", "failed": f"failed after {much}", "stopped": "stopped"}[j["state"]]
+
+
+def _keep(f: Path, images) -> list[str]:
+    out = []
+    for i, image in enumerate(images):
+        out.append(str(f.with_name(f"{f.stem}_{i}.png")))
+        Path(out[-1]).write_bytes(image.data or Path(image.path).read_bytes())
+    return out
 
 
 def main(root: str, n: int):
@@ -159,8 +168,8 @@ def main(root: str, n: int):
     _write(f, j)
     try:
         out = getattr(server, j["tool"])(**j["args"])
-        text = out if isinstance(out, str) else "\n".join(x for x in out if isinstance(x, str))
-        end = {"state": "done", "said": text}
+        out = out if isinstance(out, (list, tuple)) else [out]
+        end = {"state": "done", "said": "\n".join(x for x in out if isinstance(x, str)), "pictures": _keep(f, [x for x in out if not isinstance(x, str)]) if j.get("hand") else []}
     except Exception as e:
         if not isinstance(e, ValueError) and type(e).__name__ != "ToolError":
             traceback.print_exc()

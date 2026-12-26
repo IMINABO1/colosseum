@@ -17,7 +17,7 @@ from ..elec.library import fmt, parse_value
 from ..mech import motion as mechanics
 from ..mech.commands import _members
 from ..pad import COLORS
-from . import chat, edit3d, groups, history, loom, motion, notes, pad, scene
+from . import chat, edit3d, forms, groups, history, loom, motion, notes, pad, scene
 from .edit3d import num
 from .state import S, VIEW_OF, example, home, redraw, settings, view_of
 
@@ -344,6 +344,7 @@ class SelectionPanel(Side):
         if not kind:
             la.label(text="Nothing selected")
             return
+        forms.more(la)
         if scene.where(f"{kind}:{key}"):
             la.operator("atlas.look", icon="ZOOM_SELECTED").what = "model"
         d = S.data
@@ -412,6 +413,7 @@ class DimsPanel(Side):
         r.prop(S.opts, "new_dim", text="")
         r.prop(S.opts, "new_dim_value", text="")
         r.operator("atlas.add_dim", text="", icon="ADD")
+        la.menu(forms.menu_name("Tolerances"))
 
 
 class PartsPanel(Side):
@@ -470,6 +472,7 @@ class ChecksPanel(Side):
 
     def draw(self, context):
         list_checks(self.layout, context)
+        self.layout.menu(forms.menu_name("Rules and goals"))
 
 
 class HistoryPanel(Side):
@@ -1043,9 +1046,12 @@ class ATLAS_MT_add(bpy.types.Menu):
         la.operator_context = "INVOKE_DEFAULT"
         la.operator("atlas.new_part", icon="MESH_CUBE")
         la.operator("atlas.bought_part", icon="PACKAGE")
+        la.menu(forms.menu_name("Parts"), text="More about parts")
+        la.menu(forms.menu_name("Library"))
         la.separator()
         la.operator("atlas.join", icon="LINKED").screw = False
         la.operator("atlas.join", text="Screw", icon="MOD_SCREW").screw = True
+        la.menu(forms.menu_name("Assembly"), text="More about the assembly")
 
 
 class ATLAS_MT_face(bpy.types.Menu):
@@ -1063,6 +1069,7 @@ class ATLAS_MT_face(bpy.types.Menu):
         la.operator("atlas.edge", icon="MOD_BEVEL")
         la.operator("atlas.shell", icon="MOD_SOLIDIFY")
         la.operator("atlas.connector", icon="EMPTY_ARROWS")
+        la.operator("atlas.form", text="Every kind of step…", icon="ADD").name = "add_feature"
 
 
 def view3d_header(self, context):
@@ -1154,6 +1161,7 @@ def node_header(self, context):
         r.ui_units_x = 5
         r.prop(o, "track_width")
         la.operator("atlas.autoroute", icon="AUTO")
+    la.menu(forms.menu_name({"schematic": "Circuit", "wiring": "Wires", "board": "Board"}[kind]), text="More")
     la.separator_spacer()
     if kind != "board":
         la.prop(o, "show_flow", toggle=True, icon="PLAY")
@@ -1179,6 +1187,8 @@ def topbar(self, context):
         return
     la.menu("ATLAS_MT_file")
     la.menu("ATLAS_MT_edit")
+    if S.design:
+        la.menu("ATLAS_MT_tools")
     if context.screen.show_fullscreen:
         la.operator("screen.back_to_previous", text="Back", icon="SCREEN_BACK")
         return

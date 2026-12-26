@@ -235,10 +235,10 @@ class ATLAS_OT_type_undo(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return _of(context) is not None or typed.of(context, "atlas_code") is not None
+        return _of(context) is not None or typed.of(context, "atlas_code") is not None or typed.of(context, "atlas_form") is not None
 
     def execute(self, context):
-        if not typed.step(_of(context) or typed.of(context, "atlas_code"), self.redo):
+        if not typed.step(_of(context) or typed.of(context, "atlas_code") or typed.of(context, "atlas_form"), self.redo):
             S.say(f"There is nothing more to {'redo' if self.redo else 'undo'} in this text.")
         return {"FINISHED"}
 
