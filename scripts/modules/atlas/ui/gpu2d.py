@@ -1,14 +1,16 @@
 """Draws a Drawing with the GPU: one triangle batch in painting order, then text."""
 from __future__ import annotations
 
+import functools
 import math
+import time
 
 import blf
 import gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 
-from ..draw.display import Drawing, flow_dots
+from ..draw.display import Drawing, flow_dots, rgb
 
 _shader = None
 _cache: dict[int, tuple] = {}
@@ -291,6 +293,57 @@ def texts(region, view, ops):
         if not (-600 < x < region.width + 600 and -100 < y < region.height + 100):
             continue
         draw_text(x, y, o.text, px, o.color, o.ax, o.ay, o.rot, o.bold)
+
+
+@functools.lru_cache(maxsize=1500)
+def wrap(text, width, size) -> list[str]:
+    blf.size(0, size)
+    out = []
+    for para in text.split("\n"):
+        line = ""
+        for word in para.split(" "):
+            trial = f"{line} {word}" if line else word
+            if blf.dimensions(0, trial)[0] <= width:
+                line = trial
+                continue
+            if line:
+                out.append(line)
+            while blf.dimensions(0, word)[0] > width and len(word) > 4:
+                n = len(word)
+                while n > 1 and blf.dimensions(0, word[:n])[0] > width:
+                    n -= max(1, n // 12)
+                out.append(word[:n])
+                word = word[n:]
+            line = word
+        out.append(line)
+    return out
+
+
+def floor(region, y) -> float:
+    """y, or the height just above the box in which Blender shows the last action's settings, since that covers what is drawn there."""
+    import bpy
+    k = bpy.context.preferences.system.ui_scale
+    return max([y, *(r.y - region.y + r.height + 8 * k for r in bpy.context.area.regions if r.type == "HUD" and r.width > 1 and r.height > 1)])
+
+
+def beside(region, text, size) -> list[str]:
+    """The text in rows that end before the side panel."""
+    return wrap(text, max(region.width - _overlap(region) - 48, 12 * size), size)
+
+
+def note(region, message: tuple[str, bool, float], y):
+    """What Atlas last said, at the bottom left for as long as it takes to read. message: (words, whether it's a refusal, when)."""
+    import bpy
+    text, bad, at = message
+    if not text or time.time() - at > max(9 if bad else 4, 2 + len(text) / 12):
+        return
+    k = bpy.context.preferences.system.ui_scale
+    size, lead, y = 13 * k, 18 * k, floor(region, y)
+    rows = beside(region, text, size)
+    blf.size(0, size)
+    box(region, 12, y, max(blf.dimensions(0, r)[0] for r in rows) + 24, len(rows) * lead + 8 * k, rgb("#b3261e") if bad else rgb("#1f2937"), None, 6)
+    for i, r in enumerate(reversed(rows)):
+        draw_text(24, y + 8 * k + i * lead, r, size, (1, 1, 1, 1))
 
 
 def draw_text(x, y, text, px, color, ax="l", ay="b", rot=0.0, bold=False):

@@ -21,6 +21,7 @@ from ..agent.providers import COMPACT, allows
 from ..doc import PAUSED
 from ..draw.display import rgb
 from . import gpu2d, pad
+from .gpu2d import wrap
 from .state import S, redraw, remember, settings, view_of
 
 BG, CARD, INK, SOFT, LINE, BLUE = map(rgb, ("#17191e", "#22252c", "#e8eaee", "#959ca8", "#30343d", "#3b82f6"))
@@ -541,30 +542,6 @@ def slide(offset):
 
 
 @functools.lru_cache(maxsize=1500)
-def wrap(text, width, size) -> list[str]:
-    blf.size(0, size)
-    out = []
-    for para in text.split("\n"):
-        line = ""
-        for word in para.split(" "):
-            trial = f"{line} {word}" if line else word
-            if blf.dimensions(0, trial)[0] <= width:
-                line = trial
-                continue
-            if line:
-                out.append(line)
-            while blf.dimensions(0, word)[0] > width and len(word) > 4:
-                n = len(word)
-                while n > 1 and blf.dimensions(0, word[:n])[0] > width:
-                    n -= max(1, n // 12)
-                out.append(word[:n])
-                word = word[n:]
-            line = word
-        out.append(line)
-    return out
-
-
-@functools.lru_cache(maxsize=1500)
 def starts(text, width, size) -> list[int]:
     """Where each wrapped row begins in the text it came from."""
     out, n = [], 0
@@ -694,12 +671,13 @@ def draw(region):
     if full := C.context.get(S.opts.provider):
         left -= _meter(region, W - 2 * pad - w, base - 2 * k, full, size * .92, k) + pad
     if S.selected:
-        gpu2d.draw_text(pad, base - 2 * k, _cut(f"Selected: {about()}", left, size * .92), size * .92, SKY)
+        gpu2d.draw_text(pad, base - 2 * k, _fits([f"Selected: {about()}", about()], left, size * .92), size * .92, SKY)
     gpu2d.box(region, pad, 12 * k, W - 2 * pad, box_h, CARD, BLUE if C.focus else LINE, 8 * k, 1.4 if C.focus else 1)
     C.buttons.append(((pad, 12 * k, W - pad, 12 * k + box_h), "input"))
     ty = 12 * k + box_h - .65 * pad - size * .85
     if not C.input and not C.focus:
-        gpu2d.draw_text(2 * pad, ty, wrap("Say what to change…" if C.paused == "held" else "Enter queues, Ctrl Enter steers" if C.busy else "Ask for a circuit, a part, a change…", W - 4 * pad, size)[0], size, SOFT)
+        hints = ["Say what to change…"] if C.paused == "held" else ["Enter queues, Ctrl Enter steers", "Enter queues", "Queue…"] if C.busy else ["Ask for a circuit, a part, a change…", "Ask for a change…", "Ask…"]
+        gpu2d.draw_text(2 * pad, ty, _fits(hints, W - 4 * pad, size), size, SOFT)
     a, b = C.picked()
     begins = starts(C.input, W - 4 * pad, size)[-6:] if a != b else []
     for i, t in enumerate(shown):
@@ -935,6 +913,11 @@ def _item(region, it, y, W, pad, size, lead, floor, k):
 def _cut(text, width, size) -> str:
     rows = wrap(text, width, size)
     return rows[0] if len(rows) == 1 else rows[0].rstrip(", ") + "…"
+
+
+def _fits(ways: list[str], width, size) -> str:
+    """The first of these that fits, or as much as fits of the last."""
+    return next((t for t in ways if blf_width(t, size) <= width), None) or _cut(ways[-1], width, size)
 
 
 SMALL = 52
@@ -1400,6 +1383,21 @@ def topbar(layout):
         layout.operator("atlas.chat_pause", text="Pause AI", icon="PAUSE")
 
 
+def _picks() -> list[tuple[str, float]]:
+    """What to choose about the assistant, and how wide each menu is."""
+    ready = C.status.get(S.opts.provider, {}).get("available")
+    return [("provider", 3.6)] + [("model", 6)] * bool(ready) + [("effort", 3)] * bool(ready and len(effort_items(None, None)) > 1)
+
+
+class ATLAS_PT_chat_picks(bpy.types.Panel):
+    """Which assistant, which model, and how long it thinks"""
+    bl_label, bl_space_type, bl_region_type, bl_options, bl_ui_units_x = "Assistant", "TOPBAR", "HEADER", {"INSTANCED"}, 12
+
+    def draw(self, context):
+        for name, _ in _picks():
+            self.layout.prop(S.opts, name)
+
+
 def header(layout, context):
     o, st = S.opts, C.status.get(S.opts.provider)
     ready = st and st.get("available")
@@ -1411,13 +1409,19 @@ def header(layout, context):
     r = layout.row()
     r.alert = o.permit == "all"
     r.prop(o, "permit", icon_only=True)
-    picks = [("provider", 3.6)] + [("model", 6)] * bool(ready) + [("effort", 3)] * bool(ready and len(effort_items(None, None)) > 1)
+    picks = _picks()
     room = context.region.width / (20 * context.preferences.system.ui_scale) - 5.6 - bool(C.busy or C.paused) * 2.4
     fit = min(1, room / sum(w for _, w in picks))
-    for name, width in picks:
+    if fit < .8:        # too narrow to read three menus beside each other
+        named = "model" if ready else "provider"
         r = layout.row()
-        r.ui_units_x = width * fit
-        r.prop(o, name, text="")
+        r.ui_units_x = max(room, 3)
+        r.popover("ATLAS_PT_chat_picks", text=layout.enum_item_name(o, named, getattr(o, named)))
+    else:
+        for name, width in picks:
+            r = layout.row()
+            r.ui_units_x = width
+            r.prop(o, name, text="")
     if not st:
         layout.label(text="Connecting…")
     elif not ready:
@@ -1425,7 +1429,7 @@ def header(layout, context):
         layout.operator("atlas.chat_refresh", text="", icon="FILE_REFRESH")
 
 
-CLASSES = (ATLAS_OT_chat_click, ATLAS_OT_chat_picture, ATLAS_OT_chat_paste, ATLAS_OT_chat_copy, ATLAS_OT_chat_menu, ATLAS_OT_chat_context, ATLAS_FH_picture, ATLAS_OT_chat_stop, ATLAS_OT_chat_pause, ATLAS_OT_chat_carry_on, ATLAS_OT_chat_new, ATLAS_OT_chat_open, ATLAS_MT_chats, ATLAS_OT_chat_refresh)
+CLASSES = (ATLAS_PT_chat_picks, ATLAS_OT_chat_click, ATLAS_OT_chat_picture, ATLAS_OT_chat_paste, ATLAS_OT_chat_copy, ATLAS_OT_chat_menu, ATLAS_OT_chat_context, ATLAS_FH_picture, ATLAS_OT_chat_stop, ATLAS_OT_chat_pause, ATLAS_OT_chat_carry_on, ATLAS_OT_chat_new, ATLAS_OT_chat_open, ATLAS_MT_chats, ATLAS_OT_chat_refresh)
 _keys: list = []
 
 

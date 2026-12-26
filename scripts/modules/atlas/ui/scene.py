@@ -964,12 +964,7 @@ def draw_pixels():
                 said.append((18 * k, y, w))
                 y -= size * 1.55
         _pointers(region, rv, k, said)
-    msg, bad, at = S.message
-    if msg and time.time() - at < (9 if bad else 4):
-        blf.size(0, 13 * k)
-        w = blf.dimensions(0, msg)[0]
-        gpu2d.box(region, 12, 16, w + 24, 26 * k, rgb("#b3261e") if bad else rgb("#1f2937"), None, 6)
-        gpu2d.draw_text(24, 16 + 8 * k, msg, 13 * k, (1, 1, 1, 1))
+    gpu2d.note(region, S.message, 16)
 
 
 def bill(m) -> list[tuple[int, str, str, str, list[str]]]:

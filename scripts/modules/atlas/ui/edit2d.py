@@ -168,14 +168,12 @@ def _status(region, kind, reading=None):
         "wiring": "Drag a part to move it on the bench. Drag from a terminal to wire it.",
         "board": "Drag a part to move it. T draws a track, R rotates, X deletes.",
         "scope": "Move the mouse over a graph to read it. Wheel zooms in on it, middle button drags, Home shows all."}[kind]
-    gpu2d.draw_text(14, 12, line, 13 * bpy.context.preferences.system.ui_scale, ink)
-    msg, bad, at = S.message
-    if msg and time.time() - at < (9 if bad else 4) and not (kind == "scope" and bpy.context.workspace.name == "Simulation"):      # the 3D view above says it
-        s = 13 * bpy.context.preferences.system.ui_scale
-        blf.size(0, s)
-        w = blf.dimensions(0, msg)[0]
-        gpu2d.box(region, 12, 34, w + 24, s * 2, rgb("#b3261e") if bad else rgb("#1f2937"), None, 6)
-        gpu2d.draw_text(24, 34 + s * .65, msg, s, (1, 1, 1, 1))
+    y, size = gpu2d.floor(region, 12), 13 * bpy.context.preferences.system.ui_scale
+    for row in reversed(gpu2d.beside(region, line, size)):
+        gpu2d.draw_text(14, y, row, size, ink)
+        y += size * 1.4
+    if not (kind == "scope" and bpy.context.workspace.name == "Simulation"):      # the 3D view above says it
+        gpu2d.note(region, S.message, y + 6)
 
 
 def describe(tag) -> str:
