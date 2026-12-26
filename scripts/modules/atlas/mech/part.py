@@ -238,15 +238,13 @@ def build_part(spec: dict, params: dict, solids: dict | None = None) -> Built:
     sketches: dict[str, tuple[Sketch, Plane]] = {}
 
     def combine(a, tool, op):
+        if op not in ("add", "cut", "intersect"):
+            raise ValueError("op must be add, cut or intersect")
         if op == "add":
             return tool if a is None else a + tool
         if a is None:
             raise ValueError("there is nothing to cut yet; add material first")
-        if op == "cut":
-            return a - tool
-        if op == "intersect":
-            return a & tool
-        raise ValueError("op must be add, cut or intersect")
+        return a - tool if op == "cut" else a & tool
 
     for f in spec.get("features", []):
         fid, t = f["id"], f["type"]

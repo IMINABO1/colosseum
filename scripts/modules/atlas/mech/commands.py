@@ -41,7 +41,7 @@ def _three(d, v, what):
     return list(v)
 
 
-def _check_joint(d, j):
+def _check_joint(d, j, model=None):
     fields = FASTENER_FIELDS if j.get("type") == "fastener" else JOINT_FIELDS
     if j.get("type") not in (*JOINTS, "fastener"):
         raise CommandError(f"joint type must be one of {', '.join(JOINTS)}, not {j.get('type')!r}")
@@ -64,7 +64,7 @@ def _check_joint(d, j):
     for k in ("torque_nm", "force_n", "friction", "load_n", "holds_n"):
         if k in j:
             j[k] = real(j[k], k, least=0)
-    _check_ends(d, [j[k] for k in ("a", "b", "screw", "into") if j.get(k)] + list(j.get("through", [])))
+    _check_ends(d, [j[k] for k in ("a", "b", "screw", "into") if j.get(k)] + list(j.get("through", [])), model)
 
 
 def _try_part(d: Design, name: str):
@@ -336,9 +336,9 @@ def arrange_groups(d: Design, order: list):
         d.data["assembly"]["groups"] = {**first, **{k: v for k, v in have.items() if k not in first}}
 
 
-def _check_ends(d, refs):
+def _check_ends(d, refs, model=None):
     from .model import Model
-    m = Model.of(d)
+    m = model or Model.of(d)
     for r in refs:
         comp, dot, con = r.partition(".")
         if comp in d.data["assembly"]["components"] and comp not in m.components:

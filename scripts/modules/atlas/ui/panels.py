@@ -17,7 +17,7 @@ from ..elec.library import fmt, parse_value
 from ..mech import motion as mechanics
 from ..mech.commands import _members
 from ..pad import COLORS
-from . import chat, edit3d, groups, history, loom, motion, pad, scene
+from . import chat, edit3d, groups, history, loom, motion, notes, pad, scene
 from .edit3d import num
 from .state import S, VIEW_OF, example, home, redraw, settings, view_of
 
@@ -389,6 +389,7 @@ class SelectionPanel(Side):
                 if f["id"] == S.opts.feature:
                     r.operator("atlas.delete_feature", text="", icon="X").part = c["part"]
                     rows(col.box(), "feat")
+            la.operator("atlas.script", text="Edit as a script", icon="TEXT").part = c["part"]
         else:
             rows(la, "feat")
         if any(f.group == "joint" for f in S.opts.fields):
@@ -1028,6 +1029,8 @@ class ATLAS_MT_edit(bpy.types.Menu):
         self.layout.operator("atlas.undo", text="Undo", icon="LOOP_BACK").redo = False
         self.layout.operator("atlas.undo", text="Redo", icon="LOOP_FORWARDS").redo = True
         self.layout.operator("atlas.history", icon="RECOVER_LAST")
+        self.layout.operator("atlas.script", text="Design as a script", icon="TEXT").part = ""
+        self.layout.operator("atlas.clear_notes", icon="TRASH")
         self.layout.separator()
         self.layout.operator("screen.userpref_show", text="Preferences…", icon="PREFERENCES")
 
@@ -1082,7 +1085,9 @@ def view3d_header(self, context):
     r.prop(o, "joint_type", text="")
     la.operator("atlas.join", text="Screw", icon="MOD_SCREW").screw = True
     motion.header(la)
+    la.operator("atlas.script", icon="TEXT").part = ""
     la.separator_spacer()
+    notes.header(la, context)
     r = la.row(align=True)
     r.operator("atlas.hide", icon="HIDE_ON").what = "hide"
     if S.hidden:

@@ -327,6 +327,11 @@ class Design:
             out.append({k: e[k] for k in ("rev", "author", "time", "note")})
         return out
 
+    def when(self, redo: bool) -> float | None:
+        """When the change that undo or redo would touch was made."""
+        steps = sorted(self.hist.glob("*.redo" if redo else "*.json")) if self.hist else []
+        return json.loads(steps[0 if redo else -1].read_text(encoding="utf-8"))["time"] if steps else None
+
     def undo(self) -> str | None:
         with self._lock():
             self.reload()

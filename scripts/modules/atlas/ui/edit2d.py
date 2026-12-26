@@ -936,7 +936,7 @@ class ATLAS_OT_autoroute(bpy.types.Operator):
 
 
 class ATLAS_OT_undo(bpy.types.Operator):
-    """Undo the last change to the design, or to the drawing board on the Sketch tab, whoever made it"""
+    """Undo the last change to the design, to what is drawn on the model, or to the drawing board on the Sketch tab, whoever made it"""
     bl_idname, bl_label = "atlas.undo", "Undo"
     redo: BoolProperty()
 
@@ -945,10 +945,10 @@ class ATLAS_OT_undo(bpy.types.Operator):
         return S.design is not None
 
     def execute(self, context):
-        from . import pad
+        from . import notes, pad
         if pad.on_tab(context.window):
             pad.undo(self.redo)
-        else:
+        elif not (context.area and context.area.type == "VIEW_3D" and notes.undo(self.redo)):
             S.undo(self.redo)
         return {"FINISHED"}
 
