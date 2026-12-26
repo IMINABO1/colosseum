@@ -184,6 +184,9 @@ def test_a_print_is_weaker_across_its_layers():
     pull = [{"on": "bar.>Z", "pressure": -5}, {"on": "bar.<Z", "pressure": -5}]
     f = ask(d, [], pull, mesh="quick")
     assert f["between_layers"]
+    assert "coming apart" in loads.words(f)
+    pressed = {**f, "layers": {"pull": -6.4, "shear": 3.7, "bears": 25.0}}
+    assert "sliding" in loads.words(pressed) and "6.4 MPa presses" in loads.words(pressed) and "-6.4" not in loads.words(pressed)
     near(f["safety"], .3 * 55 / 5, .02)
     near(ask(d, [], pull, mesh="quick", layers={"bar": ">X"})["safety"], 55 / 5, .02)
     near(ask(d, [], pull, mesh="quick", layers="none")["safety"], 55 / 5, .02)

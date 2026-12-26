@@ -1151,7 +1151,8 @@ def words(f: dict) -> str:
         out.append(f"Hardest worked place: {_spot(f['stress_at'])}. Stress (von Mises) {_n(f['stress'])} MPa{_within_words(f, 'stress')}; {f['material']} yields at {_n(f['yields'])} MPa. Safety factor {_n(f['safety'])}.")
         if f["between_layers"]:
             w = f["layers"]
-            out.append(f"That is for the layers of the print coming apart: {_n(w['pull'])} MPa pulls across them and {_n(w['shear'])} MPa shears, and they bear about {_n(w['bears'])} MPa.")
+            how = f"coming apart: {_n(w['pull'])} MPa pulls across them and {_n(w['shear'])} MPa shears" if w["pull"] > 0 else f"sliding on each other: {_n(w['shear'])} MPa shears, while {_n(-w['pull'])} MPa presses them together, which isn't counted as a help"
+            out.append(f"That is for the layers of the print {how}. They bear about {_n(w['bears'])} MPa in a straight pull.")
         if f["safety"] < 1:
             out.append("It gives there. Past that point these numbers no longer hold, because they take the material as springy.")
         for w in f["beside"]:
