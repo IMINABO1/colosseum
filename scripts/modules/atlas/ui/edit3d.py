@@ -772,16 +772,17 @@ CLASSES = (ATLAS_OT_zoom3d, ATLAS_OT_pan3d, ATLAS_GGT_view, ATLAS_OT_pick, ATLAS
            ATLAS_OT_bought_part, ATLAS_OT_join, ATLAS_OT_delete3d, ATLAS_OT_hide, ATLAS_OT_frame)
 _keys: list = []
 _had: dict = {}
-TOOLS = ("builtin.select", "builtin.select_box", "builtin.select_circle", "builtin.select_lasso", "builtin.move", "builtin.rotate", "builtin.annotate", "builtin.annotate_line", "builtin.annotate_polygon", "builtin.annotate_eraser",
+TOOLS = ("builtin.select", "builtin.select_box", "builtin.select_circle", "builtin.select_lasso", "atlas.drag_face", "builtin.move", "builtin.rotate", "builtin.scale", "builtin.scale_cage", "builtin.transform",
+         "builtin.primitive_cube_add", "builtin.primitive_cone_add", "builtin.primitive_cylinder_add", "builtin.primitive_uv_sphere_add", "builtin.primitive_ico_sphere_add", "builtin.annotate", "builtin.annotate_line", "builtin.annotate_polygon", "builtin.annotate_eraser",
          "builtin.measure")
 
 
 def _buttons(on: bool):
-    """The buttons on the left of the model view: only those that do something here. Blender's others stretch or add shapes that no part has."""
+    """The buttons on the left of the model view: only those that do something to a design."""
     from bl_ui.space_toolsystem_toolbar import VIEW3D_PT_tools_active as bar
-    from bl_ui.space_toolsystem_toolbar import _defs_transform, _defs_view3d_generic
+    from bl_ui.space_toolsystem_toolbar import _defs_view3d_generic
     _had.setdefault("OBJECT", bar._tools["OBJECT"])
-    bar._tools["OBJECT"] = [*bar._tools_select, None, _defs_transform.translate, _defs_transform.rotate, None, *bar._tools_annotate, _defs_view3d_generic.ruler] if on else _had["OBJECT"]
+    bar._tools["OBJECT"] = [*bar._tools_select, None, *bar._tools_transform, None, *bar._tools_annotate, _defs_view3d_generic.ruler, None, bar._tools_view3d_add] if on else _had["OBJECT"]
 
 
 def usable_button(area):

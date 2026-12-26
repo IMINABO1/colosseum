@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+from ..doc import fresh_id
 from .model import Model, _mat
 from .rules import _limits
 
@@ -43,6 +44,32 @@ def dragged(m: Model, to: dict[str, np.ndarray]) -> tuple[list[dict], list[str]]
             if v is not None:
                 cmds.append({"do": "set_joint", "id": j.id, "changes": {"value": v}})
     return cmds, said
+
+
+SHAPES = {"Cube": "block", "Cylinder": "cylinder", "Cone": "cone", "Sphere": "ball", "Icosphere": "ball"}     # what Blender calls it
+
+
+def drawn(data: dict, shape: str, size: list[float], place: np.ndarray) -> list[dict]:
+    """The commands that make a part of a shape somebody drew: how wide it is along its own axes, and the middle of its lowest side as a 3×4 matrix."""
+    name, (x, y, z) = SHAPES[shape], (max(round(float(v), 1), .1) for v in size)
+    d, up = min(x, y), place[:, 3]
+    if name == "block":
+        steps = [{"id": "body", "type": "box", "size": [x, y, z]}]
+    elif name == "cylinder":
+        steps = [{"id": "body", "type": "cylinder", "d": d, "h": z}]
+    elif name == "cone":
+        steps = [{"id": "side", "type": "sketch", "plane": "XZ", "shapes": [{"polygon": [[0, 0], [round(d / 2, 3), 0], [0, z]]}]}, {"id": "body", "type": "revolve", "sketch": "side", "axis": "Y"}]
+    else:
+        d = min(d, z)
+        up = up + place[:, 2] * size[2] / 2
+        steps = [{"id": "half", "type": "sketch", "plane": "XZ", "points": {"m": [0, 0], "low": [0, round(-d / 2, 3)], "top": [0, round(d / 2, 3)]}, "curves": {"round": {"arc": ["m", "low", "top"]}, "straight": {"line": ["top", "low"]}},
+                  "constraints": [{"type": "fix", "of": ["m"]}, {"type": "vertical", "of": ["m", "low"]}, {"type": "vertical", "of": ["m", "top"]}, {"type": "diameter", "of": ["round"], "value": d}]},
+                 {"id": "body", "type": "revolve", "sketch": "half", "axis": "Y"}]
+    comps = data["assembly"]["components"]
+    part = name if name not in data["parts"] and name not in comps else fresh_id({*data["parts"], *comps}, name + "_")
+    turned = [v + 0.0 for v in turns(place[:, :3])]
+    return [{"do": "add_part", "name": part, "title": part.replace("_", " ").capitalize(), "features": steps},
+            {"do": "add_component", "part": part, "ground": not any(c.get("ground") for c in comps.values()), "at": [round(float(v), 2) + 0.0 for v in up], **({"rot": turned} if any(turned) else {})}]
 
 
 def _chain(m: Model, cid: str) -> list[tuple[str, object]]:

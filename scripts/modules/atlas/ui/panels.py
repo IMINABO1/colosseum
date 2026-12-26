@@ -1064,6 +1064,8 @@ class ATLAS_MT_face(bpy.types.Menu):
             op = la.operator("atlas.sketch", text=t, icon="GREASEPENCIL")
             op.shape, op.part = s, ""
         la.separator()
+        la.operator("atlas.push_exact", icon="FULLSCREEN_ENTER")
+        la.separator()
         la.operator("atlas.hole", icon="MESH_CIRCLE")
         la.operator("atlas.boss", icon="MESH_CYLINDER")
         la.operator("atlas.edge", icon="MOD_BEVEL")

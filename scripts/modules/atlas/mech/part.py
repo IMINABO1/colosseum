@@ -231,11 +231,12 @@ FEATURES = {
 }
 
 
-def build_part(spec: dict, params: dict, solids: dict | None = None) -> Built:
-    solid: Part | None = None
+def build_part(spec: dict, params: dict, solids: dict | None = None, begun: tuple | None = None, after: dict | None = None) -> Built:
+    """after: filled with what there is after each step, by its id. begun: one of those, to go on from there with the steps in spec."""
+    solid, tools, sketches = begun or (None, {}, {})
+    tools: dict[str, tuple[Part, str]] = dict(tools)
+    sketches: dict[str, tuple[Sketch, Plane]] = dict(sketches)
     out = Built(Part())
-    tools: dict[str, tuple[Part, str]] = {}
-    sketches: dict[str, tuple[Sketch, Plane]] = {}
 
     def combine(a, tool, op):
         if op not in ("add", "cut", "intersect"):
@@ -406,6 +407,8 @@ def build_part(spec: dict, params: dict, solids: dict | None = None) -> Built:
             raise FeatureError(fid, f"needs {e}" if isinstance(e, KeyError) else str(e)) from None
         except Exception as e:
             raise FeatureError(fid, f"the CAD kernel could not build it ({type(e).__name__}); check its sizes") from None
+        if after is not None:
+            after[fid] = solid, dict(tools), dict(sketches)
     out.solid = solid if solid is not None else Part()
     return out
 

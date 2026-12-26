@@ -15,7 +15,7 @@ from mathutils import Matrix, Vector
 
 from .. import view
 from ..draw.display import rgb
-from ..mech.drag import dragged
+from ..mech.drag import SHAPES, dragged, drawn
 from . import gpu2d
 from .state import S, redraw
 
@@ -32,6 +32,7 @@ _wires: dict = {"of": None}
 CRUMBS = "Atlas pieces"
 _glow: dict = {"ids": (), "pinned": (), "mouse": (0, 0), "at": (0, 0), "wide": 0, "fills": {}}
 _chosen: set = set()
+_trial: dict = {}        # part to how it would look, while one of its faces is dragged
 _glide = {"name": "", "to": None, "begun": None, "start": 0.0, "each": None}
 
 
@@ -167,6 +168,22 @@ def model():
 
 def shown(m) -> dict:
     return {k: c for k, c in m.components.items() if k not in S.hidden and k not in _gone}
+
+
+def look_of(c):
+    """How a component is built, or how it would be with the face that is being dragged."""
+    return _trial.get(c.part, c.built)
+
+
+def trial(part: str | None, built=None):
+    """Show a part as it would be, without changing the design. None puts it back."""
+    was = dict(_trial)
+    _trial.clear()
+    if part and built:
+        _trial[part] = built
+    if was != _trial:
+        sync()
+        redraw()
 
 
 def spot(c) -> Matrix:
@@ -405,7 +422,7 @@ def sync():
         color, finish = LOOK.get(spec.get("library"), (None, None))
         base = props(c.material)
         color, finish = spec.get("color") or color or base[2], finish or base[3]
-        g = geo(c.built)
+        g = geo(look_of(c))
         me = g.mesh((tuple(color), finish), color, finish)
         ob = col.objects.get(f"atlas:{c.id}")
         if ob is None:
@@ -422,7 +439,7 @@ def sync():
         _placed[c.id] = mat.copy()
         want.add(ob.name)
     for ob in list(col.objects):
-        if ob.name not in want:
+        if ob.name not in want and "atlas_id" in ob:
             bpy.data.objects.remove(ob)
     wires()
     follow_selection()
@@ -574,11 +591,62 @@ def selected_by_hand():
         S.choose(sorted(lit, key=lambda t: (t not in S.selected, t)))
 
 
-def moved_by_hand():
-    """Someone dragged parts with the Move or Rotate button: give the design the move their joints allow, and put the rest back."""
+def drawn_by_hand():
+    """Someone drew a cube or another shape with Blender's own tool: make it a real part of the design in its place."""
     if S.design is None or model() is None or any(w.modal_operators for w in bpy.context.window_manager.windows):
         return
-    to, scaled, apart = {}, False, S.opts.explode > 0 or bool(_moved)
+    for ob in list(bpy.context.scene.objects):
+        shape = ob.name.partition(".")[0]
+        if ob.type != "MESH" or shape not in SHAPES or "atlas_id" in ob or "atlas_piece" in ob:
+            continue
+        lo, hi = (Vector(tuple(f(axis) for axis in zip(*ob.bound_box))) for f in (min, max))
+        at, turn, size = ob.matrix_world.decompose()
+        size = [abs(s * (b - a)) for s, a, b in zip(size, lo, hi)]
+        foot = ob.matrix_world @ Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z if ob.matrix_world.to_scale().z >= 0 else hi.z))
+        place = np.column_stack([np.array(turn.to_matrix()), foot])
+        me = ob.data
+        bpy.data.objects.remove(ob)
+        bpy.data.meshes.remove(me)
+        if min(size) < .05:
+            S.say("Hold and drag to give it a base, let go, then move the mouse for the height and click.", True)
+            continue
+        cmds = drawn(S.data, shape, size, place)
+        if S.do(*cmds, note=f"draw {cmds[0]['name']}"):
+            S.select(f"component:{cmds[1]['part']}")
+            S.say(f"{cmds[0]['title']} is a new part: {_sizes(cmds[0]['features'])}. Drag its faces to change it.")
+
+
+def _sizes(steps) -> str:
+    last = steps[-1]
+    if last["type"] == "box":
+        return " × ".join(f"{v:g}" for v in last["size"]) + " mm"
+    if last["type"] == "cylinder":
+        return f"Ø {last['d']:g} × {last['h']:g} mm"
+    if "shapes" in steps[0]:
+        _, (r, _), (_, h) = steps[0]["shapes"][0]["polygon"]
+        return f"Ø {2 * r:g} × {h:g} mm"
+    return f"Ø {steps[0]['constraints'][-1]['value']:g} mm"
+
+
+def stretched(cid: str, by) -> dict | None:
+    """The command for a part that was stretched with the Scale button, to a round size, or None after saying why not."""
+    c = model().components[cid]
+    size = tuple(c.built.solid.bounding_box().size)
+    if min(by) <= 0:
+        return S.say("A part can't be scaled to nothing or turned inside out.", True)
+    if max(by) - min(by) < 1e-3 * max(by):
+        big = max(size)
+        by = [max(round(big * max(by), 1), .1) / big] * 3
+    else:
+        by = [1.0 if abs(k - 1) < 1e-4 else max(round(s * k, 1), .1) / s for s, k in zip(size, by)]
+    return {"do": "scale_part", "part": c.part, "by": [round(k, 9) for k in by]}
+
+
+def moved_by_hand():
+    """Someone dragged parts with the Move, Rotate or Scale button: give the design the move their joints allow or the new sizes, and put the rest back."""
+    if S.design is None or model() is None or any(w.modal_operators for w in bpy.context.window_manager.windows):
+        return
+    to, larger, apart = {}, {}, S.opts.explode > 0 or bool(_moved)
     for ob in collection().objects:
         cid = ob.get("atlas_id")
         old = _placed.get(cid)
@@ -587,16 +655,22 @@ def moved_by_hand():
         if max(abs(a - b) for r, q in zip(ob.matrix_world, old) for a, b in zip(r, q)) < 1e-4:
             continue
         p, r, size = ob.matrix_world.decompose()
-        scaled = scaled or max(abs(v - 1) for v in size) > 1e-4
         ob.matrix_world = old
-        if not scaled and cid in model().components:
+        if cid not in model().components:
+            continue
+        if max(abs(v - 1) for v in size) > 1e-4:
+            larger[cid] = size
+        else:
             to[cid] = np.array(Matrix.LocRotScale(p, r, None))[:3]
-    if scaled:
-        S.say("Parts have real sizes, so they can't be stretched. Change their dimensions instead.", True)
-    if not to:
+    if not to and not larger:
         return
     if apart:
         return S.say("The parts aren't in their own places now. Set Explode to 0, or put the movement back to its start, then move them.", True)
+    if larger:
+        cmds = list({c["part"]: c for k, by in larger.items() if (c := stretched(k, by))}.values())
+        if cmds and (out := S.do(*cmds, note="scale")):
+            S.say(" ".join(out[:2]) + (f" And {len(out) - 2} more." if len(out) > 2 else ""))
+        return
     cmds, said = dragged(model(), to)
     if not cmds or S.do(*cmds, note="move"):
         for x in said[:1]:
@@ -657,7 +731,7 @@ def draw_view():
         for c in shown(m).values():
             if only is not None and c.id not in only:
                 continue
-            b = geo(c.built).batch(kind)
+            b = geo(look_of(c)).batch(kind)
             if b is None:
                 continue
             with gpu.matrix.push_pop():
@@ -758,7 +832,7 @@ def _marks(sh, region, m, off):
     for _, c in _circuit_marks():
         strip([c[i] for e in ((0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)) for i in e], (1, .62, .05, 1), 2.5)
     p = S.pick
-    if p and p["component"] in m.components and S.opts.explode == 0:
+    if p and p["component"] in m.components and S.opts.explode == 0 and not _trial:
         c = m.components[p["component"]]
         g = geo(c.built)
         if p["part"] == c.part and p["face"] < len(getattr(g, "faces", ())):

@@ -236,7 +236,7 @@ def _fill_in():
         of = getattr(x.kind, "of", "")
         if k not in about and not (of == _active() and of in f.on):
             continue
-        if of not in ("component", "part", "joint", "symbol", "wire", "label", "track", "place", "own_device") or of in used or now[k] not in (fresh[k], was.get(k)):
+        if of not in ("component", "part", "joint", "symbol", "wire", "label", "track", "place", "face", "own_device") or of in used or now[k] not in (fresh[k], was.get(k)):
             continue
         used.add(of)
         many = isinstance(x.kind, Many)
