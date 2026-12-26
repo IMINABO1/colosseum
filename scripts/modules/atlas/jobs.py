@@ -161,8 +161,10 @@ def main(root: str, n: int):
     """Work out one job. Once its program has said who it is, it has read the design, so later changes don't matter to it."""
     import psutil
     f, me = _folder(root) / f"{n:05d}.json", psutil.Process()
+    from . import takeover
     from .agent import server
-    d = server.design()
+    server.IN_JOB = True
+    d = takeover.patient(server.design())
     server.design = lambda: d
     j = {**_read(f), "pid": me.pid, "born": me.create_time()}
     _write(f, j)

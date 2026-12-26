@@ -1179,6 +1179,7 @@ def topbar(self, context):
     la, region = self.layout, context.region
     if region.alignment == "RIGHT":
         if S.design:
+            chat.topbar(la)
             history.topbar(la, loom.shown(context.window))
         if S.design and S.report:
             n = len(S.report.errors)

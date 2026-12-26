@@ -14,12 +14,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, browse, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs
+from atlas import advise, browse, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from atlas.doc import CommandError, Design, describe_commands
+from atlas.doc import PAUSED, CommandError, Design, describe_commands
 from atlas.elec import analyses, arrange, board, boards, circuit, place, programs, spice  # noqa: F401
 from atlas.elec.library import DEVICES, device, props_of
 from atlas.mech import commands  # noqa: F401
@@ -27,6 +27,7 @@ from atlas.rules import RULES, Context, check
 
 ROOT = Path(os.environ.get("ATLAS_PROJECT", "."))      # the design's own folder; here() is where the work goes, which can be a scratch copy
 AUTHOR = os.environ.get("ATLAS_AGENT", "agent")
+IN_JOB = False      # this is a program for work in the background, which goes on while the assistant is paused
 WORKING: dict[str, float] = {}      # the simulations being worked out, and since when
 
 GUIDE = """Atlas holds one hardware design: parts, assembly, circuit, wiring picture and board. The person edits it live in the app while you work.
@@ -73,6 +74,8 @@ def tool(fn):
     """A tool whose refusals reach the agent in words; the library hides the text of ordinary exceptions."""
     @functools.wraps(fn)
     def run(*a, **k):
+        if AUTHOR != "you" and not IN_JOB and takeover.paused(ROOT):
+            raise ToolError(PAUSED)
         try:
             return fn(*a, **k)
         except (ValueError, KeyError, CommandError) as e:

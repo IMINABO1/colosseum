@@ -16,8 +16,9 @@ import blf
 import bpy
 from bpy.props import CollectionProperty, StringProperty
 
-from .. import jobs, notebook, view
+from .. import jobs, notebook, takeover, view
 from ..agent.providers import COMPACT, allows
+from ..doc import PAUSED
 from ..draw.display import rgb
 from . import gpu2d, pad
 from .state import S, redraw, remember, settings, view_of
@@ -40,6 +41,12 @@ class Chat:
         self.running = ""               # which assistant is at work
         self.ready = False              # whether it can be told more while it works
         self.stopped = False
+        self.paused = ""                # "ending" while its last step is finished, "held" once it has let go
+        self.last_steps: set[str] = set()       # the steps under way when Pause was pressed
+        self.cut = False                # the pause has cut something off, so the task has to be begun again to go on
+        self.going = False              # Carry on was pressed before the last step was done
+        self.halted = 0.                # when it was last told to end
+        self._mine = (None, [])
         self.waiting: list[dict] = []   # what you sent while it works and it hasn't read yet
         self.started = 0.0
         self.begun: dict[str, float] = {}
@@ -86,7 +93,13 @@ class Chat:
         self.root, self.looked, self.since = S.design.root, 0., time.time()
         self.providers = {p.id: p(self.root) for p in PROVIDERS}
         self.pictures, self.waiting = [], []
+        self.paused, self.going = "", False
         self._show(self._read(self.root / ".atlas" / "chat.json"))
+        if takeover.paused(self.root):
+            if takeover.about(self.root).get("chat") == self.id:
+                self.paused = "held"
+            else:
+                takeover.end(self.root)
         self.probe()
 
     def _read(self, f: Path) -> dict:
@@ -121,6 +134,8 @@ class Chat:
 
     def switch(self, to: str = ""):
         """Put this conversation with the earlier ones, and open one of those or start a new one."""
+        if self.paused:
+            self.end_pause()
         if any(i["role"] == "you" for i in self.items):
             self.save(f"chats/{self.id}.json")
         self._show(self._read(self.root / ".atlas" / "chats" / f"{to}.json") if to else {})
@@ -146,17 +161,19 @@ class Chat:
         if not self.busy and not self._available():
             return False
         if text == COMPACT:
-            if self.busy or S.opts.provider not in self.threads:
+            if self.busy or self.paused or S.opts.provider not in self.threads:
                 return False
             self._begin(COMPACT, [])
             return True
         item = {"role": "you", "text": text, "about": about(), "pictures": self.pictures}
         prompt = f"{text or 'Look at the attached picture.'}\n\n({S.screen()})\n({STYLE})"
         self.pictures, self.offset = [], 0
-        if self.busy:
+        if self.busy or self.paused:
             i = str(uuid.uuid4())
             self.waiting.append({"id": i, "item": {**item, "id": i, "state": "queued"}, "prompt": prompt, "told": False})
-            if steer:
+            if self.paused == "held":
+                self.carry_on()
+            elif steer:
                 self.steer(i)
         else:
             self.items.append(item)
@@ -174,7 +191,7 @@ class Chat:
             jobs.told(self.root, j["id"])
             self.items.append({"role": "event", "text": f"{jobs.title(j)} {'is done' if j['state'] == 'done' else 'has stopped'}."})
             self.answers.append(jobs.words(j))
-        if any(j.get("ended", 0) > self.since for j in new) and not self.stopped and self.status.get(S.opts.provider, {}).get("available"):
+        if any(j.get("ended", 0) > self.since for j in new) and not self.stopped and not self.paused and self.status.get(S.opts.provider, {}).get("available"):
             self._begin(f"({S.screen()})\n({STYLE})", [])
         elif new:
             self.save()
@@ -199,6 +216,104 @@ class Chat:
             if w["item"]["state"] == "steering" and not w["told"]:
                 w["told"] = True
                 asyncio.run_coroutine_threadsafe(self.providers[self.running].tell(w["id"], w["prompt"], w["item"]["pictures"]), self.loop)
+
+    # ---- pausing it
+
+    def pause(self):
+        """Take over: from now on only you change the design. The step it is on is finished first, because a simulation may have run for hours."""
+        if not self.busy or self.paused or self.stopped:
+            return
+        takeover.begin(self.root, chat=self.id, assistant=self.running)
+        self.paused, self.going, self.cut, self.halted = "ending", False, False, 0.
+        self.last_steps = {i["id"] for i in self.items[-60:] if i.get("state") == "running"}
+        self._settle()
+
+    def _settle(self):
+        """Have it let go once its last step is done, and again if it didn't listen."""
+        if self.paused:
+            takeover.keep(self.root)
+        if not self.busy or time.time() - self.halted < 4:
+            return
+        if self.paused == "ending":
+            left = [i for i in self.items[-60:] if i.get("state") == "running" and i["id"] in self.last_steps]
+            if left and not (self.asking and len(left) == 1):
+                return
+        elif not self.stopped:
+            return
+        self.cut, self.halted = True, time.time()
+        asyncio.run_coroutine_threadsafe(self.providers[self.running].stop(), self.loop)
+
+    def changed(self) -> tuple[list[str], list[str]]:
+        """What the person did to the design since they paused it: in words for the assistant, and the names of it for them."""
+        now = S.now.data
+        key = self.root, takeover.about(self.root).get("time"), now["rev"], S.version
+        if self._mine[0] != key:
+            was = takeover.before(self.root)
+            if was is None:
+                return [], []
+            self._mine = key, (takeover.changes(was, now), takeover.names(was, now))
+        return self._mine[1]
+
+    def carry_on(self) -> bool:
+        """Let it go on with its task, with what you changed and wrote meanwhile."""
+        if not self.paused or not self._available():
+            return False
+        if self.paused == "ending":
+            if self.cut or self.changed()[0]:
+                self.going = True
+            else:       # nothing has happened yet, so it needn't know
+                self._lift()
+                self.steer()
+            return True
+        words, names = self.changed()
+        task = "" if takeover.about(self.root).get("assistant") == S.opts.provider and S.opts.provider in self.threads else next((i["text"] for i in reversed(self.items) if i["role"] == "you" and i["text"]), "")
+        self._lift()
+        self.items.append({"role": "event", "text": "Carrying on." if not names else f"Carrying on. It knows that you changed {few(names)}."})
+        left = list(self.waiting)
+        for w in left:
+            self._heard(w)
+        self._begin("\n\n".join([takeover.carry_on(words, task), *([w["prompt"] for w in left] or [f"({S.screen()})\n({STYLE})"])]), [f for w in left for f in w["item"]["pictures"]])
+        return True
+
+    def press_on(self) -> bool:
+        """Carry on, with what is in the box."""
+        if self.input.strip() or self.pictures:
+            if not self._available():
+                return False
+            text, self.input, self.cursor, self.anchor = self.input, "", 0, None
+            self.send(text)
+        return self.carry_on() if self.paused else True
+
+    def end_pause(self):
+        """Leave the task as it is. What you changed goes with your next message."""
+        if not self.paused:
+            return
+        self._remember()
+        self.items.append({"role": "event", "text": "Stopped there."})
+        self.stopped, self.halted = True, 0.
+        self._settle()
+        self._left_over()
+        self.save()
+
+    def _remember(self):
+        """The pause is over, but nothing starts: what you changed goes with your next message."""
+        words, _ = self.changed()
+        self._lift()
+        if words:
+            self.answers.append(takeover.told(words))
+
+    def _lift(self):
+        self.paused, self.going = "", False
+        takeover.end(self.root)
+
+    def _let_go(self, finished: bool):
+        self.paused = "held"
+        if finished and not self.waiting and not self.going:
+            self._remember()
+            self.items.append({"role": "event", "text": "It had just finished, so there is nothing to carry on with."})
+        elif self.going:
+            self.going = False
+            self.carry_on()
 
     def _heard(self, w):
         self.waiting.remove(w)
@@ -229,6 +344,7 @@ class Chat:
             first = "Read atlas_guide before your first change.\n\n" + (f"{notes}\n\n" if (notes := notebook.digest(self.root)) else "") + first
         self.save()                     # so that its tools know which conversation this is
         self.busy, self.running, self.ready, self.stopped, self.started = True, o.provider, False, False, time.time()
+        self.cut, self.halted = False, 0.
         self.begun = {}
         view.hold(self.root, pad.on_tab())
         opts = {"model": o.model, "effort": "" if o.effort == "default" else o.effort, "mode": self._mode(st), "pictures": pictures}
@@ -237,7 +353,7 @@ class Chat:
             self.events.put(e)
 
         async def ask(q):
-            if self.permit == "all" and (yes := allows(q["options"])):
+            if self.permit == "all" and not self.paused and (yes := allows(q["options"])):
                 return yes
             self.answer = asyncio.get_running_loop().create_future()
             self.events.put({"type": "ask", "ask": q})
@@ -294,10 +410,11 @@ class Chat:
         return bool(got)
 
     def stop(self):
-        p = self.providers.get(self.running)
-        if p and self.busy:
-            self.stopped = True
-            asyncio.run_coroutine_threadsafe(p.stop(), self.loop)
+        if self.paused:
+            return self.end_pause()
+        if self.busy:
+            self.stopped, self.halted = True, 0.
+            self._settle()
 
     def picked(self) -> tuple[int, int]:
         """Where the selection in the box begins and ends. Both are the cursor when nothing is selected."""
@@ -347,6 +464,7 @@ class Chat:
 
     def pump(self) -> bool:
         changed = self._woken()
+        self._settle()
         while True:
             try:
                 e = self.events.get_nowait()
@@ -372,7 +490,9 @@ class Chat:
                 old = next((i for i in reversed(self.items[-60:]) if i.get("id") == e["id"]), None)
                 if old:
                     bad = not e["ok"] or e.get("output", "").startswith("Nothing was changed")
-                    old.update(state="failed" if bad else "done", output=e.get("output", "")[:400])
+                    refused = PAUSED in e.get("output", "")
+                    self.cut = self.cut or refused
+                    old.update(state="stopped" if refused else "failed" if bad else "done", output=e.get("output", "")[:400])
                     if shot := re.search(r"Picture: (.+?\.png)", e.get("output", "")):
                         old["picture"] = shot[1]
             elif t == "context":
@@ -387,7 +507,7 @@ class Chat:
                     self._heard(w)
             elif t == "ask":
                 self.asking = e["ask"]
-            elif t == "error":
+            elif t == "error" and not (self.halted and self.cut):       # being cut off isn't a fault to tell
                 self.items.append({"role": "error", "text": str(e["message"])[:600]})
             elif t == "status":
                 self.status[e["id"]] = e["status"]
@@ -397,8 +517,15 @@ class Chat:
                 self._halt()
                 if e.get("thread"):
                     self.threads[e["provider"]] = e["thread"]
-                self._left_over()
+                if self.paused:
+                    self._let_go(not self.cut and last.get("role") != "error")
+                else:
+                    self._left_over()
                 self.save()
+
+
+def few(names: list[str]) -> str:
+    return ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
 
 
 C = Chat()
@@ -518,7 +645,10 @@ def draw(region):
             gpu2d.draw_text(pad, y, r, size, SOFT)
             y += lead
         y += lead * .4
-    if C.busy:
+    if C.paused:
+        y = _paused(region, y, W, pad, size, lead, top, k)
+    elif C.busy:
+        y = _pills(region, [("Pause", "pause", CARD), ("Stop", "stop", CARD)], pad, y, size, top, k) + lead * .4
         n = int(time.time() * 2.5) % 4
         step = min((C.begun[i["id"]] for i in C.items[-60:] if i.get("state") == "running" and i.get("id") in C.begun), default=None)
         on = f", {jobs.long(time.time() - step)} on this step" if step and time.time() - step > 20 else ""
@@ -569,7 +699,7 @@ def draw(region):
     C.buttons.append(((pad, 12 * k, W - pad, 12 * k + box_h), "input"))
     ty = 12 * k + box_h - .65 * pad - size * .85
     if not C.input and not C.focus:
-        gpu2d.draw_text(2 * pad, ty, wrap("Enter queues, Ctrl Enter steers" if C.busy else "Ask for a circuit, a part, a change…", W - 4 * pad, size)[0], size, SOFT)
+        gpu2d.draw_text(2 * pad, ty, wrap("Say what to change…" if C.paused == "held" else "Enter queues, Ctrl Enter steers" if C.busy else "Ask for a circuit, a part, a change…", W - 4 * pad, size)[0], size, SOFT)
     a, b = C.picked()
     begins = starts(C.input, W - 4 * pad, size)[-6:] if a != b else []
     for i, t in enumerate(shown):
@@ -589,6 +719,41 @@ def draw(region):
 def blf_width(text, size):
     blf.size(0, size)
     return blf.dimensions(0, text)[0]
+
+
+def _pills(region, buttons, x, y, size, floor, k) -> float:
+    """Buttons beside each other: (words, what a click does, colour). Returns the height above them."""
+    high = 25 * k
+    for words, does, colour in buttons:
+        w = blf_width(words, size) + 24 * k
+        if y + high > floor:
+            gpu2d.box(region, x, y, w, high, colour, LINE if colour is CARD else None, 6 * k)
+            gpu2d.draw_text(x + w / 2, y + high / 2, words, size, INK, "c", "c")
+            C.buttons.append(((x, max(y, floor), x + w, y + high), does))
+        x += w + 8 * k
+    return y + high
+
+
+def _paused(region, y, W, pad, size, lead, floor, k) -> float:
+    """That the design is yours now, what you changed, and the way back."""
+    names = C.changed()[1]
+    rows = [("You changed " + few(names) + ".", INK)] if names else []
+    if C.going:
+        rows.append(("It carries on as soon as the step it was on is done.", SOFT))
+    elif C.paused == "ending":
+        rows.append(("It is finishing the step it was on, which can't change the design any more.", SOFT))
+    else:
+        rows.append(("Carry on tells it what you changed. You can also type what to do differently." if names else "Change what you like. When you press Carry on, it is told what you changed.", SOFT))
+    rows = [(r, colour) for words, colour in rows for r in wrap(words, W - 4 * pad, size)]
+    h = (len(rows) + 1.2) * lead + 25 * k + 30 * k
+    gpu2d.box(region, pad, y, W - 2 * pad, h, CARD, AMBER, 8 * k, 1.4)
+    _pills(region, [*([] if C.going else [("Carry on", "carry", BLUE)]), ("Stop here", "endpause", LINE)], 2 * pad, y + 11 * k, size, floor, k)
+    ty = y + h - lead
+    gpu2d.draw_text(2 * pad, ty, "Paused. The design is yours.", size, AMBER)
+    for words, colour in rows:
+        ty -= lead
+        gpu2d.draw_text(2 * pad, ty, words, size, colour)
+    return y + h + 12 * k
 
 
 def _meter(region, right, y, full, size, k) -> float:
@@ -828,6 +993,9 @@ def _ask(region, y, W, pad, size, lead, k):
     return y + h + 14 * k
 
 
+PAUSING = {"pause": C.pause, "stop": C.stop, "carry": C.press_on, "endpause": C.end_pause}
+
+
 class ATLAS_OT_chat_click(bpy.types.Operator):
     bl_idname, bl_label, bl_options = "atlas.chat_click", "Type to the assistant", {"INTERNAL", "BLOCKING"}
 
@@ -852,6 +1020,8 @@ class ATLAS_OT_chat_click(bpy.types.Operator):
             C.pictures.pop(int(what))
         elif kind == "context":
             bpy.ops.atlas.chat_context("INVOKE_DEFAULT")
+        elif kind in PAUSING:
+            PAUSING[kind]()
         elif kind == "steer":
             C.steer(what)
         elif kind == "fold":
@@ -1071,7 +1241,7 @@ class ATLAS_OT_chat_context(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return not C.busy and S.opts.provider in C.threads
+        return not C.busy and not C.paused and S.opts.provider in C.threads
 
     def invoke(self, context, event):
         used, most = C.context[S.opts.provider]
@@ -1105,6 +1275,34 @@ class ATLAS_OT_chat_stop(bpy.types.Operator):
 
     def execute(self, context):
         C.stop()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_chat_pause(bpy.types.Operator):
+    """Take over from the assistant. It finishes the step it is on, and from now on only you change the design, until you let it carry on"""
+    bl_idname, bl_label = "atlas.chat_pause", "Pause the assistant"
+
+    @classmethod
+    def poll(cls, context):
+        return C.busy and not C.paused and not C.stopped
+
+    def execute(self, context):
+        C.pause()
+        redraw()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_chat_carry_on(bpy.types.Operator):
+    """Let the assistant go on with its task. It is told what you changed"""
+    bl_idname, bl_label = "atlas.chat_carry_on", "Carry on"
+
+    @classmethod
+    def poll(cls, context):
+        return bool(C.paused) and not C.going
+
+    def execute(self, context):
+        C.press_on()
+        redraw()
         return {"FINISHED"}
 
 
@@ -1193,18 +1391,28 @@ def set_permit(_, n):
     C.allow(PERMITS[n][0])
 
 
+def topbar(layout):
+    """The way to take over from any tab, also where the chat isn't shown."""
+    if C.paused:
+        layout.label(text="AI paused")
+        layout.operator("atlas.chat_carry_on", icon="PLAY", depress=True)
+    elif C.busy:
+        layout.operator("atlas.chat_pause", text="Pause AI", icon="PAUSE")
+
+
 def header(layout, context):
     o, st = S.opts, C.status.get(S.opts.provider)
     ready = st and st.get("available")
     layout.operator("atlas.chat_new", text="", icon="ADD")      # first, so a narrow panel never cuts it off
     layout.menu("ATLAS_MT_chats", text="", icon="TIME")
-    if C.busy:
-        layout.operator("atlas.chat_stop", text="", icon="PAUSE")
+    if C.busy or C.paused:
+        layout.operator("atlas.chat_carry_on", text="", icon="PLAY") if C.paused else layout.operator("atlas.chat_pause", text="", icon="PAUSE")
+        layout.operator("atlas.chat_stop", text="", icon="SNAP_FACE")
     r = layout.row()
     r.alert = o.permit == "all"
     r.prop(o, "permit", icon_only=True)
     picks = [("provider", 3.6)] + [("model", 6)] * bool(ready) + [("effort", 3)] * bool(ready and len(effort_items(None, None)) > 1)
-    room = context.region.width / (20 * context.preferences.system.ui_scale) - 5.6 - C.busy * 1.2
+    room = context.region.width / (20 * context.preferences.system.ui_scale) - 5.6 - bool(C.busy or C.paused) * 2.4
     fit = min(1, room / sum(w for _, w in picks))
     for name, width in picks:
         r = layout.row()
@@ -1217,7 +1425,7 @@ def header(layout, context):
         layout.operator("atlas.chat_refresh", text="", icon="FILE_REFRESH")
 
 
-CLASSES = (ATLAS_OT_chat_click, ATLAS_OT_chat_picture, ATLAS_OT_chat_paste, ATLAS_OT_chat_copy, ATLAS_OT_chat_menu, ATLAS_OT_chat_context, ATLAS_FH_picture, ATLAS_OT_chat_stop, ATLAS_OT_chat_new, ATLAS_OT_chat_open, ATLAS_MT_chats, ATLAS_OT_chat_refresh)
+CLASSES = (ATLAS_OT_chat_click, ATLAS_OT_chat_picture, ATLAS_OT_chat_paste, ATLAS_OT_chat_copy, ATLAS_OT_chat_menu, ATLAS_OT_chat_context, ATLAS_FH_picture, ATLAS_OT_chat_stop, ATLAS_OT_chat_pause, ATLAS_OT_chat_carry_on, ATLAS_OT_chat_new, ATLAS_OT_chat_open, ATLAS_MT_chats, ATLAS_OT_chat_refresh)
 _keys: list = []
 
 

@@ -15,6 +15,8 @@ import uuid
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from .. import takeover
+from ..doc import PAUSED
 from .guard import strays, wants_video
 
 Emit = Callable[[dict], Awaitable[None]]
@@ -179,7 +181,7 @@ class Claude(Provider):
 
         async def stay(call, _id, _context):
             """Asked before every tool, also those that need no permission."""
-            why = strays(call["tool_name"], call["tool_input"], self.video)
+            why = PAUSED if takeover.paused(self.root) else strays(call["tool_name"], call["tool_input"], self.video)
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}} if why else {}
 
         self.video = wants_video(prompt)
@@ -453,7 +455,7 @@ class Codex(Provider):
     async def _request(self, method, p):
         if method.endswith("requestApproval") and self.ask:
             what = p.get("command") or p.get("reason") or p.get("changes") or p
-            if why := strays(method, [p.get("command"), p.get("changes")], self.video):
+            if why := PAUSED if takeover.paused(self.root) else strays(method, [p.get("command"), p.get("changes")], self.video):
                 asyncio.create_task(self._steer(str(uuid.uuid4()), why, []))      # a refusal can't carry its reason
                 return {"decision": "denied" if method in ("execCommandApproval", "applyPatchApproval") else "decline"}
             answer = await self.ask({"tool": method.split("/")[1] if "/" in method else method, "input": what,
@@ -609,7 +611,7 @@ class Antigravity(Provider):
         if method == "session/request_permission" and self.ask:
             tc = p.get("toolCall") or {}
             opts = p.get("options") or []
-            if strays(tc.get("title", "tool"), tc.get("rawInput") or tc, self.video):
+            if takeover.paused(self.root) or strays(tc.get("title", "tool"), tc.get("rawInput") or tc, self.video):
                 no = next((o["optionId"] for o in opts if o.get("kind") == "reject_once"), None)
                 return {"outcome": {"outcome": "selected", "optionId": no} if no else {"outcome": "cancelled"}}
             answer = await self.ask({"tool": tc.get("title", "tool"), "input": tc.get("rawInput") or tc,

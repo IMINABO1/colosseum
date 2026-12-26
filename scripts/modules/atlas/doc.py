@@ -38,6 +38,13 @@ class CommandError(ValueError):
     """The command can't be applied. The message says why and what to do instead."""
 
 
+PAUSED = "They paused you to change something themselves, so nothing was done. Stop here and take no other step: they say when you carry on."
+
+
+class Paused(CommandError):
+    """The person has taken over, so only they change the design."""
+
+
 COMMANDS: dict[str, Callable] = {}
 
 
@@ -205,6 +212,9 @@ class Design:
         return results
 
     def _save(self, before: dict, author: str, note: str):
+        if author != "you" and (self.root / ".atlas" / "paused.json").exists():
+            self.data = before
+            raise Paused(PAUSED)
         entry = {"rev": before["rev"] + 1, "author": author, "time": time.time(), "note": note, "before": before}
         if before.get("solids") and before["solids"] == self.data.get("solids"):     # imported solids are big and seldom change
             entry |= {"before": {k: v for k, v in before.items() if k != "solids"}, "same_solids": True}
