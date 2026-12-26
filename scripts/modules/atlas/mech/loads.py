@@ -335,6 +335,7 @@ class Job:
         self.m, self.ask = m, ask
         self.gap = gap
         self.skins = {c: _skin(m.components[c].built, c) for c in ask.comps}
+        self._apart()
         self.peaks: dict[int, list] = {}            # by the part's shape: where it needs smaller tetrahedra, and how small
         for q in [q for s in (*ask.supports, *ask.loads) for q in s.get("places", [])]:
             if q.within:
@@ -352,6 +353,22 @@ class Job:
         if self.last > last * 1.2:
             ask.notes.append(f"The mesh is {self.last / last:.1f} times coarser than usual, to fit in {'memory' if limit < most else 'its limit'}.")
         self.near = {}
+
+    def _apart(self):
+        """Refuses parts that hang from nothing at once, instead of after minutes of meshing. Only what is clearly too far off: the mesh decides the close ones."""
+        bodies = {c: k.body.transform(_mat(self.m.components[c].loc)) for c, k in self.skins.items()}
+        group = {q.comp for s in self.ask.supports for q in s["places"]} or {self.ask.comps[0]}
+        left, new = [c for c in self.ask.comps if c not in group], list(group)
+        room = self.gap + .2
+        while new and left:
+            near = [c for c in left if any(bodies[c].min_gap(bodies[o], room * 2) <= room for o in new)]
+            left, new = [c for c in left if c not in near], near
+        if left:
+            raise self._loose([left])
+
+    def _loose(self, groups: list[list[str]]) -> CommandError:
+        names = [", ".join(ids[:6]) + (" and more" if len(ids) > 6 else "") for ids in groups[:4]]
+        return CommandError(f"nothing stops {'; or '.join(names)} from moving. Parts are only joined where they touch, within {self.gap:g} mm: add what holds them to the components, add a support, or raise gap")
 
     def _spot(self, q: Place):
         a, b = q.within
@@ -536,8 +553,7 @@ class Job:
             return held.settle(), own, False
         if not self.ask.supports and len(free) == 1:
             return held, own, True
-        names = [", ".join(ids[:6]) + (" and more" if len(ids) > 6 else "") for ids, _ in free[:4]]
-        raise CommandError(f"nothing stops {'; or '.join(names)} from moving. Parts are only joined where they touch, within {self.gap:g} mm: add what holds them to the components, add a support, or raise gap")
+        raise self._loose([ids for ids, _ in free])
 
 
 def _within(x, at, way, ring):

@@ -2,6 +2,7 @@
 import math
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -341,6 +342,10 @@ def test_what_cant_be_worked_out_is_refused_in_words():
     push = [{"on": "bar.>X", "force": [0, 0, -1]}]
     refused(lambda: ask(d, [{"at": "bar.<X", "hold": ["x"]}], push), "nothing stops bar from moving")
     refused(lambda: ask(d, CLAMP, []), "at least one load")
+    two = make(part("bar", {"type": "box", "size": [100, 10, 10]}), put("bar"), {**put("bar"), "id": "far", "at": [0, 0, 80]})
+    begun = time.time()
+    refused(lambda: work_out(two.data, two.params, ["bar", "far"], CLAMP, push), "nothing stops far from moving")
+    assert time.time() - begun < 5
     refused(lambda: ask(d, CLAMP, [{"on": "bar", "force": [0, 0, -1]}]), "say where on bar")
     refused(lambda: ask(d, CLAMP, [{"on": "bar.nose", "force": [0, 0, -1]}]), "no connector")
     refused(lambda: ask(d, CLAMP, push, sweep={"g": 1}), "doesn't go with")
