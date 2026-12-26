@@ -173,7 +173,7 @@ def _status(region, kind, reading=None):
         gpu2d.draw_text(14, y, row, size, ink)
         y += size * 1.4
     if not (kind == "scope" and bpy.context.workspace.name == "Simulation"):      # the 3D view above says it
-        gpu2d.note(region, S.message, y + 6)
+        gpu2d.notes(region, y + 6)
 
 
 def describe(tag) -> str:
@@ -237,7 +237,7 @@ class ATLAS_OT_enlarge(bpy.types.Operator):
 
 class ATLAS_OT_view_zoom(bpy.types.Operator):
     bl_idname, bl_label, bl_options = "atlas.view_zoom", "Zoom", {"INTERNAL"}
-    factor: bpy.props.FloatProperty(default=1.25)
+    factor: bpy.props.FloatProperty(default=1.25, options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):
@@ -367,7 +367,7 @@ BOXED = ("symbol", "wire", "label", "junction", "part", "track")
 class ATLAS_OT_select(In2D, bpy.types.Operator):
     """Click to select, drag to move, drag from a pin to wire, drag on empty paper to select everything in a box"""
     bl_idname, bl_label, bl_options = "atlas.select", "Select", {"INTERNAL", "BLOCKING"}
-    extend: BoolProperty()
+    extend: BoolProperty(options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         self.px = event.mouse_region_x, event.mouse_region_y
@@ -583,7 +583,7 @@ class ATLAS_OT_import_part(bpy.types.Operator):
     """Bring in a part, or a whole design, from KiCad. For other apps, open the file in KiCad and save it there first"""
     bl_idname, bl_label = "atlas.import_part", "Import part"
     filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
-    filter_glob: StringProperty(default="*.kicad_sym;*.kicad_sch;*.kicad_pro", options={"HIDDEN"})
+    filter_glob: StringProperty(default="*.kicad_sym;*.kicad_sch;*.kicad_pro", options={"HIDDEN", "SKIP_SAVE"})
 
     def invoke(self, context, event):
         context.window_manager.fileselect_add(self)
@@ -610,9 +610,9 @@ class ATLAS_OT_import_part(bpy.types.Operator):
 
 class ATLAS_OT_import_named(bpy.types.Operator):
     bl_idname, bl_label, bl_property, bl_options = "atlas.import_named", "Choose a part", "choice", {"INTERNAL"}
-    file: StringProperty()
+    file: StringProperty(options={"SKIP_SAVE"})
     part: StringProperty(options={"SKIP_SAVE"})
-    choice: EnumProperty(items=part_items)
+    choice: EnumProperty(items=part_items, options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         context.window_manager.invoke_search_popup(self)
@@ -634,8 +634,8 @@ class ATLAS_OT_import_named(bpy.types.Operator):
 
 class ATLAS_OT_place(In2D, bpy.types.Operator):
     bl_idname, bl_label, bl_options = "atlas.place", "Place", {"INTERNAL", "BLOCKING"}
-    kind: StringProperty()
-    name: StringProperty()
+    kind: StringProperty(options={"SKIP_SAVE"})
+    name: StringProperty(options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         self.rot = 0
@@ -936,7 +936,7 @@ class ATLAS_OT_autoroute(bpy.types.Operator):
 class ATLAS_OT_undo(bpy.types.Operator):
     """Undo the last change to the design, to what is drawn on the model, or to the drawing board on the Sketch tab, whoever made it"""
     bl_idname, bl_label = "atlas.undo", "Undo"
-    redo: BoolProperty()
+    redo: BoolProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):

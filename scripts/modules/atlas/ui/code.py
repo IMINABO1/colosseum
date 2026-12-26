@@ -66,8 +66,8 @@ def tick():
 class ATLAS_OT_program(bpy.types.Operator):
     """Open the program of this board. Simulations run it on an Arduino Uno or a bare ATmega328P"""
     bl_idname, bl_label, bl_options = "atlas.program", "Program", {"INTERNAL"}
-    ref: StringProperty()
-    file: StringProperty()
+    ref: StringProperty(options={"SKIP_SAVE"})
+    file: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         files = programs.of(S.data).get(self.ref, {})

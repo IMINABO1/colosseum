@@ -161,7 +161,7 @@ class HasDesign:
 class ATLAS_OT_version_look(HasDesign, bpy.types.Operator):
     """Look at this version"""
     bl_idname, bl_label, bl_options = "atlas.version_look", "Look", {"INTERNAL"}
-    number: IntProperty()
+    number: IntProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def description(cls, context, props):
@@ -194,7 +194,7 @@ class ATLAS_OT_version_latest(HasDesign, bpy.types.Operator):
 class ATLAS_OT_version_restore(HasDesign, bpy.types.Operator):
     """Make your design this version again and carry on from here. Every other version stays, on its own branch"""
     bl_idname, bl_label, bl_options = "atlas.version_restore", "Use this version", {"INTERNAL"}
-    number: IntProperty()
+    number: IntProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         _list["picked"] = None
@@ -205,7 +205,7 @@ class ATLAS_OT_version_restore(HasDesign, bpy.types.Operator):
 class ATLAS_OT_version_name(HasDesign, bpy.types.Operator):
     """Give this version a name, so it is easy to find again"""
     bl_idname, bl_label, bl_options = "atlas.version_name", "Name this version", {"INTERNAL"}
-    number: IntProperty(options={"HIDDEN"})
+    number: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
     name: StringProperty(name="Name", description="Leave it empty to take the name away")
 
     def invoke(self, context, event):

@@ -140,7 +140,7 @@ def save(t) -> bool:
 class ATLAS_OT_script(bpy.types.Operator):
     """Read and change the design as text. Saving checks it first, and can be undone"""
     bl_idname, bl_label, bl_options = "atlas.script", "Script", {"INTERNAL"}
-    part: StringProperty()
+    part: StringProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):
@@ -208,7 +208,7 @@ class ATLAS_OT_script_back(OnScript, bpy.types.Operator):
 
 class ATLAS_OT_script_insert(OnScript, bpy.types.Operator):
     bl_idname, bl_label, bl_options = "atlas.script_insert", "Insert", {"INTERNAL"}
-    what: StringProperty()
+    what: StringProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def description(cls, context, props):
@@ -231,7 +231,7 @@ class ATLAS_OT_script_insert(OnScript, bpy.types.Operator):
 class ATLAS_OT_type_undo(bpy.types.Operator):
     """Take back what you typed"""
     bl_idname, bl_label, bl_options = "atlas.type_undo", "Undo typing", {"INTERNAL"}
-    redo: BoolProperty()
+    redo: BoolProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):

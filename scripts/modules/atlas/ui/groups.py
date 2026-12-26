@@ -178,7 +178,7 @@ class ATLAS_OT_group_rename(_Named, bpy.types.Operator):
 class ATLAS_OT_group_change(_Named, bpy.types.Operator):
     """Change this group. The parts in it stay where they are"""
     bl_idname, bl_label = "atlas.group_change", "Change the group"
-    what: EnumProperty(items=[(k, k, "") for k in ("up", "down", "add", "break")])
+    what: EnumProperty(items=[(k, k, "") for k in ("up", "down", "add", "break")], options={"SKIP_SAVE"})
 
     def execute(self, context):
         order = list(view.groups(S.data))

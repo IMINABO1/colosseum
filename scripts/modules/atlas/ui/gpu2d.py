@@ -331,19 +331,26 @@ def beside(region, text, size) -> list[str]:
     return wrap(text, max(region.width - _overlap(region) - 48, 12 * size), size)
 
 
-def note(region, message: tuple[str, bool, float], y):
-    """What Atlas last said, at the bottom left for as long as it takes to read. message: (words, whether it's a refusal, when)."""
+def notes(region, y):
+    """What Atlas last said, at the bottom left, and the last alert above it."""
+    from .state import S
+    note(region, S.alarm, note(region, S.message, floor(region, y)))
+
+
+def note(region, message: tuple[str, bool, float], y) -> float:
+    """One message for as long as it takes to read, and the height above it. message: (words, whether it's a refusal, when)."""
     import bpy
     text, bad, at = message
     if not text or time.time() - at > max(9 if bad else 4, 2 + len(text) / 12):
-        return
+        return y
     k = bpy.context.preferences.system.ui_scale
-    size, lead, y = max(round(13 * k), 4), 18 * k, floor(region, y)      # as draw_text rounds it, or the box is too narrow
+    size, lead = max(round(13 * k), 4), 18 * k      # as draw_text rounds it, or the box is too narrow
     rows = beside(region, text, size)
     blf.size(0, size)
     box(region, 12, y, max(blf.dimensions(0, r)[0] for r in rows) + 24, len(rows) * lead + 8 * k, rgb("#b3261e") if bad else rgb("#1f2937"), None, 6)
     for i, r in enumerate(reversed(rows)):
         draw_text(24, y + 8 * k + i * lead, r, size, (1, 1, 1, 1))
+    return y + len(rows) * lead + 14 * k
 
 
 def draw_text(x, y, text, px, color, ax="l", ay="b", rot=0.0, bold=False):

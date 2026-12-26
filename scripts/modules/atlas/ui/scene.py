@@ -10,12 +10,13 @@ import blf
 import bpy
 import gpu
 import numpy as np
+from bpy.app.handlers import persistent
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
 from .. import view
 from ..draw.display import rgb
-from ..mech.drag import SHAPES, dragged, drawn
+from ..mech.drag import SHAPES, copied, dragged, drawn
 from . import gpu2d
 from .state import S, redraw
 
@@ -591,6 +592,112 @@ def selected_by_hand():
         S.choose(sorted(lit, key=lambda t: (t not in S.selected, t)))
 
 
+_by_tool: list = [None, []]       # the change that Blender's own tool made last, by its revision, and what it worked on
+
+
+def _with_tool(*cmds, note, on=None) -> list | None:
+    on = [f"component:{k}" for k in on] if on is not None else list(S.selected)
+    out = S.do(*cmds, note=note)
+    if out is not None:
+        _by_tool[:] = S.data["rev"], on
+    return out
+
+
+@persistent
+def read_all(*_):
+    """Make Blender's undo read everything again: it doesn't know what Atlas changed since, so it would hold on to parts that are gone, and crash."""
+    p = bpy.context.preferences
+    if not _prefs:
+        _prefs.extend((p.is_dirty, p.view.show_developer_ui, p.experimental.use_undo_legacy))
+    p.view.show_developer_ui = p.experimental.use_undo_legacy = True
+
+
+def _prefs_back():
+    if _prefs:
+        p = bpy.context.preferences
+        dirty, p.view.show_developer_ui, p.experimental.use_undo_legacy = _prefs
+        p.is_dirty = dirty
+        _prefs.clear()
+
+
+_prefs: list = []
+
+
+@persistent
+def taken_back(*_):
+    """The numbers of the last tool were changed in its box. Blender puts the parts where it remembers them and runs the tool again, so take back what it did to the design, and put the parts where they really are."""
+    if S.design is None:
+        return _prefs_back()
+    brought_back()
+    if _by_tool[0] is not None and not S.looking and S.design.steps()[-1:] == [_by_tool[0]]:
+        S.design.undo()
+        S.changed()
+        S.choose(t for t in _by_tool[1] if S.exists(t))     # Blender doesn't remember what was selected by a click
+    else:
+        sync()
+    _boxed[:] = S.steps[-1:]        # the tool is about to run again, so its box stays
+    brought_back()
+
+
+@persistent
+def brought_back(*_):
+    """Until Blender works them out again, everything it has just put back says it is at 0, 0, 0."""
+    _prefs_back()
+    bpy.context.view_layer.update()
+
+
+def close_box():
+    """The box with the last tool's numbers would bring that change back, on top of what was done since: take it away once the design has moved on."""
+    now = S.steps[-1:] if S.design else []
+    if now == _boxed:
+        return
+    _boxed[:] = now
+    boxed = next((o.bl_idname for o in reversed(bpy.context.window_manager.operators) if {"REGISTER", "UNDO"} <= set(o.bl_options)), "")
+    if now != _by_tool[:1] and boxed.startswith(("TRANSFORM_OT", "MESH_OT_primitive", "OBJECT_OT_duplicate", "VIEW3D_OT_paste", "VIEW3D_OT_interactive")):
+        with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
+            bpy.ops.atlas.settled("EXEC_DEFAULT", True)
+
+
+_boxed: list = []
+
+
+class ATLAS_OT_settled(bpy.types.Operator):
+    """Nothing: it has no numbers, so Blender shows no box for it"""
+    bl_idname, bl_label, bl_options = "atlas.settled", "Changed", {"REGISTER", "UNDO", "INTERNAL"}
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+
+def copied_by_hand():
+    """Someone copied parts with Duplicate or Paste: make real copies in the design."""
+    if S.design is None or model() is None or any(w.modal_operators for w in bpy.context.window_manager.windows):
+        return
+    m, to, extra = model(), {}, [ob for ob in bpy.context.scene.objects if "atlas_id" in ob and ob.name != f"atlas:{ob['atlas_id']}"]
+    if not extra:
+        return
+    for ob in extra:
+        p, r, _ = ob.matrix_world.decompose()
+        if ob["atlas_id"] in m.components:
+            to[ob["atlas_id"]] = np.array(Matrix.LocRotScale(p, r, None))[:3]
+        bpy.data.objects.remove(ob)
+    if not to:
+        return S.say("Those parts aren't in this design. Use Library to bring parts from another one.", True)
+    if S.opts.explode > 0 or _moved:
+        follow_selection()
+        return S.say("The parts aren't in their own places now. Set Explode to 0, or put the movement back to its start, then copy them.", True)
+    cmds, new = copied(m, to)
+    on_top = all(np.allclose(there[:, 3], _placed[k].translation, atol=.01) for k, there in to.items())
+    if _with_tool(*cmds, note=f"copy {next(iter(to))}" + (f" and {len(to) - 1} more" if len(to) > 1 else ""), on=to) is None:
+        return follow_selection()
+    S.choose([f"component:{k}" for k in new.values()])
+    old = {v: k for k, v in new.items()}
+    was, now = next(iter(new.items()))
+    S.say(("It lies exactly on the first one: press G to move it. " if on_top else "")
+          + (f"{now} is a copy of {was}. They are the same part, so a change to its shape changes both." if len(new) == 1 else f"Copied {len(new)} parts. Each copy is the same part as the one it came from, so a change to its shape changes both.")
+          + (f" Nothing holds {alone[0]} yet, so it stands still until you join it to something." if (alone := [q["id"] for q in cmds if q.get("ground") and not S.data["assembly"]["components"][old[q["id"]]].get("ground")]) else ""))
+
+
 def drawn_by_hand():
     """Someone drew a cube or another shape with Blender's own tool: make it a real part of the design in its place."""
     if S.design is None or model() is None or any(w.modal_operators for w in bpy.context.window_manager.windows):
@@ -611,7 +718,7 @@ def drawn_by_hand():
             S.say("Hold and drag to give it a base, let go, then move the mouse for the height and click.", True)
             continue
         cmds = drawn(S.data, shape, size, place)
-        if S.do(*cmds, note=f"draw {cmds[0]['name']}"):
+        if _with_tool(*cmds, note=f"draw {cmds[0]['name']}"):
             S.select(f"component:{cmds[1]['part']}")
             S.say(f"{cmds[0]['title']} is a new part: {_sizes(cmds[0]['features'])}. Drag its faces to change it.")
 
@@ -668,14 +775,29 @@ def moved_by_hand():
         return S.say("The parts aren't in their own places now. Set Explode to 0, or put the movement back to its start, then move them.", True)
     if larger:
         cmds = list({c["part"]: c for k, by in larger.items() if (c := stretched(k, by))}.values())
-        if cmds and (out := S.do(*cmds, note="scale")):
+        if cmds and (out := _with_tool(*cmds, note="scale")):
             S.say(" ".join(out[:2]) + (f" And {len(out) - 2} more." if len(out) > 2 else ""))
         return
-    cmds, said = dragged(model(), to)
+    cmds, said = dragged(model(), to, _looked(to))
     who = [next((k for k, c in model().components.items() if c.via == q["id"]), q["id"]) if q["do"] == "set_joint" else q["id"] for q in cmds]
-    if not cmds or S.do(*cmds, note=f"move {who[0]}" + (f" and {len(who) - 1} more" if len(who) > 1 else "")):
+    if not cmds or _with_tool(*cmds, note=f"move {who[0]}" + (f" and {len(who) - 1} more" if len(who) > 1 else "")):
         for x in said[:1]:
             S.say(x, not cmds)
+
+
+def _looked(to: dict) -> np.ndarray | None:
+    """The way they look at what they dragged, if it went across the view and not along an arrow."""
+    cid, there = next(iter(to.items()))
+    by = Vector(there[:, 3]) - _placed[cid].translation
+    done = bpy.context.window_manager.operators
+    if by.length < 1e-6 or not done or done[-1].bl_idname != "TRANSFORM_OT_translate" or any(done[-1].properties.constraint_axis):
+        return None
+    for area in (a for w in bpy.context.window_manager.windows for a in w.screen.areas if a.type == "VIEW_3D"):
+        rv = area.spaces.active.region_3d
+        eye = rv.view_matrix.inverted()
+        if abs(by.normalized() @ eye.col[2].to_3d()) < .01:
+            return np.array((Vector(model().components[cid].centre) - eye.translation if rv.is_perspective else eye.col[2].to_3d()).normalized())
+    return None
 
 
 def apply_style(*_):
@@ -993,7 +1115,7 @@ def draw_pixels():
                 said.append((18 * k, y, w))
                 y -= size * 1.55
         _pointers(region, rv, k, said)
-    gpu2d.note(region, S.message, 16)
+    gpu2d.notes(region, 16)
 
 
 def bill(m) -> list[tuple[int, str, str, str, list[str]]]:
@@ -1098,6 +1220,11 @@ _handlers: list = []
 
 
 def register():
+    bpy.utils.register_class(ATLAS_OT_settled)
+    bpy.app.handlers.undo_pre.append(read_all)
+    bpy.app.handlers.redo_pre.append(read_all)
+    bpy.app.handlers.undo_post.append(taken_back)
+    bpy.app.handlers.redo_post.append(brought_back)
     v = bpy.types.SpaceView3D
     _handlers.append(v.draw_handler_add(draw_view, (), "WINDOW", "POST_VIEW"))
     _handlers.append(v.draw_handler_add(draw_pixels, (), "WINDOW", "POST_PIXEL"))
@@ -1105,6 +1232,11 @@ def register():
 
 
 def unregister():
+    bpy.app.handlers.undo_pre.remove(read_all)
+    bpy.app.handlers.redo_pre.remove(read_all)
+    bpy.app.handlers.undo_post.remove(taken_back)
+    bpy.app.handlers.redo_post.remove(brought_back)
+    bpy.utils.unregister_class(ATLAS_OT_settled)
     for h in _handlers:
         bpy.types.SpaceView3D.draw_handler_remove(h, "WINDOW")
     _handlers.clear()

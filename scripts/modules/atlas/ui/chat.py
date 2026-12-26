@@ -1073,7 +1073,7 @@ class ATLAS_OT_chat_click(bpy.types.Operator):
             return {"PASS_THROUGH"}
         inside = 0 <= event.mouse_x - self.region.x < self.region.width and 0 <= event.mouse_y - self.region.y < self.region.height
         if t == "LEFTMOUSE" and press and not inside or t == "ESC":
-            return self._blur({"FINISHED", "PASS_THROUGH"} if t != "ESC" else {"FINISHED"})
+            return self._blur({"CANCELLED", "PASS_THROUGH"} if t != "ESC" else {"FINISHED"})      # finished would count as handled, and a click on a part would select nothing
         if t in ("WHEELUPMOUSE", "WHEELDOWNMOUSE", "MIDDLEMOUSE", "TRACKPADPAN", "TRACKPADZOOM"):
             return {"PASS_THROUGH"}
         if t == "LEFTMOUSE":
@@ -1146,7 +1146,7 @@ class ATLAS_OT_chat_picture(bpy.types.Operator):
     filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
     directory: StringProperty(subtype="DIR_PATH", options={"SKIP_SAVE"})
     files: CollectionProperty(type=bpy.types.OperatorFileListElement, options={"SKIP_SAVE", "HIDDEN"})
-    filter_glob: StringProperty(default=";".join(f"*{t}" for t in TYPES), options={"HIDDEN"})
+    filter_glob: StringProperty(default=";".join(f"*{t}" for t in TYPES), options={"HIDDEN", "SKIP_SAVE"})
 
     def invoke(self, context, event):
         if self.files:
@@ -1306,7 +1306,7 @@ class ATLAS_OT_chat_new(bpy.types.Operator):
 class ATLAS_OT_chat_open(bpy.types.Operator):
     """Go back to this conversation. The design stays as it is now"""
     bl_idname, bl_label, bl_options = "atlas.chat_open", "Open chat", {"INTERNAL"}
-    chat: StringProperty()
+    chat: StringProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):

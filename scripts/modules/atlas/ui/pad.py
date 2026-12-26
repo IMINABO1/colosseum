@@ -144,7 +144,7 @@ def _snapped(p, event):
 class ATLAS_OT_pad(OnPad, bpy.types.Operator):
     """Draw or select on the drawing board"""
     bl_idname, bl_label, bl_options = "atlas.pad", "Draw", {"INTERNAL", "BLOCKING"}
-    extend: BoolProperty()
+    extend: BoolProperty(options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         from .edit2d import _find, view_for
@@ -462,7 +462,7 @@ class ATLAS_OT_pad_slider(OnPad, bpy.types.Operator):
 class ATLAS_OT_pad_tool(OnPad, bpy.types.Operator):
     """Choose a drawing tool"""
     bl_idname, bl_label, bl_options = "atlas.pad_tool", "Drawing tool", {"INTERNAL"}
-    tool: StringProperty()
+    tool: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         S.opts.pad_tool = self.tool

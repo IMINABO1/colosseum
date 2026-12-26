@@ -180,7 +180,7 @@ class ATLAS_OT_push(In3D, bpy.types.Operator):
         return result
 
     def _draw(self, context):
-        from .gpu2d import Mesh, box, draw_text, pixels
+        from .gpu2d import Mesh, box, draw_text, floor, pixels
         region, rv, k = context.region, context.region_data, context.preferences.system.ui_scale
         room = region.width - next((r.width for r in context.area.regions if r.type == "UI" and r.width > 1), 0)
         wide = lambda t, size: (blf.size(0, size), blf.dimensions(0, t)[0])[1]
@@ -207,7 +207,7 @@ class ATLAS_OT_push(In3D, bpy.types.Operator):
         if self.hits and not self.wrong:
             lines = textwrap.wrap(self.hits, max(int((room - 28 * k) / wide(self.hits, 13 * k) * len(self.hits)) - 1, 20)) + lines
         for i, line in enumerate(reversed(lines)):
-            y = (12 + 20 * i) * k
+            y = floor(region, 12 * k) + 20 * i * k
             box(region, 8 * k, y - 5 * k, wide(line, 13 * k) + 12 * k, 20 * k, (.03, .04, .05, .8), None, 0)
             draw_text(14 * k, y, line, 13 * k, WRONG if self.wrong or line in self.hits else (1, .8, .4, 1))
 
@@ -303,7 +303,7 @@ CLASSES = (ATLAS_OT_push, ATLAS_OT_push_exact, ATLAS_GGT_push)
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
-    bpy.utils.register_tool(ATLAS_TOOL_drag_face, after={"builtin.select_lasso"}, separator=True)
+    bpy.utils.register_tool(ATLAS_TOOL_drag_face, after={"builtin.transform"})
 
 
 def unregister():

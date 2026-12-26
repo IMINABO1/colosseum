@@ -1,18 +1,20 @@
 """What it means to drag a part that joints hold: a hinge turns, a slide moves, and a fixed part gets a new place of its own."""
 from __future__ import annotations
 
+import inspect
 import math
 from dataclasses import replace
 
 import numpy as np
 
-from ..doc import fresh_id
+from ..doc import COMMANDS, fresh_id
 from .model import Model, _mat
 from .rules import _limits
 
 
-def dragged(m: Model, to: dict[str, np.ndarray]) -> tuple[list[dict], list[str]]:
-    """The commands that take parts as near as their joints allow to where they were dragged, as 3×4 matrices, and what to tell the person."""
+def dragged(m: Model, to: dict[str, np.ndarray], view: np.ndarray | None = None) -> tuple[list[dict], list[str]]:
+    """The commands that take parts as near as their joints allow to where they were dragged, as 3×4 matrices, and what to tell the person.
+    view: the way they look, if they dragged freely. What moves on a joint then goes where it looks nearest to the mouse, since a mouse says nothing about depth."""
     cmds, said, done = [], [], set()
     for cid, there in to.items():
         chain = _chain(m, cid)
@@ -40,7 +42,7 @@ def dragged(m: Model, to: dict[str, np.ndarray]) -> tuple[list[dict], list[str]]
         elif isinstance(j.data.get("value"), str):
             said.append(f"{j.id} gets its place from a formula, so it can't be dragged. Change the formula instead.")
         else:
-            v, why = _along(m, j, cid, move)
+            v, why = _along(m, j, cid, move, view)
             if why:
                 said.append(why)
             if v is not None:
@@ -63,6 +65,52 @@ def _apart(m: Model, j, cid: str, move: np.ndarray, root: str) -> tuple[dict | N
     back = math.hypot(*shift) < .05 and max(map(abs, tilt)) < .05
     cmd = {"do": "set_joint", "id": j.id, "changes": {"shift": None if back or not any(shift) else shift, "tilt": None if back or not any(tilt) else tilt}}
     return cmd, f"{cid} is back in its place on {other}." if back else f"Moved {cid} off its place on {other}. To move everything together, drag {root}. Ctrl Z takes it back."
+
+
+def copied(m: Model, to: dict[str, np.ndarray]) -> tuple[list[dict], dict[str, str]]:
+    """The commands that copy parts to 3×4 matrices, with the joints between them, and the copy of each. A copy of a fixed part is fixed to the same thing, off its place."""
+    from .commands import _members
+    asm = m.data["assembly"]
+    new, taken = {}, {*asm["components"], *asm.get("groups", {})}
+    for c in to:
+        new[c] = next(k for i in range(2, len(taken) + 3) if (k := f"{c}_{i}") not in taken)
+        taken.add(new[c])
+    away = lambda ref: ".".join([new.get(ref.partition(".")[0], ref.partition(".")[0]), *ref.partition(".")[2:]])
+    joints, ids = {k: j for k, j in asm["joints"].items() if _members(j) <= new.keys()}, {*asm["joints"]}
+    out, ties = [], [(k, j, {}) for k, j in joints.items()]
+    for c, there in to.items():
+        spec, j = asm["components"][c], m.joints.get(m.components[c].via)
+        place = {}
+        if j is None or j.id not in joints:
+            cmd = None
+            if j and j.type == "rigid":
+                here = _mat(m.components[c].loc)
+                turn = there[:, :3] @ here[:, :3].T
+                cmd, _ = _apart(m, j, c, np.column_stack([turn, there[:, 3] - turn @ here[:, 3]]), c)
+            if cmd:
+                ties.append((j.id, asm["joints"][j.id], cmd["changes"]))
+            else:
+                carries = any(c in _members(x) for x in joints.values())        # what hangs from it needs it to stand somewhere
+                place = {"at": [round(float(v), 2) + 0.0 for v in there[:, 3]], "rot": turns(there[:, :3]), **({"ground": True} if spec.get("ground") or carries else {})}
+        out.append({"do": "add_component", "part": spec["part"], "id": new[c], **place})
+        if spec.get("physics"):
+            out.append({"do": "set_physics", "id": new[c], **spec["physics"]})
+    names = {}
+    for k, _, _ in ties:
+        names[k] = next(n for i in range(2, len(ids) + 3) if (n := f"{k}_{i}") not in ids)
+        ids.add(names[k])
+    for k, j, changes in ties:
+        do = "add_fastener" if j["type"] == "fastener" else "add_joint"
+        takes = inspect.signature(COMMANDS[do]).parameters
+        j = {**j, **{e: away(j[e]) for e in ("a", "b", "screw", "into") if j.get(e)}, **({"through": [away(r) for r in j["through"]]} if j.get("through") else {}), **changes}
+        out.append({"do": do, "id": names[k], **{e: v for e, v in j.items() if e in takes and v is not None and (do, e) != ("add_fastener", "type")}})
+    out += [{"do": "gear_joints", "a": names[k], "b": names[j["geared"]]} for k, j, _ in ties if j.get("geared") in names and k < j["geared"]]
+    for g, cs in asm.get("groups", {}).items():
+        if len(mine := [new[c] for c in cs if c in new]) > 1:
+            name = next(n for i in range(len(asm["groups"]) + 2) if (n := f"{g} copy" + (f" {i + 1}" if i else "")) not in taken)
+            taken.add(name)
+            out.append({"do": "group", "name": name, "members": mine})
+    return out, new
 
 
 SHAPES = {"Cube": "block", "Cylinder": "cylinder", "Cone": "cone", "Sphere": "ball", "Icosphere": "ball"}     # what Blender calls it
@@ -102,11 +150,12 @@ def _chain(m: Model, cid: str) -> list[tuple[str, object]]:
     return out
 
 
-def _along(m: Model, j, cid: str, move: np.ndarray) -> tuple[float | None, str]:
+def _along(m: Model, j, cid: str, move: np.ndarray, view: np.ndarray | None = None) -> tuple[float | None, str]:
     """The joint value that comes nearest to a drag, and what to say about it."""
     place, axis = m.motion(j, m.moved_by(j))
     one, along = place(j.value + 1), axis[:, 2]
     middle = np.array(m.components[cid].centre)
+    seen = lambda p: p if view is None else p - np.multiply.outer(p @ view, view)
     if j.type == "revolute":
         way = np.sign(_about(one[:, :3], along))
         if np.abs(move[:, :3] - np.eye(3)).max() > 1e-6:
@@ -115,11 +164,14 @@ def _along(m: Model, j, cid: str, move: np.ndarray) -> tuple[float | None, str]:
             a, b = (p - axis[:, 3] - along * ((p - axis[:, 3]) @ along) for p in (middle, middle + move[:, 3]))
             if min(np.linalg.norm(a), np.linalg.norm(b)) < 1e-3:
                 return None, f"{cid} turns on {j.id}. Use Rotate to turn it."
-            step = math.degrees(math.atan2(np.cross(a, b) @ along, a @ b))
+            step = math.degrees(math.atan2(np.cross(a, b) @ along, a @ b)) if view is None else _nearest(a, along, seen, move[:, 3])
         unit, digits = "°", 1
     else:
         way = np.sign(one[:, 3] @ along)
-        step = float((move[:, :3] @ middle + move[:, 3] - middle) @ along)
+        by, line = seen(move[:, :3] @ middle + move[:, 3] - middle), seen(along)
+        if line @ line < .01:
+            return None, f"You're looking straight along {j.id}, the way {cid} slides. Turn the view to drag it."
+        step = float(by @ line / (line @ line))
         unit, digits = " mm", 2
     v = j.value + float(way) * step
     lim = _limits(m, j)
@@ -130,6 +182,16 @@ def _along(m: Model, j, cid: str, move: np.ndarray) -> tuple[float | None, str]:
     if v == round(j.value, digits):
         return None, f"{j.id} only lets {cid} {'turn' if unit == '°' else 'slide'} one way, and it wasn't dragged that way."
     return v, ""
+
+
+def _nearest(arm: np.ndarray, along: np.ndarray, seen, by: np.ndarray) -> float:
+    """How far to turn a point about an axis, in degrees, for it to look nearest to where it was dragged. The shorter way if two look the same."""
+    deg = np.arange(-1800, 1801) / 10
+    a = np.radians(deg)[:, None]
+    gone = np.cos(a) * arm + np.sin(a) * np.cross(along, arm) - arm - by
+    miss = np.linalg.norm(seen(gone), axis=1)
+    near = np.flatnonzero(miss < miss.min() + 1e-3 * np.linalg.norm(arm))
+    return float(deg[near[np.abs(deg[near]).argmin()]])
 
 
 def _about(turn: np.ndarray, along: np.ndarray) -> float:
@@ -147,4 +209,4 @@ def turns(r: np.ndarray) -> list[float]:
         a, c = math.atan2(-r[1][2], r[2][2]), math.atan2(-r[0][1], r[0][0])
     else:
         a, c = math.atan2(r[2][1], r[1][1]), 0.0
-    return [round(math.degrees(v), 3) for v in (a, b, c)]
+    return [round(math.degrees(v), 3) + 0.0 for v in (a, b, c)]

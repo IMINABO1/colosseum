@@ -9,27 +9,27 @@ from . import chat, chips, code, edit2d, edit3d, forms, groups, history, look, l
 from .state import S, redraw, start_project, view_of  # noqa: F401
 
 _last = [0.0]
+_failed: dict[str, str] = {}
+
+
+def _pump():
+    if chat.C.pump():
+        redraw()
 
 
 def tick():
     """Runs all the time: picks up edits from agents, typed values, chat text, and keeps the current moving."""
+    for each in (panels.run_edits, S.tick, chips.tick, code.tick, script.tick, notes.tick, forms.tick, pad.tick, _pump, motion.tick, scene.copied_by_hand, scene.moved_by_hand, scene.drawn_by_hand,
+                 scene.selected_by_hand, scene.close_box, look.follow, loom.follow):
+        try:
+            each()
+            _failed.pop(each.__qualname__, None)
+        except Exception as e:      # one that fails must not stop the others, or nothing they do by hand arrives any more
+            if _failed.get(each.__qualname__) != repr(e):
+                _failed[each.__qualname__] = repr(e)
+                traceback.print_exc()
+                S.say(f"Something in Atlas went wrong ({e}). The rest keeps working, and your design is safe.", True)
     try:
-        panels.run_edits()
-        S.tick()
-        chips.tick()
-        code.tick()
-        script.tick()
-        notes.tick()
-        forms.tick()
-        pad.tick()
-        if chat.C.pump():
-            redraw()
-        motion.tick()
-        scene.moved_by_hand()
-        scene.drawn_by_hand()
-        scene.selected_by_hand()
-        look.follow()
-        loom.follow()
         live = False
         for win in bpy.context.window_manager.windows:
             for a in win.screen.areas:

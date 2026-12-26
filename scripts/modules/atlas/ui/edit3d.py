@@ -95,7 +95,7 @@ def _pos(p):
 class ATLAS_OT_pick(In3D, bpy.types.Operator):
     """Select a part and the face under the cursor"""
     bl_idname, bl_label, bl_options = "atlas.pick", "Pick", {"INTERNAL"}
-    extend: BoolProperty()
+    extend: BoolProperty(options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         p = face_under(context, event)
@@ -209,7 +209,7 @@ class ATLAS_OT_sketch(In3D, bpy.types.Operator):
     """Draw a dimensioned outline on the picked face (or the ground), then give it a height or cut it in"""
     bl_idname, bl_label, bl_options = "atlas.sketch", "Sketch", {"REGISTER", "BLOCKING"}
     shape: EnumProperty(name="Shape", items=[("rect", "Rectangle", ""), ("circle", "Circle", ""), ("line", "Outline", "Click corners, close on the first")])
-    part: StringProperty()
+    part: StringProperty(options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         from ..mech.model import part_built
@@ -391,9 +391,9 @@ def outline(shape, pts, end) -> dict:
 class ATLAS_OT_extrude(bpy.types.Operator):
     """Turn the outline into material, or cut it away"""
     bl_idname, bl_label, bl_options = "atlas.extrude", "Extrude", {"REGISTER", "INTERNAL"}
-    part: StringProperty(options={"HIDDEN"})
-    sketch: StringProperty(options={"HIDDEN"})
-    first: BoolProperty(options={"HIDDEN"})
+    part: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    sketch: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    first: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
     op: EnumProperty(name="Do", items=[("add", "Add material", ""), ("cut", "Cut away", "")])
     distance: StringProperty(name="Distance", default="5")
 
@@ -502,13 +502,13 @@ class ATLAS_OT_bought_part(bpy.types.Operator):
 class ATLAS_OT_join(In3D, bpy.types.Operator):
     """Join two parts: click a connector on each. They turn to face each other and meet exactly"""
     bl_idname, bl_label, bl_options = "atlas.join", "Join", {"REGISTER", "BLOCKING"}
-    screw: BoolProperty()
+    screw: BoolProperty(options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         self.show = S.opts.show_connectors
         S.opts.show_connectors = True
         S.first_connector = None
-        S.selected = []
+        S.choose(())
         S.say("Click the hole the screw head sits on." if self.screw else "Click a connector on the part that stays, then one on the part that moves.")
         context.window_manager.modal_handler_add(self)
         context.window.cursor_modal_set("CROSSHAIR")
@@ -571,7 +571,7 @@ class ATLAS_OT_hide(In3D, bpy.types.Operator):
     """Choose which parts you see. Hidden parts stay in the design and are still checked"""
     bl_idname, bl_label = "atlas.hide", "Hide"
     what: EnumProperty(items=[("hide", "Hide", "Hide the selected parts (H)"), ("only", "Show only these", "Hide everything except the selected parts (Shift H)"),
-                              ("all", "Show all", "Show every hidden part (Alt H)"), ("toggle", "Hide or show", "Hide or show this part")])
+                              ("all", "Show all", "Show every hidden part (Alt H)"), ("toggle", "Hide or show", "Hide or show this part")], options={"SKIP_SAVE"})
     id: StringProperty(options={"SKIP_SAVE"})
 
     @classmethod
@@ -592,6 +592,18 @@ class ATLAS_OT_hide(In3D, bpy.types.Operator):
             S.show(hide=ids)
             S.say(f"Hid {', '.join(ids[:4])}{' and more' if len(ids) > 4 else ''}. Alt H shows everything again.")
         return {"FINISHED"}
+
+
+class ATLAS_OT_menu3d(In3D, bpy.types.Operator):
+    """What you can do with the part under the mouse"""
+    bl_idname, bl_label, bl_options = "atlas.menu3d", "Menu", {"INTERNAL"}
+
+    def invoke(self, context, event):
+        p = face_under(context, event)
+        if p and f"component:{p['component']}" not in S.selected:
+            S.pick = p
+            S.select(f"component:{p['component']}")
+        return bpy.ops.wm.call_menu(name="ATLAS_MT_part")
 
 
 class ATLAS_OT_frame(In3D, bpy.types.Operator):
@@ -776,7 +788,7 @@ class ATLAS_GGT_view(bpy.types.GizmoGroup):
 
 
 CLASSES = (ATLAS_OT_zoom3d, ATLAS_OT_pan3d, ATLAS_GGT_view, ATLAS_OT_pick, ATLAS_OT_hole, ATLAS_OT_boss, ATLAS_OT_edge, ATLAS_OT_shell, ATLAS_OT_connector, ATLAS_OT_sketch, ATLAS_OT_extrude, ATLAS_OT_new_part,
-           ATLAS_OT_bought_part, ATLAS_OT_join, ATLAS_OT_delete3d, ATLAS_OT_hide, ATLAS_OT_frame)
+           ATLAS_OT_bought_part, ATLAS_OT_join, ATLAS_OT_delete3d, ATLAS_OT_hide, ATLAS_OT_menu3d, ATLAS_OT_frame)
 _keys: list = []
 _had: dict = {}
 TOOLS = ("builtin.select", "builtin.select_box", "builtin.select_circle", "builtin.select_lasso", "atlas.drag_face", "builtin.move", "builtin.rotate", "builtin.scale", "builtin.scale_cage", "builtin.transform",
@@ -811,7 +823,7 @@ def register():
     km2 = kc.keymaps.new(name="Object Mode", space_type="EMPTY")
     for m, op, typ, val, mods, props in (
             (km, "atlas.pick", "LEFTMOUSE", "CLICK", {}, {}), (km, "atlas.pick", "LEFTMOUSE", "CLICK", {"shift": True}, {"extend": True}),
-            (km2, "atlas.delete3d", "X", "PRESS", {}, {}), (km2, "atlas.delete3d", "DEL", "PRESS", {}, {}), (km, "atlas.frame", "HOME", "PRESS", {}, {}),
+            (km2, "atlas.delete3d", "X", "PRESS", {}, {}), (km2, "atlas.delete3d", "DEL", "PRESS", {}, {}), (km, "atlas.frame", "HOME", "PRESS", {}, {}), (km2, "atlas.menu3d", "RIGHTMOUSE", "PRESS", {}, {}),
             (km2, "atlas.hide", "H", "PRESS", {}, {"what": "hide"}), (km2, "atlas.hide", "H", "PRESS", {"shift": True}, {"what": "only"}), (km2, "atlas.hide", "H", "PRESS", {"alt": True}, {"what": "all"}),
             (km2, "atlas.group", "G", "PRESS", {"ctrl": True}, {}),
             (km2, "wm.call_menu", "A", "PRESS", {"shift": True}, {"name": "ATLAS_MT_add"})):

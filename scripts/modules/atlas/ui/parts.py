@@ -235,7 +235,7 @@ class ATLAS_UL_part_rows(bpy.types.UIList):
 class ATLAS_OT_part_tag(bpy.types.Operator):
     """Find more parts like this. Click it again to take it back"""
     bl_idname, bl_label, bl_options = "atlas.part_tag", "Tag", {"INTERNAL"}
-    word: StringProperty()
+    word: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         p = context.window_manager.atlas_parts

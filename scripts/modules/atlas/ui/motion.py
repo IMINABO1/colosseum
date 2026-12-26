@@ -429,7 +429,7 @@ class ATLAS_OT_rewind(bpy.types.Operator):
 class ATLAS_OT_watch(bpy.types.Operator):
     """Go to this piece and follow it"""
     bl_idname, bl_label, bl_options = "atlas.watch", "Watch", {"INTERNAL"}
-    id: StringProperty()
+    id: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         got = film()
@@ -488,7 +488,7 @@ class ATLAS_OT_stop(bpy.types.Operator):
 class ATLAS_OT_speed(bpy.types.Operator):
     """Play at this speed"""
     bl_idname, bl_label, bl_options = "atlas.speed", "Speed", {"INTERNAL"}
-    speed: FloatProperty()
+    speed: FloatProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         S.opts.play_speed = self.speed
@@ -588,7 +588,7 @@ def _to_limit(self, context):
 class ATLAS_OT_run_move(bpy.types.Operator):
     """Simulate this movement, with the sliders where they are"""
     bl_idname, bl_label, bl_options = "atlas.run_move", "Simulate", {"INTERNAL"}
-    name: StringProperty()
+    name: StringProperty(options={"SKIP_SAVE"})
     start: BoolProperty(options={"SKIP_SAVE"})
 
     @classmethod
@@ -609,7 +609,7 @@ class ATLAS_OT_run_move(bpy.types.Operator):
 class ATLAS_OT_forget_move(bpy.types.Operator):
     """Take this movement off the list. The design stays as it is"""
     bl_idname, bl_label, bl_options = "atlas.forget_move", "Take off the list", {"INTERNAL"}
-    name: StringProperty()
+    name: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         moves.forget(S.design.root, self.name)
@@ -782,8 +782,8 @@ def header(layout, tab=False):
 
 class ATLAS_OT_light(bpy.types.Operator):
     bl_idname, bl_label, bl_options = "atlas.light", "Show parts", {"INTERNAL"}
-    ids: StringProperty()
-    wide: IntProperty()
+    ids: StringProperty(options={"SKIP_SAVE"})
+    wide: IntProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def description(cls, context, props):

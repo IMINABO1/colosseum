@@ -219,7 +219,7 @@ def drawn(to: Path, angle: str, size: list) -> str:
 class ATLAS_OT_look(bpy.types.Operator):
     """Zoom to what's selected, and hide what covers it"""
     bl_idname, bl_label = "atlas.look", "Show in the model"
-    what: EnumProperty(items=[(k, v, "") for k, v in TAB.items()])
+    what: EnumProperty(items=[(k, v, "") for k, v in TAB.items()], options={"SKIP_SAVE"})
     tag: StringProperty(options={"SKIP_SAVE"})
 
     @classmethod

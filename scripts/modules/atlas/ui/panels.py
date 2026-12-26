@@ -514,7 +514,7 @@ _open: dict[str, int] = {}      # the alerts whose places are all listed, and th
 class ATLAS_OT_open_alert(bpy.types.Operator):
     """List every place where this is wrong"""
     bl_idname, bl_label, bl_options = "atlas.open_alert", "All places", {"INTERNAL"}
-    key: StringProperty()
+    key: StringProperty(options={"SKIP_SAVE"})
     page: IntProperty(default=-1, options={"SKIP_SAVE"})
 
     def execute(self, context):
@@ -529,7 +529,7 @@ class ATLAS_OT_open_alert(bpy.types.Operator):
 class ATLAS_OT_undo_since(bpy.types.Operator):
     """Undo the change that brought this, and what was changed after it. Redo brings it back"""
     bl_idname, bl_label, bl_options = "atlas.undo_since", "Undo it", {"INTERNAL"}
-    rev: IntProperty()
+    rev: IntProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         S.undo_since(self.rev)
@@ -570,14 +570,18 @@ def _pair(cls, idname):
 class ATLAS_OT_select_tag(bpy.types.Operator):
     """Select this"""
     bl_idname, bl_label, bl_options = "atlas.select_tag", "Select", {"INTERNAL"}
-    tag: StringProperty()
+    tag: StringProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def description(cls, context, props):
         kind, _, key = props.tag.partition(":")
         if kind in ("component", "joint") and (ids := mechanics.meanings(S.data).get(key)):
             scene.glow(ids, 200 * context.preferences.system.ui_scale)
-        return "Select this"
+        return "Select this. Shift: add it to the others, or take it out"
+
+    def invoke(self, context, event):
+        S.select(self.tag, event.shift or event.ctrl)
+        return {"FINISHED"}
 
     def execute(self, context):
         S.select(self.tag)
@@ -587,7 +591,7 @@ class ATLAS_OT_select_tag(bpy.types.Operator):
 class ATLAS_OT_feature(bpy.types.Operator):
     """Edit this step"""
     bl_idname, bl_label, bl_options = "atlas.feature", "Feature", {"INTERNAL"}
-    id: StringProperty()
+    id: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         S.opts.feature = "" if S.opts.feature == self.id else self.id
@@ -598,7 +602,7 @@ class ATLAS_OT_feature(bpy.types.Operator):
 class ATLAS_OT_delete_feature(bpy.types.Operator):
     """Remove this step from the part"""
     bl_idname, bl_label, bl_options = "atlas.delete_feature", "Delete step", {"INTERNAL"}
-    part: StringProperty()
+    part: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         S.do({"do": "delete_feature", "part": self.part, "id": S.opts.feature}, note=f"delete {S.opts.feature}")
@@ -618,7 +622,7 @@ class ATLAS_OT_add_dim(bpy.types.Operator):
 class ATLAS_OT_to_board(bpy.types.Operator):
     """Put this part's footprint on the circuit board"""
     bl_idname, bl_label = "atlas.to_board", "Put on the board"
-    ref: StringProperty()
+    ref: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         x0, y0, x1, y1 = S.ctx.board.bounds
@@ -811,7 +815,7 @@ def _found(key: str):
 class ATLAS_OT_show_finding(bpy.types.Operator):
     """Go to where the problem is"""
     bl_idname, bl_label, bl_options = "atlas.show_finding", "Show", {"INTERNAL"}
-    key: StringProperty()
+    key: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         a, f = _found(self.key)
@@ -819,7 +823,7 @@ class ATLAS_OT_show_finding(bpy.types.Operator):
             return {"CANCELLED"}
         if (now := S.alert) and (now[1].key if now[1] else now[0].key) == self.key:      # pressed again: stop showing it
             S.choose(())
-            S._shown = ("", "", ())
+            S._opened = ("", "", ())
             return {"FINISHED"}
         w = {**f.where, "parts": [a.hub]} if a and a.key == self.key and a.hub else f.where
         tags = [f"component:{p}" for p in w.get("parts", ())] + [f"wire:{x}" for x in w.get("wires", ())] + [f"symbol:{s}" for s in w.get("symbols", ())]
@@ -829,7 +833,7 @@ class ATLAS_OT_show_finding(bpy.types.Operator):
         if unseen := [p for p in w.get("parts", ()) if p in S.hidden]:
             S.show(show=unseen)
         S.choose(t for t in tags if S.exists(t))
-        S._shown = (a.key if a else "", f.key if a and a.key != self.key else "", tuple(S.selected))
+        S._opened = (a.key if a else "", f.key if a and a.key != self.key else "", tuple(S.selected))
         if "chips" in w:
             from . import chips
             chips.show(w["chips"][0])
@@ -877,7 +881,7 @@ def show_tab(name):
 class ATLAS_OT_explode(bpy.types.Operator):
     """Pull the assembly apart the way it really comes apart, or put it back together"""
     bl_idname, bl_label, bl_options = "atlas.explode", "Explode", {"INTERNAL"}
-    name: StringProperty(default="explode")
+    name: StringProperty(default="explode", options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):
@@ -908,8 +912,8 @@ class ATLAS_OT_close_checks(bpy.types.Operator):
 class ATLAS_OT_accept(bpy.types.Operator):
     """Accept this and say why, so it stops counting as a problem. For an alert with many places that is all of them"""
     bl_idname, bl_label = "atlas.accept", "Accept"
-    key: StringProperty(options={"HIDDEN"})
-    why: StringProperty(name="Why")
+    key: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    why: StringProperty(name="Why", options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self, width=360)
@@ -925,8 +929,8 @@ class ATLAS_OT_accept(bpy.types.Operator):
 class ATLAS_OT_open(bpy.types.Operator):
     """Open a design folder"""
     bl_idname, bl_label = "atlas.open", "Open design"
-    directory: StringProperty(subtype="DIR_PATH")
-    path: StringProperty(options={"HIDDEN"})
+    directory: StringProperty(subtype="DIR_PATH", options={"SKIP_SAVE"})
+    path: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def invoke(self, context, event):
         if self.path:
@@ -948,7 +952,7 @@ class ATLAS_OT_import_design(bpy.types.Operator):
     """Bring in a whole KiCad project as a new design: parts, wiring and board. For Altium, Eagle and others, open the project in KiCad and save it there first"""
     bl_idname, bl_label = "atlas.import_design", "Import design"
     filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
-    filter_glob: StringProperty(default="*.kicad_pro;*.kicad_sch;*.kicad_pcb", options={"HIDDEN"})
+    filter_glob: StringProperty(default="*.kicad_pro;*.kicad_sch;*.kicad_pcb", options={"HIDDEN", "SKIP_SAVE"})
 
     def invoke(self, context, event):
         context.window_manager.fileselect_add(self)
@@ -1074,7 +1078,7 @@ class ATLAS_OT_export(bpy.types.Operator):
 class ATLAS_OT_example(bpy.types.Operator):
     """Open your own copy of an example"""
     bl_idname, bl_label, bl_options = "atlas.example", "Open example", {"INTERNAL"}
-    name: StringProperty()
+    name: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         open_design(example(self.name))
@@ -1138,6 +1142,35 @@ class ATLAS_MT_add(bpy.types.Menu):
         la.operator("atlas.join", icon="LINKED").screw = False
         la.operator("atlas.join", text="Screw", icon="MOD_SCREW").screw = True
         la.menu(forms.menu_name("Assembly"), text="More about the assembly")
+
+
+class ATLAS_MT_part(bpy.types.Menu):
+    bl_label = "Part"
+
+    def draw(self, context):
+        la, on = self.layout, [t for t in S.selected if t.startswith("component:")]
+        la.operator_context = "INVOKE_DEFAULT"
+        if on:
+            la.operator("object.duplicate_move", text="Duplicate", icon="DUPLICATE")
+            la.operator("atlas.delete3d", icon="TRASH")
+            la.separator()
+            la.operator("atlas.hide", icon="HIDE_ON").what = "hide"
+            la.operator("atlas.hide", text="Show only these" if len(on) > 1 else "Show only this").what = "only"
+        if S.hidden:
+            la.operator("atlas.hide", text=f"Show {len(S.hidden)} hidden", icon="HIDE_OFF").what = "all"
+        if on:
+            la.operator("atlas.group", icon="GROUP")
+            la.separator()
+            la.operator("atlas.script", text="Edit as a script", icon="TEXT").part = S.data["assembly"]["components"][on[-1][10:]]["part"]
+            r = la.column()
+            r.enabled = edit3d.Picked.poll.__func__(edit3d.Picked, context)
+            r.menu("ATLAS_MT_face", icon="SNAP_FACE")
+            forms.more(la)
+        la.separator()
+        la.menu("ATLAS_MT_add", icon="ADD")
+        la.operator("atlas.frame", icon="FULLSCREEN_ENTER")
+        la.separator()
+        la.menu("VIEW3D_MT_object_context_menu", text="Blender's own menu")
 
 
 class ATLAS_MT_face(bpy.types.Menu):
@@ -1293,7 +1326,7 @@ _old_node_header = None
 _hidden: list = []
 _saved: list = []
 CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_open_alert, ATLAS_OT_undo_since, ATLAS_OT_explode, ATLAS_OT_open_checks, ATLAS_OT_close_checks,
-           ATLAS_OT_accept, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_face]
+           ATLAS_OT_accept, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_part, ATLAS_MT_face]
 PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), *_pair(HistoryPanel, "history"), ATLAS_PT_problems]
 
 

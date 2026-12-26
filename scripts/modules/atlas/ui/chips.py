@@ -296,7 +296,7 @@ class ATLAS_OT_chip_new(bpy.types.Operator):
 class ATLAS_OT_chip_open(bpy.types.Operator):
     """Work on this chip"""
     bl_idname, bl_label, bl_options = "atlas.chip_open", "Open chip", {"INTERNAL"}
-    name: StringProperty()
+    name: StringProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         show(self.name)
@@ -322,7 +322,7 @@ class ATLAS_OT_chip_back(OnChip, bpy.types.Operator):
 class ATLAS_OT_chip_undo(OnChip, bpy.types.Operator):
     """Take back what you typed, and after that the last change to the design"""
     bl_idname, bl_label, bl_options = "atlas.chip_undo", "Undo typing", {"INTERNAL"}
-    redo: BoolProperty()
+    redo: BoolProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):

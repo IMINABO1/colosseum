@@ -498,7 +498,7 @@ class ATLAS_OT_loom_pick(_Here, bpy.types.Operator):
 class ATLAS_OT_loom_step(_Here, bpy.types.Operator):
     """Look at the version before or after this one on its thread"""
     bl_idname, bl_label, bl_options = "atlas.loom_step", "Next version", {"INTERNAL"}
-    on: bpy.props.BoolProperty()
+    on: bpy.props.BoolProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         k = picked(_state["loom"])

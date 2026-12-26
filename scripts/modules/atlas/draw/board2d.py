@@ -16,7 +16,9 @@ def draw(board, report=None, layers=None, selected=(), title="", refs=True) -> D
     """layers: the copper to show, all of it if left out. Parts underneath are drawn as if the board were clear, and only when the bottom is shown."""
     d = Drawing(bg=rgb("#0b0e13"), grid=rgb("#171c24"), unit=2.0)
     if not board.exists:
-        d.text(0, 0, "No board yet. Ask for one, or use Board > New board.", 2.0, rgb("#8b94a3"), "c")
+        for y, line in ((1.6, "No board yet."), (-1.6, "Press + Board above, or ask for one.")):
+            d.text(0, y, line, 2.0, rgb("#8b94a3"), "c")
+        d.extent = (-20, -8, 20, 8)
         return d
     layers = [z for z in board.layers if layers is None or z in layers]
     d.poly(board.outline, rgb("#10151d"), None)

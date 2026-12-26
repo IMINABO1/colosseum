@@ -628,7 +628,7 @@ def _read_text(t):
 
 class ATLAS_OT_form(bpy.types.Operator):
     bl_idname, bl_label, bl_options = "atlas.form", "Form", {"INTERNAL"}
-    name: StringProperty()
+    name: StringProperty(options={"SKIP_SAVE"})
 
     @classmethod
     def description(cls, context, properties):
@@ -652,7 +652,7 @@ def _found(self, context):
 class ATLAS_OT_find(bpy.types.Operator):
     """Find anything the assistant can do, and do it yourself"""
     bl_idname, bl_label, bl_options, bl_property = "atlas.find", "Find a tool", {"INTERNAL"}, "name"
-    name: EnumProperty(items=_found)
+    name: EnumProperty(items=_found, options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):
@@ -687,7 +687,7 @@ class ATLAS_OT_form_run(OnForm, bpy.types.Operator):
 class ATLAS_OT_form_stop(OnForm, bpy.types.Operator):
     """Give up on this"""
     bl_idname, bl_label = "atlas.form_stop", "Stop"
-    job: IntProperty()
+    job: IntProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         if not self.job:
@@ -759,7 +759,7 @@ class ATLAS_OT_form_add(OnInput, bpy.types.Operator):
 class ATLAS_OT_form_remove(OnInput, bpy.types.Operator):
     """Take this one out"""
     bl_idname, bl_label = "atlas.form_remove", "Remove"
-    index: IntProperty()
+    index: IntProperty(options={"SKIP_SAVE"})
 
     def execute(self, context):
         _, holder, key = self.at

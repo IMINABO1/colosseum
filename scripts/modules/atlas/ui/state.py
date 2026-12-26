@@ -36,13 +36,14 @@ class State:
         self.alerts: list[alerts.Alert] = []    # what is wrong, one for each cause
         self.steps: list[int] = []      # the changes that can be undone, by the revision each made
         self._told_of: set | None = None        # the alerts there were at the last whole check, or None before the first
-        self._shown = ("", "", ())      # the alert picked in the list, the finding in it, and what was selected then
+        self._opened = ("", "", ())     # the alert picked in the list, the finding in it, and what was selected then
         self.stale = True               # mechanical checks still running for the current revision
         self.version = 0                # bumps whenever the picture must be rebuilt
         self.drawings: dict[str, tuple] = {}
         self.selected: list[str] = []
         self.hover: str | None = None
         self.message = ("", False, 0.0)
+        self.alarm = ("", True, 0.0)    # the last alert to appear, shown above the message
         self.pick: dict | None = None   # face picked in the 3D view
         self.first_connector: str | None = None
         self.hidden: list[str] = []
@@ -94,7 +95,7 @@ class State:
         self.selected, self.pick, self.first_connector = [], None, None
         self._seen = (view.stamp(root), "")
         self.hidden = view.hidden(root, self.data)
-        self._told_of, self._shown = None, ("", "", ())
+        self._told_of, self._opened = None, ("", "", ())
         self.scope, self._scope_at, self._simulated = None, 0, None
         self._read_scope()
         remember(root)
@@ -161,6 +162,7 @@ class State:
 
     def changed(self):
         self.version += 1
+        self.alarm = ("", True, 0.0)
         self.ctx = Context(self.design)
         self.stale = True
         self.selected = [t for t in self.selected if self.exists(t)]
@@ -196,13 +198,14 @@ class State:
         if self._told_of is not None and not self.looking:
             new = [a for a in self.alerts if a.key in now - self._told_of and a.since and a.worst.domain in ("mech", "chip", "code", "sim")]
             if new:
-                self.say(f"{new[0].head}. {alerts.in_words(new[0].since)}." + (f" And {len(new) - 1} more under Checks." if len(new) > 1 else ""), True)
+                self.alarm = (f"{new[0].head}. {alerts.in_words(new[0].since)}." + (f" And {len(new) - 1} more under Checks." if len(new) > 1 else ""), True, time.time())
+                redraw()
         self._told_of = now
 
     @property
     def alert(self) -> tuple[alerts.Alert, Finding | None] | None:
         """The alert that is being shown in the model, and the one place of it if they picked one. Selecting something else ends it."""
-        key, one, chosen = self._shown
+        key, one, chosen = self._opened
         a = next((a for a in self.alerts if a.key == key), None)
         return (a, next((f for f in a.findings if f.key == one), None)) if a and chosen == tuple(self.selected) else None
 
@@ -401,12 +404,12 @@ class State:
                 else:
                     self.changed()
             at, text = view.stamp(self.design.root), self.screen()
-            if at != self._seen[0]:
+            was, self._seen = self._seen, (at, text)
+            if at != was[0]:
                 self.hidden = view.hidden(self.design.root, self.data)
-                self._shown()
-            if text != self._seen[1]:
+                self._drop_hidden()
+            if text != was[1]:
                 view.save_screen(self.design.root, text)
-            self._seen = at, text
         except (OSError, json.JSONDecodeError, CommandError):
             pass
 
@@ -425,9 +428,9 @@ class State:
     def show(self, hide=(), show=(), only=()):
         """Hide or show components in the 3D view. The design stays the same."""
         self.hidden = view.change(self.design.root, self.data, hide, show, only)
-        self._shown()
+        self._drop_hidden()
 
-    def _shown(self):
+    def _drop_hidden(self):
         self.choose(t for t in self.selected if t[10:] not in self.hidden or not t.startswith("component:"))
 
     def exists(self, tag: str) -> bool:

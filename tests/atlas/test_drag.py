@@ -8,7 +8,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "modules"))
 from atlas.doc import EMPTY, Design  # noqa: E402
 from atlas.mech import commands, model, rules  # noqa: E402,F401
-from atlas.mech.drag import dragged  # noqa: E402
+from atlas.mech.drag import copied, dragged  # noqa: E402
 from atlas.mech.model import Model, _mat  # noqa: E402
 from atlas.rules import check  # noqa: E402
 
@@ -140,6 +140,55 @@ def test_only_a_fixed_joint_can_be_moved_off_its_place():
     m.joints["fixed"].data = {**m.joints["fixed"].data, "shift": ["=w", 0, 0]}
     cmds, said = dragged(m, {"tip": moved(_mat(m.components["tip"].loc), by=(1, 0, 0))})
     assert not cmds and "formula" in said[0]
+
+
+def test_dragged_freely_a_hinge_and_a_slide_follow_the_mouse():
+    view = np.array([-1, -1.2, 1]) / np.linalg.norm([-1, -1.2, 1])
+    flat = lambda p: p - (p @ view) * view
+    d = arm(limits=[-170, 170])
+    m = Model.of(d)
+    at, middle = _mat(m.components["arm"].loc), np.array(m.components["arm"].centre)
+    axis = _mat(m.components["base"].world("top"))[:, 3]
+    for deg in (-60, 25, 80):
+        there = moved(np.column_stack([np.eye(3), middle - axis]), deg=deg)[:, :3] @ (middle - axis) + axis
+        by = flat(there - middle)       # the mouse goes there, in the plane of the screen
+        cmds, said = dragged(m, {"arm": moved(at, by=by)}, view)
+        turned = abs(cmds[0]["changes"]["value"])
+        assert abs(turned - abs(deg)) < .2 and not said, (deg, cmds)
+    d = arm("slider", limits=[0, 50])
+    m = Model.of(d)
+    cmds, _ = dragged(m, {"arm": moved(_mat(m.components["arm"].loc), by=flat(np.array([0, 0, 12])))}, view)
+    assert abs(cmds[0]["changes"]["value"] - 12) < .02
+    cmds, said = dragged(m, {"arm": moved(_mat(m.components["arm"].loc), by=(3, 0, 0))}, np.array([0, 0, 1.0]))
+    assert not cmds and "Turn the view" in said[0]
+
+
+def test_a_copy_goes_where_it_was_put_and_the_first_stays():
+    d = arm("rigid")
+    at = places(d)
+    put = {k: moved(at[k], by=(0, 40, 0)) for k in ("arm", "tip")}
+    cmds, new = copied(Model.of(d), put)
+    now = after(d, cmds)
+    assert new == {"arm": "arm_2", "tip": "tip_2"} and all(np.allclose(now[k], at[k]) for k in at)
+    assert all(np.allclose(now[new[k]], put[k], atol=.03) for k in put)
+    joints = d.data["assembly"]["joints"]
+    assert joints["swing_2"]["a"] == "base.top" and joints["swing_2"]["b"] == "arm_2.hub" and joints["fixed_2"]["a"] == "arm_2.end" and joints["fixed_2"]["b"] == "tip_2.foot" and "shift" not in joints["fixed_2"]
+
+
+def test_a_copy_of_what_hangs_on_a_hinge_or_on_nothing_is_loose():
+    d = arm(limits=[-90, 90], value=20)
+    d._one({"do": "group", "name": "Both", "members": ["arm", "tip"]}, 0)
+    d._one({"do": "set_physics", "id": "tip", "friction": .7}, 0)
+    at = places(d)
+    put = {k: moved(at[k], by=(0, 50, 5)) for k in ("tip", "arm")}
+    cmds, new = copied(Model.of(d), put)
+    now, asm = after(d, cmds), d.data["assembly"]
+    assert all(np.allclose(now[new[k]], put[k], atol=.03) for k in put) and "swing_2" not in asm["joints"] and "fixed_2" in asm["joints"] and asm["components"]["arm_2"]["ground"]
+    assert set(asm["groups"]["Both copy"]) == {"arm_2", "tip_2"} and asm["components"]["tip_2"]["physics"] == asm["components"]["tip"]["physics"]
+    cmds, new = copied(Model.of(d), {"base": moved(at["base"], by=(100, 0, 0))})
+    assert np.allclose(after(d, cmds)["base_2"], moved(at["base"], by=(100, 0, 0))) and asm["components"]["base_2"]["ground"]
+    cmds, new = copied(Model.of(d), {"arm": put["arm"]})
+    assert new == {"arm": "arm_3"}
 
 
 def test_what_a_joint_cant_do_is_said_and_changes_nothing():
