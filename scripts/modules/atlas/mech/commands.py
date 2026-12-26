@@ -3,7 +3,7 @@ from __future__ import annotations
 from ..doc import CommandError, Design, check_id, command, fresh_id, get, numbers, real
 from ..expr import ExprError, number
 from ..view import groups, pick
-from . import gears, stack, surroundings  # noqa: F401
+from . import gears, loads, stack, surroundings  # noqa: F401
 
 JOINTS = ("rigid", "revolute", "slider", "cylindrical", "planar", "ball")
 from .meshed import links

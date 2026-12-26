@@ -372,7 +372,7 @@ def _part_name(dev: Device, p: dict) -> str:
 
 # element: how many pins it takes, then how many values
 ELEMENTS = {"R": (2, 1), "OPEN": (2, 0), "LIMIT": (2, 1), "FUSE": (2, 2), "SW": (2, 1), "POT": (3, 2), "V": (2, 2), "USB": (2, 1), "PV": (2, 5), "D": (2, 2),
-            "LOAD": (2, 4), "MOTOR": (2, 3), "REG": (3, 3), "NMOS": (3, 3), "NPN": (3, 1), "OPAMP": (5, 0), "GM": (5, 1), "MCU": (2, 2),
+            "LOAD": (2, 4), "MOTOR": (2, 3), "REG": (3, 3), "REGFB": (4, 3), "NMOS": (3, 3), "NPN": (3, 1), "OPAMP": (5, 0), "GM": (5, 1), "MCU": (2, 2),
             "PNP": (3, 1), "PMOS": (3, 3), "NJFET": (3, 2), "PJFET": (3, 2), "IGBT": (3, 4), "ZENER": (2, 2), "SCR": (3, 2), "OPTO": (4, 3), "I": (2, 1), "WAVE": (2, 2), "CTRL": (4, 1),
             "RELAY": (5, 2), "TLINE": (4, 2), "NTC": (2, 3), "LDR": (2, 3), "MOV": (2, 1), "COMP": (5, 0), "TIMER": (8, 0), "XFMR": (4, 5), "XFMR_CT": (5, 5), "LOGIC": (2, 3)}
 ANY_SIGN = {"offset", "gain", "celsius"}
@@ -381,6 +381,12 @@ AT_MOST_ONE = {"position", "efficiency", "duty", "coupling", "mod_depth"}
 IN_ORDER = [("v_min", "v_max"), ("v_max", "v_abs_max"), ("v_gs_th", "v_gs_on"), ("vmp", "voc"), ("imp", "isc"), ("io_amps_rec", "io_amps_max")]
 PIN_MODES = ("input", "pullup", "high", "low")
 YES_NO = {"true": True, "yes": True, "on": True, "closed": True, "1": True, "false": False, "no": False, "off": False, "open": False, "0": False}
+
+
+def inner(model) -> list[str]:
+    """The points inside a part, which its model names with a star: *gate. They have no pin, so nothing outside can reach them."""
+    flat = lambda xs: (y for x in xs for y in (flat(x) if isinstance(x, (list, tuple)) else (x,)))
+    return list(dict.fromkeys(x for x in flat(model) if isinstance(x, str) and re.fullmatch(r"\*\w+", x)))
 
 
 def read_props(dev: Device, now: dict, changes: dict) -> dict:
@@ -471,6 +477,7 @@ def check_spec(spec: dict, type_: str):
         if not isinstance(x, (int, float, dict)):
             raise CommandError(f"{where} needs a number or a \"$property\", not {x!r}")
 
+    inside = inner(spec["model"])
     for m in spec["model"]:
         if not isinstance(m, (list, tuple)) or not m or m[0] not in ELEMENTS:
             raise CommandError(f"unknown behaviour {m[0] if isinstance(m, (list, tuple)) and m else m!r}; use {', '.join(ELEMENTS)}")
@@ -494,7 +501,7 @@ def check_spec(spec: dict, type_: str):
                 raise CommandError(f"LOGIC takes VCC, GND, a list of inputs, a list of outputs and one of {', '.join(f'{c} ({len(chip(c).ins)} in, {len(chip(c).outs)} out)' for c in CHIPS)}")
             used, args = [*args[:2], *ins, *outs], args[:2]
         for p in used:
-            if p not in names:
+            if p not in names and p not in inside:
                 raise CommandError(f"{m[0]} uses pin {p!r}, but the pins are {', '.join(names)}")
         for x in [*args[n_pins + (m[0] == "MCU"):], *(v for k, v in options.items() if k not in ("wave", "bits", "how"))]:
             value(x, m[0])

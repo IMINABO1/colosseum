@@ -47,7 +47,7 @@ ASSERT_CALLS = {"V": "elec", "I": "elec", "P": "elec", "mass": "mech", "gap": "m
 
 def all_rules() -> dict[str, Rule]:
     from .elec import board_rules, chips, rules  # noqa: F401
-    from .mech import rules as _m  # noqa: F401
+    from .mech import loads, rules as _m  # noqa: F401
     from . import harness  # noqa: F401
     return RULES
 
@@ -136,6 +136,8 @@ def check(design, domains: Iterable[str] | None = None, ctx: Context | None = No
     if "mech" in wanted:
         from .mech import rules as _m  # noqa: F401
         from . import harness  # noqa: F401
+    if "sim" in wanted:
+        from .mech import loads  # noqa: F401
     ctx = ctx or Context(design)
     sev, waive = design.data["rules"]["severity"], design.data["rules"]["waive"]
     findings, ran = [], {}
@@ -172,7 +174,7 @@ def _run(r, ctx) -> list[Finding]:
 
 
 def found(message: str, fix: str = "", severity: str = "", title: str = "", measured=None, limit=None, unit="", **where) -> Finding:
-    return Finding("", title, message, fix, severity, "", {k: list(v) if isinstance(v, (set, tuple, list)) else v for k, v in where.items() if v}, measured, limit, unit)
+    return Finding("", title, message, fix, severity, "", {k: [x for x in v if ".*" not in str(x)] if isinstance(v, (set, tuple, list)) else v for k, v in where.items() if v}, measured, limit, unit)
 
 
 def _asserts(ctx: Context, wanted) -> list[Finding]:

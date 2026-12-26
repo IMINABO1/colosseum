@@ -11,7 +11,7 @@ from collections import defaultdict
 
 from ..doc import CommandError, Design, check_id, command, fresh_id, get, numbers, quarter_turn, real
 from .footprints import bring
-from .library import DEVICES, DIRS, Device, check_spec, device, drawn, props_of, read_props
+from .library import DEVICES, DIRS, Device, check_spec, device, drawn, inner, props_of, read_props
 
 LABEL_KINDS = ("ground", "power", "signal")
 
@@ -56,8 +56,8 @@ class Circuit:
                 parent[rb] = ra
 
         for r, dev in self.devices.items():
-            for p in dev.pins if dev else ():
-                find(f"{r}.{p.name}")
+            for p in (*(p.name for p in dev.pins), *inner(dev.model)) if dev else ():
+                find(f"{r}.{p}")
         for j in self.c["junctions"]:
             find(j)
         for w in self.c["wires"].values():
@@ -90,7 +90,7 @@ class Circuit:
                 self.net_of[m] = name
 
     def pins_on(self, net: str) -> list[str]:
-        return [m for m in self.nets.get(net, ()) if "." in m]
+        return [m for m in self.nets.get(net, ()) if "." in m and ".*" not in m]
 
     def pin(self, ep: str):
         ref, _, name = ep.partition(".")

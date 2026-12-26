@@ -76,8 +76,8 @@ class Result:
 
     def as_dict(self) -> dict:
         r = lambda v: round(v, 6)
-        return {"converged": self.converged, "volts": {k: r(v) for k, v in self.volts.items()},
-                "pin_amps": {k: r(v) for k, v in self.pin_amps.items()}, "wire_amps": {k: r(v) for k, v in self.wire_amps.items()},
+        return {"converged": self.converged, "volts": {k: r(v) for k, v in self.volts.items() if ".*" not in k},
+                "pin_amps": {k: r(v) for k, v in self.pin_amps.items() if ".*" not in k}, "wire_amps": {k: r(v) for k, v in self.wire_amps.items()},
                 "power": {k: r(v) for k, v in self.power.items()}, "browning_out": sorted(self.cycling), "unsettled": sorted(self.unsettled), "blown": sorted(self.blown)}
 
 
@@ -165,6 +165,8 @@ class Solver:
                 el("MOTOR", args[:2], volts=v(2), ohm=v(3), run=v(4))
             elif kind == "REG":
                 el("REG", args[:3], volts=v(3), drop=v(4), i_max=v(5))
+            elif kind == "REGFB":       # drives its output to hold a fourth pin at volts, like the feedback pin of a regulator
+                el("REG", [args[0], args[1], args[3], args[2]], volts=v(4), drop=v(5), i_max=v(6))
             elif kind == "NMOS":
                 el("NMOS", args[:3], th=v(3), full=v(4), ron=v(5))
                 el("D", [args[2], args[1]], nvt=0.05, isat=1e-9, body=True)
@@ -348,7 +350,8 @@ class Solver:
             v = v + step
             lagging = any(abs(at - (v[e.nodes[a]] - v[e.nodes[b]]) * (-1 if e.p.get("mirror") else 1)) > 1e-5 for e in self.els for (a, b), at in e.mem.get("junctions", {}).items()) \
                 or any(e.mem.get("behind") for e in self.els)
-            if np.max(np.abs(step), initial=0) < 1e-7 and not lagging:
+            # points that only leaks hold can't come closer than rounding lets them
+            if np.max(np.abs(step), initial=0) < (1e-7 if it < 60 else 1e-5) and not lagging:
                 return v, True
         return v, False
 
@@ -431,8 +434,12 @@ class Solver:
                 iout, st = p["i_max"] * 1.5, [(2, 1, 0.0, p["i_max"] * 1.5)]
             else:
                 r = 0.01
-                iout = (target - (v[n[1]] - v[gnd])) / r
-                st = [(2, 1, 1 / r, target / r)]
+                back = 3 if len(n) > 3 and e.state == "on" else 1
+                r = .002 if back == 3 else r
+                if e.state == "dropout" and (target > 0 or len(n) > 3):
+                    iout, st = (vin - p["drop"] - v[n[1]]) / r, [(2, 1, (1 / r, 0, 1), -p["drop"] / r)]
+                else:
+                    iout, st = (target - (v[n[back]] - v[gnd])) / r, [(2, 1, (1 / r, 2, back), target / r)]
             iout = max(iout, 0.0)
             if p.get("eff"):
                 want = max(v[n[1]] - v[gnd], 0) * iout / (p["eff"] * max(vin - v[gnd], 0.5)) + p.get("iq", 0)
@@ -550,8 +557,14 @@ class Solver:
             vin = v[n[0]] - v[n[2]]
             vout = v[n[1]] - v[n[2]]
             iout = e.mem.get("iout", 0)
-            if vin < max(1.5, p["drop"]):
+            if vin < (.3 if len(n) > 3 else max(1.5, p["drop"])) and not (len(n) > 3 and e.state in ("on", "limit")):
                 return "off", .5
+            if len(n) > 3:
+                low, room = p["volts"] - (v[n[3]] - v[n[2]]), vin - p["drop"] - vout
+                over = iout > p["i_max"] * 1.5 + 1e-6
+                want = {"off": "on" if low > 1e-7 else "off", "on": "off" if low < -1e-7 else "dropout" if room < -1e-6 else "limit" if over else "on",
+                        "dropout": "off" if room < -1e-3 else "limit" if over else "on" if low < -1e-6 else "dropout", "limit": "dropout" if room < -1e-3 else "on" if low < 0 else "limit"}[e.state]
+                return want, .3
             if e.state == "off":
                 return ("on" if vout < p["volts"] else "off"), .2
             if e.state in ("on", "dropout") and (p["volts"] if e.state == "on" else vin - p["drop"]) - vout < -1e-3:

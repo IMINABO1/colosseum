@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -47,6 +48,7 @@ Work from the ground up, like an engineer:
    Turn what they asked for into goals (add_goal), such as "end('gap(a, b)') < 0.5" or "highest('V(OUT)') < 5.25", and don't call it done until atlas_goals says they are met by a run of the design as it is now. Simulations may take minutes or hours; that is normal, so never simplify one to save time. If the answer to one is cut off because you stopped waiting, it is still being worked out and will be kept: don't run it again, call atlas_runs with wait until it is there, then atlas_read.
    When they have measured the real thing (an oscilloscope, a logic analyser, an Arduino's log, a phone, a video), load the file with atlas_measured. It lays it over a simulation, says how much of the difference is real, and can find the values that would explain it. Never read such a file yourself, and ask before you change the design to match it.
    atlas_robot writes the assembly for ROS 2, Gazebo and MuJoCo.
+   For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
    If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or a bare ATmega328P. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. atlas_camera shows what a camera on a part sees.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
    Wires off the board: say where the pins of motors, batteries and other bought parts are with place_wire_end, then atlas_harness lays the wires through the model and gives their lengths. Exporting then writes the cut list, connector table and a test sheet to go through before power.
@@ -781,6 +783,41 @@ def atlas_search(search: str, places: list[str] = [], most: int = 12, read: str 
         return got[int(n.split()[-1]) - 1] or "That page has no words, only pictures."
     found, trouble = finder.find(d, ROOT, search, places, min(max(most, 1), 40))
     return "\n".join([*(f"{p.title} ({p.place}): {finder.snippet(p, search)}" for p, _ in found), *trouble]) if found or trouble else f"Nothing is about {search!r}."
+
+
+@tool
+def atlas_stress(on: list[str] = [], supports: list[dict] = [], loads: list[dict] = [], kind: str = "steady", mesh: str = "normal", layers: dict[str, str] = {}, gap: float = 0.05, sweep: dict = {}, random: dict = {}, modes: int = 0,
+                 blocks: list[dict] = [], trace: dict | list = [], case: str = "", show: str = "stress", angle: str = "iso") -> list:
+    """How far parts bend, how near they are to breaking, how they vibrate and when they tire. Finite elements on the real shapes, on finer and finer meshes until it can say how sure it is. Takes from seconds to many minutes; start slow ones with atlas_start.
+    on: components, patterns or groups. Whatever touches within gap mm is taken as glued, also screws in their threads; nothing slides, turns or lifts off. What you leave out has no weight and holds nothing.
+    A place is a connector "lid.under", a hole "lid.h.1", a side "lid.>Z", {"component": "lid", "face": {"dir": ">Z", "near": [x, y, z]}} or {"component": "lid", "at": [x, y, z]} in the part's own axes; with r beside it only a round spot of that radius, with head: true the ring under a screw's head.
+    supports: [{"at": place or places, "hold": "all" | "slide" (along the surface) | "hinge" (free to turn in its hole) | ["x", "z"]}] or {"at": place, "move": [0, 0, -1]} in mm, null for a way it is free. None at all: it floats, held by its own inertia.
+    loads: {"on": place, "force": [x, y, z] N, or a number pushing into the surface}, {"on", "torque": N·m}, {"on", "pressure": MPa}, {"gravity": true}, {"acceleration": [x, y, z] m/s²}, {"temperature": 60, "from": 20} with on for one component, {"on", "mass": kg}. Directions are the assembly's.
+    kind "vibration" gives natural frequencies; with sweep={"g": 1, "dir": "z", "from": 10, "to": 2000, "damping": 0.02} or random={"psd": [[20, 0.01], [2000, 0.01]], "dir": "z"} (g²/Hz) also stress, and with "hours" in either how long it lasts.
+    kind "fatigue" gives life; loads come and go unless "steady": true. blocks=[{"cycles": 1000, "from": -1, "to": 1}] are multiples of the loads. trace={"run": 3, "what": "I(M1)", "times": 0.5} counts the cycles in a kept simulation; times turns its value into a multiple of the loads.
+    layers: which way a print was built up, in the part's axes, such as {"lid": ">Y"}; ">Z" if not said, "none" if it wasn't printed. mesh: quick, normal or fine. case: work out a load case kept with add_load_case instead.
+    show: the picture: stress, safety, deflection or "mode 1"."""
+    from atlas.mech import loads as strength, loads_picture
+    d = design()
+    with _working(f"the load case {case}" if case else "how strong it is"):
+        if case:
+            facts, seen = strength.work_out_case(d, case)
+        else:
+            facts, seen = strength.work_out(d.data, d.params, on, supports, loads, kind, mesh, gap, layers, root=d.root, sweep=sweep, random=random, modes=modes, blocks=blocks, trace=trace or None)
+        show = show if show in seen else next(iter(seen))
+        path = Path(tempfile.mkdtemp(prefix="atlas_")) / "stress.png"
+        loads_picture.draw(seen, path, show, angle)
+    said = strength.words(facts)
+    if case:
+        said = strength.in_words(next(r for r in strength.standing(d) if r["name"] == case)) + "\n" + said
+    return [said, Image(path=str(path))]
+
+
+@tool
+def atlas_load_cases() -> str:
+    """The load cases kept with the design and whether each is met, missed, out of date or not worked out yet."""
+    from atlas.mech import loads as strength
+    return "\n".join(map(strength.in_words, strength.standing(design()))) or "No load case is kept yet. Add one with add_load_case."
 
 
 @tool

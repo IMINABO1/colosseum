@@ -123,7 +123,7 @@ def words(j: dict) -> str:
 
 
 TITLES = {"atlas_simulate": "the circuit's simulation", "atlas_motion": "the movement's simulation", "atlas_faults": "the fault tests", "atlas_frequency": "the frequency test", "atlas_analyse": "the circuit's analysis",
-          "atlas_place": "placing the parts", "atlas_harness": "laying the wires",
+          "atlas_place": "placing the parts", "atlas_stress": "the strength calculation", "atlas_harness": "laying the wires",
           "atlas_measured": "fitting the simulation to the measurement", "atlas_robot": "writing the robot's files"}
 
 

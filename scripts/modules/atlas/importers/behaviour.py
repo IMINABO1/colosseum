@@ -7,6 +7,8 @@ need more guessing than that gets nothing, and stays unchecked.
 """
 from __future__ import annotations
 
+import functools
+import importlib
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -33,6 +35,7 @@ class Leg:
     num: str
     type: str
     unit: int
+    side: str = ""
 
 
 @dataclass
@@ -75,11 +78,10 @@ def units_of(body: list) -> dict[str, int]:
 def of(id_: str, about: str, raw: list[dict], named: list[dict], units: dict[str, int]) -> Known | None:
     """What is known about a part. raw and named are the same pins, before and after each got a name of its own."""
     lib, _, name = id_.partition(":")
-    if lib not in KINDS:
-        return None
     about = re.sub("[\u2010-\u2015\u2212]", "-", about).replace("\u2126", "\u03a9")
-    legs = [Leg(b["name"], a["name"], a["num"], a["type"], units.get(a["num"], 0)) for a, b in zip(raw, named) if a["type"] != "no_connect"]
-    known = KINDS[lib](Part(name, about, legs))
+    legs = [Leg(b["name"], a["name"], a["num"], a["type"], units.get(a["num"], 0), a.get("side", "")) for a, b in zip(raw, named) if a["type"] != "no_connect"]
+    part = Part(name, about, legs)
+    known = next((found for make in _kinds().get(lib, ()) if (found := make(part))), None)
     if known:
         there = lambda v: not (isinstance(v, str) and v.startswith("$")) or v[1:] in known.props
         known.model = [[{k: v for k, v in x.items() if there(v)} if isinstance(x, dict) else x for x in m] for m in known.model]
@@ -87,9 +89,9 @@ def of(id_: str, about: str, raw: list[dict], named: list[dict], units: dict[str
     return known
 
 
-def _tie(legs: list[Leg]) -> list[tuple]:
+def _tie(legs: list[Leg], ohms=1e-4) -> list[tuple]:
     """Pins that are the same piece of metal inside."""
-    return [("R", legs[0].name, p.name, 1e-4) for p in legs[1:]]
+    return [("R", legs[0].name, p.name, ohms) for p in legs[1:]]
 
 
 # ---- transistors and diodes
@@ -475,3 +477,14 @@ def logic(part: Part) -> Known | None:
 
 KINDS = {"Transistor_BJT": bjt, "Transistor_FET": fet, "Diode": diode, "Diode_Bridge": bridge, "Triac_Thyristor": thyristor, "Isolator": opto, "Amplifier_Operational": opamp, "Comparator": comparator,
          "Timer": timer, "Regulator_Linear": regulator, "74xx": logic, "74xGxx": logic, "4xxx": logic}
+MORE = ("modules", "power", "passive", "semis", "logic", "chips", "drivers", "signals")     # behaviour_modules.py and so on, each with a KINDS of its own
+
+
+@functools.lru_cache(maxsize=1)
+def _kinds() -> dict[str, list]:
+    """What to try for the parts of each library, in order."""
+    out = {lib: [make] for lib, make in KINDS.items()}
+    for name in MORE:
+        for lib, makes in importlib.import_module(f".behaviour_{name}", __package__).KINDS.items():
+            out.setdefault(lib, []).extend(makes)
+    return out

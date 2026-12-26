@@ -401,7 +401,7 @@ def dropout(ctx):
     if _fed_by_waves(ctx):
         return
     for e in ctx.dc.elements:
-        if e.kind != "REG":
+        if e.kind != "REG" or ".*" in e.pins[0]:
             continue
         fed = len(ctx.ckt.pins_on(ctx.ckt.net_of[e.pins[0]])) > 1
         vin = ctx.dc.across(e.pins[0], e.pins[2])

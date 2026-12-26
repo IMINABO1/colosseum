@@ -340,7 +340,7 @@ class Netlist:
         elif k == "MOTOR":
             self._motor(p, n)
         elif k == "REG":
-            self._regulator(p, n)
+            self._regulator(p, n[:3], *n[3:])
         elif k == "NMOS":
             g, d, s = n
             v = (lambda a, b: self.v(b, a)) if p.get("mirror") else v
@@ -458,7 +458,7 @@ class Netlist:
     def _timer(self, n):
         """Its memory is a small capacitor that pulls itself to 0 or 1; the comparators and the reset pin push harder."""
         vcc, gnd, trig, thr, ctrl, rst, dis, out = n
-        v, q = self.v, self.inner()
+        v, q, late = self.v, self.inner(), self.inner()
         yes = lambda x: f"(0.5+0.5*tanh(({x})/0.002))"
         low, high = yes(f"{v(ctrl, gnd)}/2-{v(trig, gnd)}"), yes(f"{v(thr, ctrl)}")
         alive = yes(f"{v(rst, gnd)}-0.7")
@@ -469,8 +469,10 @@ class Netlist:
         on = f"(1/(1+exp(-40*(V({q})-0.5))))"
         self.add("B", vcc, out, f"I={on}*max({v(vcc, out)}-1.2,0)/10")
         self.add("B", out, gnd, f"I=(1-{on})*{v(out, gnd)}/10")
-        # it discharges only once the memory has clearly flipped; sooner, and the capacitor would hang at the threshold
-        self.add("B", dis, gnd, f"I={v(dis, gnd)}/10/(1+exp(80*(V({q})-0.25)))+{v(dis, gnd)}*1e-9")
+        # its discharge pin follows 0.2 us behind; were it to act before the memory has flipped, the capacitor would hang at the threshold
+        self.add("B", "0", late, f"I=1m*(V({q})-V({late}))")
+        self.add("C", late, "0", "200p")
+        self.add("B", dis, gnd, f"I={v(dis, gnd)}/10/(1+exp(80*(V({late})-0.52)))+{v(dis, gnd)}*1e-9")
 
     def _logic(self, p, n):
         """ngspice's own digital parts, with each pin turned into a share of the chip's supply on the way in and out."""
@@ -534,11 +536,13 @@ class Netlist:
             self.add("C", y, n[1], _n(MOTOR_SPIN_UP * (1 / p["ohm"] + 1 / drag)))
         self.add("C", *n, "100p")
 
-    def _regulator(self, p, n):
+    def _regulator(self, p, n, back=None):
         vin, out, gnd = n
         v, x = self.v, self.inner()
-        want = f"max(min({_n(p['volts'])},{v(vin, gnd)}-{_n(p['drop'])}),0)"
-        self.add("B", gnd, x, f"I=min(max(({want}-{v(out, gnd)})/0.01,0),{_n(p['i_max'] * 1.5)})")
+        want = f"max(min({_n(p['volts'])},{v(vin, gnd)}-{_n(p['drop'])}),0)-{v(out, gnd)}"
+        if back:
+            want = f"min({_n(p['volts'])}-{v(back, gnd)},{v(vin, gnd)}-{_n(p['drop'])}-{v(out, gnd)})*tanh(20*max({v(vin, gnd)}-0.3,0))"
+        self.add("B", gnd, x, f"I=min(max(({want})/{.002 if back else .01},0),{_n(p['i_max'] * 1.5)})")
         meter = self.add("V", x, out, "0")
         idle = f"{_n(p.get('iq', 0))}*tanh(max({v(vin, gnd)},0))"
         load = f"min(max({v(out, gnd)},0)*I({meter})/({_n(p['eff'])}*max({v(vin, gnd)},0.5)),{_n(p['i_max'] * 3)})" if p.get("eff") else f"I({meter})"
@@ -860,7 +864,7 @@ def _signals(probe: Probe, t) -> dict:
         return [[float(f"{v:.9g}") for v in a], [float(f"{v:.7g}") for v in b]]
 
     return {"nets": {name: short(probe.volts(probe.net.at(members[0]))) for name, members in probe.net.ckt.nets.items() if not name.startswith("unconnected")},
-            "amps": {pin: short(probe.got[f"i(vm{n})"]) for pin, n in probe.net.sense.items()}}
+            "amps": {pin: short(probe.got[f"i(vm{n})"]) for pin, n in probe.net.sense.items() if ".*" not in pin}}
 
 
 def _shown(show) -> list[str]:
