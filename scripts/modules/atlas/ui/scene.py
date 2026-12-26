@@ -15,6 +15,7 @@ from mathutils import Matrix, Vector
 
 from .. import view
 from ..draw.display import rgb
+from ..mech.drag import dragged
 from . import gpu2d
 from .state import S, redraw
 
@@ -574,12 +575,10 @@ def selected_by_hand():
 
 
 def moved_by_hand():
-    """Someone dragged a part with Blender's own tools: keep the move if nothing holds the part, else put it back."""
-    if S.design is None or S.opts.explode > 0 or _moved or any(w.modal_operators for w in bpy.context.window_manager.windows):
+    """Someone dragged parts with the Move or Rotate button: give the design the move their joints allow, and put the rest back."""
+    if S.design is None or model() is None or any(w.modal_operators for w in bpy.context.window_manager.windows):
         return
-    cmds, held = [], []
-    joints = S.data["assembly"]["joints"].values()
-    from ..mech.commands import _members
+    to, scaled, apart = {}, False, S.opts.explode > 0 or bool(_moved)
     for ob in collection().objects:
         cid = ob.get("atlas_id")
         old = _placed.get(cid)
@@ -587,28 +586,21 @@ def moved_by_hand():
             continue
         if max(abs(a - b) for r, q in zip(ob.matrix_world, old) for a, b in zip(r, q)) < 1e-4:
             continue
-        if any(cid in _members(j) for j in joints) and not S.data["assembly"]["components"][cid].get("ground"):
-            held.append(cid)
-            ob.matrix_world = old
-            continue
-        p, r = ob.matrix_world.to_translation(), ob.matrix_world.to_euler("XYZ")
-        ob.matrix_world = Matrix.LocRotScale(p, r, None)
-        cmds.append({"do": "move_component", "id": cid, "at": [round(v, 2) for v in p], "rot": _intrinsic(ob.matrix_world)})
-    if held:
-        S.say(f"{', '.join(held)} is held by a joint. Change the joint's offset or angle, or delete the joint.", True)
-    if cmds:
-        S.do(*cmds, note="move")
-
-
-def _intrinsic(m: Matrix):
-    """Angles in the order the design file uses (turn about x, then the new y, then the new z)."""
-    r = m.to_3x3()
-    b = math.asin(max(-1, min(1, r[0][2])))
-    if abs(math.cos(b)) > 1e-6:
-        a, c = math.atan2(-r[1][2], r[2][2]), math.atan2(-r[0][1], r[0][0])
-    else:
-        a, c = math.atan2(r[2][1], r[1][1]), 0.0
-    return [round(math.degrees(v), 3) for v in (a, b, c)]
+        p, r, size = ob.matrix_world.decompose()
+        scaled = scaled or max(abs(v - 1) for v in size) > 1e-4
+        ob.matrix_world = old
+        if not scaled and cid in model().components:
+            to[cid] = np.array(Matrix.LocRotScale(p, r, None))[:3]
+    if scaled:
+        S.say("Parts have real sizes, so they can't be stretched. Change their dimensions instead.", True)
+    if not to:
+        return
+    if apart:
+        return S.say("The parts aren't in their own places now. Set Explode to 0, or put the movement back to its start, then move them.", True)
+    cmds, said = dragged(model(), to)
+    if not cmds or S.do(*cmds, note="move"):
+        for x in said[:1]:
+            S.say(x, not cmds)
 
 
 def apply_style(*_):

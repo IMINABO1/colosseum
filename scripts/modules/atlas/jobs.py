@@ -133,8 +133,12 @@ def title(j: dict) -> str:
 
 
 def lasted(j: dict) -> str:
-    took = (j.get("ended") or time.time()) - j["begun"]
-    return f"{took:.0f} s" if took < 120 else f"{took / 60:.0f} min" if took < 7200 else f"{took / 3600:.1f} h"
+    return long((j.get("ended") or time.time()) - j["begun"])
+
+
+def long(took: float) -> str:
+    m = round(took / 60)
+    return f"{took:.0f} s" if took < 120 else f"{m} min" if m < 120 else f"{m // 60} h {m % 60} min"
 
 
 def line(j: dict) -> str:

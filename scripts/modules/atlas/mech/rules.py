@@ -8,7 +8,7 @@ import numpy as np
 
 from ..rules import WARNING, found, rule
 from . import stack  # noqa: F401
-from .model import MATERIALS, _aabb, _mat, _touch, material, material_name
+from .model import MATERIALS, _aabb, _mat, _once, _touch, known, material, material_name, seen_from
 from .part import THREADS
 
 SCREW_PROOF_MPA = 450.0  # A2-70 stainless, 0.2 % proof
@@ -210,23 +210,30 @@ def sweep(ctx):
 
 
 class _Still:
-    """The parts where they are now. Every joint starts from there, so what is between two parts is measured once for all of them."""
+    """The parts where they are now. Every joint starts from there."""
 
     def __init__(self, m):
-        self.mesh = {k: c.mesh.transform(_mat(c.loc)) for k, c in m.components.items() if c.placed}
+        parts = {k: c for k, c in m.components.items() if c.placed}
+        self.at = {k: _mat(c.loc) for k, c in parts.items()}
+        self.mesh = {k: c.mesh.transform(self.at[k]) for k, c in parts.items()}
         self.box = {k: mesh.bounding_box() for k, mesh in self.mesh.items()}
-        self.points = {k: mesh.to_mesh().vert_properties[:, :3] for k, mesh in self.mesh.items()}
-        self.middles = np.array([(p.max(0) + p.min(0)) / 2 for p in self.points.values()])
-        self.reach = np.array([np.linalg.norm(np.ptp(p, 0)) / 2 for p in self.points.values()])
-        self.area = {k: mesh.surface_area() for k, mesh in self.mesh.items()}
-        self._between: dict = {}
+        self.serial = {k: c.serial for k, c in parts.items()}
+        self.area = {k: _once(c.built, "area", c.mesh.surface_area) for k, c in parts.items()}
+        self.names = list(parts)
+        self.row = {k: i for i, k in enumerate(self.names)}
+        self.boxes = np.array([self.box[k] for k in self.names], float).reshape(-1, 6)
+        self.middles, self.reach = (self.boxes[:, :3] + self.boxes[:, 3:]) / 2, np.linalg.norm(self.boxes[:, 3:] - self.boxes[:, :3], axis=1) / 2
+        self._points: dict = {}
+
+    def points(self, k) -> np.ndarray:
+        if k not in self._points:
+            self._points[k] = self.mesh[k].to_mesh().vert_properties[:, :3]
+        return self._points[k]
 
     def between(self, a, b) -> tuple[float, float]:
         """The volume they share, and the least distance between them, or a little less."""
-        key = frozenset((a, b))
-        if key not in self._between:
-            self._between[key] = _shared(self.mesh[a], self.box[a], self.mesh[b], self.box[b]), _distance(self.mesh[a], self.box[a], self.mesh[b], self.box[b])
-        return self._between[key]
+        return known(("between", self.serial[a], self.serial[b], seen_from(self.at[a], self.at[b])),
+                     lambda: (_shared(self.mesh[a], self.box[a], self.mesh[b], self.box[b]), _distance(self.mesh[a], self.box[a], self.mesh[b], self.box[b])))
 
 
 def _shared(a, box_a, b, box_b) -> float:
@@ -251,15 +258,8 @@ def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str]]
     thin is jumped over. Parts already in contact are followed in steps of half a millimetre."""
     place, axis = m.motion(j, carried)
     train = _Train(m, j, carried, still) if len(m.spread({j.id: j.value})) > 1 else None
-    origin, along = axis[:, 3], axis[:, 2]
     turn = j.type == "revolute"
-    along_axis = {k: ((p - origin) @ along) for k, p in still.points.items()}
-    radius = {k: float(np.linalg.norm((p - origin) - np.outer(along_axis[k], along), axis=1).max()) for k, p in still.points.items()}
-    span = {k: (float(s.min()), float(s.max())) for k, s in along_axis.items()}
-    fixed = [k for k in still.mesh if k not in carried]
-    from_axis = still.middles - origin
-    from_axis = np.linalg.norm(from_axis - np.outer(from_axis @ along, along), axis=1) - still.reach
-    clear = dict(zip(still.points, from_axis.tolist()))     # nothing of a part is nearer to the axis than this
+    swept = _Swept(still, axis)
     moved: dict = {}
 
     def at(a, v):
@@ -269,32 +269,85 @@ def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str]]
         return moved[a, v]
 
     start = min(max(j.value, lim[0]), lim[1]) if lim else j.value
+    one = np.vstack([place(j.value + 1), [0, 0, 0, 1]])       # tells the way it moves
+    ways: dict = {}
     out = []
     for way in (1, -1):
         best = None
-        for a in carried:
-            for b in train.others[a] if train else fixed:
-                if frozenset((a, b)) in rest:
-                    continue
-                if train:
-                    per_mm, end = train.per_mm(a, b), start + way * train.span(a, b)
-                elif turn:
-                    if span[a][0] > span[b][1] or span[b][0] > span[a][1] or clear[b] > radius[a] or clear[a] > radius[b]:
+        stop = lim[way > 0] if lim and math.isfinite(lim[way > 0]) else None
+        pairs = ((a, b) for a in carried for b in train.others[a]) if train else swept.near(carried, turn, way, start == j.value, None if stop is None else (stop - start) * way)
+        for a, b in pairs:
+            if frozenset((a, b)) in rest:
+                continue
+            if train:
+                per_mm, end = train.per_mm(a, b), start + way * train.span(a, b)
+            else:
+                (low, high, wide), (its_low, its_high, its_wide) = swept.arm(a), swept.arm(b)
+                if turn:
+                    if low > its_high or its_low > high or swept.clear[still.row[b]] > wide or swept.clear[still.row[a]] > its_wide:
                         continue
-                    per_mm, end = math.degrees(1 / max(min(radius[a], radius[b]), .5)), start + way * 360
+                    per_mm, end = math.degrees(1 / max(min(wide, its_wide), .5)), start + way * 360
                 else:
                     per_mm = 1.0
-                    end = start + way * max(0.0, (span[b][1] - span[a][0]) if way > 0 else (span[a][1] - span[b][0]))
-                if lim and math.isfinite(lim[way > 0]):
-                    end = lim[way > 0]
-                if best:
-                    end = max(end, best[0]) if way < 0 else min(end, best[0])
-                v = _first_touch(still, a, b, at, j.value, start, end, way, per_mm, bool(train) and b in carried)
-                if v is not None:
-                    best = (v, a, b)
+                    end = start + way * max(0.0, (its_high - low) if way > 0 else (high - its_low))
+            if stop is not None:
+                end = stop
+            if best:
+                end = max(end, best[0]) if way < 0 else min(end, best[0])
+            if train:
+                v = _first_touch(still, a, b, at, j.value, start, end, way, per_mm, b in carried)
+            else:
+                if a not in ways:
+                    ways[a] = seen_from(still.at[a], one[:3, :3] @ still.at[a] + np.column_stack([np.zeros((3, 3)), one[:3, 3]]))
+                key = "swing", still.serial[a], still.serial[b], turn, seen_from(still.at[a], still.at[b]), ways[a], round(start - j.value, 6), round(end - j.value, 6)
+                v = known(key, lambda: None if (x := _first_touch(still, a, b, at, j.value, start, end, way, per_mm)) is None else x - j.value)
+                v = None if v is None else v + j.value
+            if v is not None:
+                best = (v, a, b)
         if best and best[0] not in [h[0] for h in out]:
             out.append(best)
     return out
+
+
+class _Swept:
+    """How the parts lie round the axis of a joint."""
+
+    def __init__(self, still, axis):
+        self.still, self.origin, self.along = still, axis[:, 3], axis[:, 2]
+        off = still.middles - self.origin
+        self.height = off @ self.along
+        self.away = np.linalg.norm(off - np.outer(self.height, self.along), axis=1)
+        self.clear = self.away - still.reach        # nothing of a part is nearer to the axis than this
+        self._arms: dict = {}
+
+    def arm(self, k) -> tuple[float, float, float]:
+        """From where to where along the axis a part goes, and how far out."""
+        if k not in self._arms:
+            p = self.still.points(k) - self.origin
+            h = p @ self.along
+            self._arms[k] = float(h.min()), float(h.max()), float(np.linalg.norm(p - np.outer(h, self.along), axis=1).max())
+        return self._arms[k]
+
+    def near(self, carried, turn, way, here, most):
+        """The moving and still parts that could meet, judged by the balls round them. most: how far the joint goes that way, or None for as far as it can."""
+        still = self.still
+        own = np.array([still.row[k] for k in carried])
+        rest = np.setdiff1d(np.arange(len(still.names)), own)
+        low, high, wide = self.height - still.reach, self.height + still.reach, self.away + still.reach
+        for i in own:
+            their = still.boxes[rest]
+            ok = np.ones(len(rest), bool)
+            if turn:
+                ok = (low[i] <= high[rest]) & (low[rest] <= high[i]) & (self.clear[rest] <= wide[i]) & (self.clear[i] <= wide[rest])
+                far, per_mm = 360.0 if most is None else most, np.degrees(1 / np.maximum(np.minimum(wide[i], wide[rest]), .5))
+            else:
+                far = np.maximum(0, high[rest] - low[i] if way > 0 else high[i] - low[rest]) if most is None else most
+                per_mm = 1.0
+            if here:            # what is between them now is more than the joint can close
+                gap = np.linalg.norm(np.maximum(0, np.maximum(their[:, :3] - still.boxes[i, 3:], still.boxes[i, :3] - their[:, 3:])), axis=1)
+                ok &= gap * per_mm <= far + 1e-3
+            for k in rest[ok]:
+                yield still.names[i], still.names[k]
 
 
 class _Train:
@@ -309,11 +362,11 @@ class _Train:
         self.others = {a: [b for b in still.mesh if (b not in carried or a < b and by[a] != by[b]) and frozenset((a, b)) not in mated] for a in carried}
         ahead = m.spread({j.id: j.value + 1})
         rate = {x: abs(ahead[x] - values[x]) for x in values}
-        wide = float(np.linalg.norm(np.max([p.max(0) for p in still.points.values()], 0) - np.min([p.min(0) for p in still.points.values()], 0)))
+        wide = float(np.linalg.norm(np.max([still.points(x).max(0) for x in still.names], 0) - np.min([still.points(x).min(0) for x in still.names], 0)))
         self.far = {k: max(((360 if m.joints[x].type == "revolute" else wide) / rate[x] for x in by[k]), default=0) for k in carried}
         # An arc is longer than the straight line, so a small step gives how fast the farthest point goes.
         self.pace = {k: sum(rate[x] * (math.radians(wide) if m.joints[x].type == "revolute" else 1) for x in by[k]) if len(by[k]) > 1 else
-                     float(np.linalg.norm(still.points[k] @ (T := self(k, j.value + .01))[:, :3].T + T[:, 3] - still.points[k], axis=1).max()) / .01 * 1.001 for k in carried}
+                     float(np.linalg.norm(still.points(k) @ (T := self(k, j.value + .01))[:, :3].T + T[:, 3] - still.points(k), axis=1).max()) / .01 * 1.001 for k in carried}
 
     def __call__(self, k, v) -> np.ndarray:
         if v not in self.poses:

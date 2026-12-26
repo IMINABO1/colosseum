@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import json
 import math
 from collections import OrderedDict, defaultdict
@@ -27,6 +28,24 @@ FREEDOM = {  # directions each joint leaves free: translations x y z, rotations 
     "rigid": "", "revolute": "rz", "slider": "tz", "cylindrical": "tz rz", "planar": "tx ty rz", "ball": "rx ry rz"}
 FLIP = Rot(180, 0, 0)
 _cache: OrderedDict[str, Built | FeatureError] = OrderedDict()
+_known: dict[tuple, object] = {}
+_serials = itertools.count()
+
+
+def known(key: tuple, work):
+    """What was found before for two shapes that lie the same way to each other. A design often repeats one thing many times, and most of it stays as it was from one change to the next."""
+    out = _known.get(key, _known)
+    if out is _known:
+        if len(_known) >= 200000:
+            _known.clear()
+        out = _known[key] = work()
+    return out
+
+
+def seen_from(A: np.ndarray, B: np.ndarray) -> bytes:
+    """Where B is as seen from A, both 3×4, to a millionth of a millimetre."""
+    turn = A[:, :3].T
+    return (np.round(np.column_stack([turn @ B[:, :3], turn @ (B[:, 3] - A[:, 3])]), 6) + 0.0).tobytes()
 
 
 def material_name(name) -> str | None:
@@ -38,6 +57,13 @@ def material_name(name) -> str | None:
 def material(name: str):
     name = material_name(name)
     return MATERIALS.get(name) or (1.2, 40, (.5, .52, .55), "plastic")
+
+
+def _once(built: Built, name: str, work):
+    kept = built.__dict__.setdefault("_kept", {})
+    if name not in kept:
+        kept[name] = work()
+    return kept[name]
 
 
 @dataclass
@@ -60,7 +86,7 @@ class Component:
 
     @cached_property
     def mass(self) -> float:
-        return self.built.solid.volume * material(self.material)[0] / 1000
+        return _once(self.built, "volume", lambda: self.built.solid.volume) * material(self.material)[0] / 1000
 
     def connector(self, name: str) -> Connector:
         if name not in self.built.connectors:
@@ -70,9 +96,14 @@ class Component:
     def world(self, name: str) -> Location:
         return self.loc * self.connector(name).loc
 
-    @cached_property
+    @property
     def mesh(self):
-        return manifold(self.built.solid)
+        return _once(self.built, "mesh", lambda: manifold(self.built.solid))
+
+    @property
+    def serial(self) -> int:
+        """The same for components of one shape."""
+        return _once(self.built, "serial", lambda: next(_serials))
 
 
 @dataclass
@@ -114,6 +145,25 @@ def part_built(data: dict, params: dict, name: str) -> Built:
     if isinstance(got, FeatureError):
         raise got
     return got
+
+
+def _steps(far: float, thin: float) -> np.ndarray:
+    return np.concatenate([[.15, .5], np.arange(1, 6, 1.0), np.linspace(6, max(far, 7), int(min(28, max(6, far / thin))))])
+
+
+class _Room:
+    """How far the parts that are still in place reach, with any one of them left out."""
+
+    def __init__(self, boxes: np.ndarray, there: np.ndarray):
+        self.there, n = there, int(there.sum())
+        rows = np.flatnonzero(there)
+        ends = np.column_stack([boxes[rows, :3], -boxes[rows, 3:]])
+        order = np.argsort(ends, axis=0, kind="stable")[:2]
+        self.who, self.ends, self.n = rows[order], np.take_along_axis(ends, order, 0), n
+
+    def without(self, row: int) -> tuple[np.ndarray, np.ndarray]:
+        e = np.where(self.who[0] == row, self.ends[min(1, self.n - 1)], self.ends[0])
+        return e[:3], -e[3:]
 
 
 def split_end(ref: str) -> tuple[str, str]:
@@ -313,14 +363,13 @@ class Model:
 
     def touching(self, tol: float) -> dict[str, set[str]]:
         items = [c for c in self.components.values() if c.placed]
-        boxes = {c.id: _aabb(c) for c in items}
-        meshes = {c.id: c.mesh.transform(_mat(c.loc)) for c in items}
+        at, meshes, boxes = _laid(items)
         out = {c.id: set() for c in items}
-        for i, a in enumerate(items):
-            for b in items[i + 1:]:
-                if _touch(boxes[a.id], boxes[b.id], tol) and meshes[a.id].min_gap(meshes[b.id], tol * 2) <= tol:
-                    out[a.id].add(b.id)
-                    out[b.id].add(a.id)
+        for i, k in _pairs(boxes, tol):
+            a, b = items[i], items[k]
+            if known(("gap", tol, a.serial, b.serial, seen_from(at[i], at[k])), lambda: meshes[i].min_gap(meshes[k], tol * 2) <= tol):
+                out[a.id].add(b.id)
+                out[b.id].add(a.id)
         return out
 
     def gap(self, a: str, b: str) -> float:
@@ -341,34 +390,32 @@ class Model:
     def overlaps(self, exact=True) -> list[dict]:
         """Pairs of parts that occupy the same space, with the volume and place."""
         items = [c for c in self.components.values() if c.placed]
-        boxes = {c.id: _aabb(c) for c in items}
-        meshes = {c.id: c.mesh.transform(_mat(c.loc)) for c in items}
+        at, meshes, boxes = _laid(items)
         thread = self.fastened()
         out = []
-        for i, a in enumerate(items):
-            for b in items[i + 1:]:
-                if not _touch(boxes[a.id], boxes[b.id]):
+        for i, k in _pairs(boxes):
+            a, b = items[i], items[k]
+            way = a.serial, b.serial, seen_from(at[i], at[k])
+            vol = known(("mesh", *way), lambda: (meshes[i] ^ meshes[k]).volume())
+            if vol < 1e-4:
+                continue
+            if exact:
+                vol = known(("solid", *way), lambda: sum(x.volume for x in _common(a, b)))
+                if vol < 1e-3:
                     continue
-                m = meshes[a.id] ^ meshes[b.id]
-                if m.is_empty() or m.volume() < 1e-4:
+            j = thread.get(frozenset((a.id, b.id)))
+            if j is not None:
+                size = self.components[j.ends[0][0]].connector(j.ends[0][1]).thread
+                tap = self.components[j.ends[-1][0]].connector(j.ends[-1][1]).d or 0
+                ring = math.pi / 4 * (float(size[1:]) ** 2 - tap ** 2) if size else 0
+                if vol <= ring * (self.engagement(j)[0] + .1) * 1.05 + 1e-3:
                     continue
-                vol, box = m.volume(), m.bounding_box()
-                j = thread.get(frozenset((a.id, b.id)))
-                if exact:
-                    common = a.shape & b.shape
-                    sol = common.solids() if common else []
-                    vol = sum(s.volume for s in sol)
-                    if vol < 1e-3:
-                        continue
-                    bb = Compound(children=list(sol)).bounding_box()
-                    box = (*tuple(bb.min), *tuple(bb.max))
-                if j is not None:
-                    size = self.components[j.ends[0][0]].connector(j.ends[0][1]).thread
-                    tap = self.components[j.ends[-1][0]].connector(j.ends[-1][1]).d or 0
-                    ring = math.pi / 4 * (float(size[1:]) ** 2 - tap ** 2) if size else 0
-                    if vol <= ring * (self.engagement(j)[0] + .1) * 1.05 + 1e-3:
-                        continue
-                out.append({"a": a.id, "b": b.id, "volume": vol, "box": [float(x) for x in box]})
+            if exact:
+                bb = Compound(children=_common(a, b)).bounding_box()
+                box = (*tuple(bb.min), *tuple(bb.max))
+            else:
+                box = (meshes[i] ^ meshes[k]).bounding_box()
+            out.append({"a": a.id, "b": b.id, "volume": vol, "box": [float(x) for x in box]})
         return out
 
     def engagement(self, j: Joint) -> tuple[float, float]:
@@ -444,14 +491,15 @@ class Model:
     def removal_order(self) -> list[tuple[str, tuple[float, float, float]]]:
         """Takes the assembly apart one piece at a time along a clear straight path. Anything left can't be assembled."""
         left = {c.id: c for c in self.components.values() if c.placed}
-        meshes = {k: c.mesh.transform(_mat(c.loc)) for k, c in left.items()}
-        boxes = {k: _aabb(c) for k, c in left.items()}
+        at, laid, B = _laid(list(left.values()))
+        at, meshes, boxes = dict(zip(left, at)), dict(zip(left, laid)), dict(zip(left, B.tolist()))
         ground = {k for k, c in self.data["assembly"]["components"].items() if c.get("ground")}
         screws = {j.ends[0][0]: j for j in self.joints.values() if j.type == "fastener"}
         order = []
         axes = [(0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
-        names, B = list(left), np.array([boxes[k] for k in left])
+        names = list(left)
         there, row = np.ones(len(names), bool), {k: i for i, k in enumerate(names)}
+        room = _Room(B, there)
         blocked = {}        # what stopped a part from leaving that way: no use trying again until it has gone
         progress = True
         while progress and len(left) > 1:
@@ -476,46 +524,43 @@ class Model:
                 for d in dirs:
                     if blocked.get((k, d)) in left:
                         continue
-                    blocked[k, d] = self._in_the_way(k, d, names, B, there, row[k], meshes, screws)
+                    blocked[k, d] = self._in_the_way(k, d, names, B, room, row[k], meshes, screws, at)
                     if blocked[k, d] is None:
                         order.append((k, tuple(float(x) for x in d)))
                         del left[k]
                         there[row[k]] = False
+                        room = _Room(B, there)
                         progress = True
                         break
         self.stuck = [k for k in left if k not in ground] if len(left) > 1 else []
         return order
 
-    def _in_the_way(self, k, d, names, boxes, there, at, meshes, screws) -> str | None:
-        """The first part it would hit on its way out in this direction. there: which of the names are still in place."""
+    def _in_the_way(self, k, d, names, boxes, room, row, meshes, screws, at) -> str | None:
+        """The first part it would hit on its way out in this direction."""
         d = np.array(d, float)
-        b = boxes[at]
-        others = there.copy()
-        others[at] = False
-        far = float(max(boxes[others, i + 3].max() - b[i] if d[i] > 0 else b[i + 3] - boxes[others, i].min() if d[i] < 0 else 0 for i in range(3))) + 1
+        b = boxes[row]
+        low, high = room.without(row)
+        far = float(max(high[i] - b[i] if d[i] > 0 else b[i + 3] - low[i] if d[i] < 0 else 0 for i in range(3))) + 1
         thin = max(1.0, min(b[i + 3] - b[i] for i in range(3)) / 2)
-        steps = np.unique(np.concatenate([[.15, .5], np.arange(1, 6, 1.0), np.linspace(6, max(far, 7), int(min(28, max(6, far / thin))))]))
         ok = {screws[k].ends[-1][0]} if k in screws else set()
+        steps = _steps(far, thin)
         end = d * steps[-1]
         way = np.concatenate([b[:3] + np.minimum(end, 0), b[3:] + np.maximum(end, 0)])
-        others = np.flatnonzero(others & (way[:3] < boxes[:, 3:]).all(1) & (boxes[:, :3] < way[3:]).all(1))
-        others = [i for i in others if names[i] not in ok]
+        others = np.flatnonzero(room.there & (way[:3] < boxes[:, 3:]).all(1) & (boxes[:, :3] < way[3:]).all(1))
+        others = [i for i in others if i != row and names[i] not in ok]
         near = boxes[others]
+        me = self.components[k]
+        most = max(.05, _once(me.built, "bulk", lambda: me.mesh.volume()) * 1e-4)
         for s in steps if others else ():
             t = d * s
             for i in np.flatnonzero((b[:3] + t < near[:, 3:]).all(1) & (near[:, :3] < b[3:] + t).all(1)):
                 o = names[others[i]]
-                base = self._rest_overlap(k, o, meshes)
-                if (meshes[k].translate(tuple(t)) ^ meshes[o]).volume() > base + max(.05, meshes[k].volume() * 1e-4):
+                its = self.components[o].serial
+                base = known(("mesh", me.serial, its, seen_from(at[k], at[o])), lambda: (meshes[k] ^ meshes[o]).volume())
+                there = at[k] + np.column_stack([np.zeros((3, 3)), t])
+                if known(("mesh", me.serial, its, seen_from(there, at[o])), lambda: (meshes[k].translate(tuple(t)) ^ meshes[o]).volume()) > base + most:
                     return o
         return None
-
-    def _rest_overlap(self, a, b, meshes):
-        memo = self.__dict__.setdefault("_rest", {})
-        key = frozenset((a, b))
-        if key not in memo:
-            memo[key] = (meshes[a] ^ meshes[b]).volume()
-        return memo[key]
 
     def exploded(self, order=None) -> dict[str, np.ndarray]:
         """Offset for each component at full explosion, following the way it comes apart."""
@@ -545,6 +590,28 @@ class Model:
 def _mat(loc: Location) -> np.ndarray:
     t = loc.wrapped.Transformation()
     return np.array([[t.Value(r, c) for c in range(1, 5)] for r in range(1, 4)])
+
+
+def _laid(items: list[Component]) -> tuple[list, list, np.ndarray]:
+    """Where each component is, its mesh there, and the box round it."""
+    at = [_mat(c.loc) for c in items]
+    meshes = [c.mesh.transform(T) for c, T in zip(items, at)]
+    return at, meshes, np.array([x.bounding_box() for x in meshes], float).reshape(-1, 6)
+
+
+def _pairs(boxes: np.ndarray, pad=0.0) -> list[tuple[int, int]]:
+    """Which boxes touch each other, as _touch has it."""
+    low, high = boxes[:, :3], boxes[:, 3:]
+    out = []
+    for i in range(len(boxes) - 1):
+        near = (low[i] - pad < high[i + 1:]).all(1) & (low[i + 1:] - pad < high[i]).all(1)
+        out += [(i, i + 1 + int(k)) for k in np.flatnonzero(near)]
+    return out
+
+
+def _common(a: Component, b: Component) -> list:
+    both = a.shape & b.shape
+    return list(both.solids()) if both else []
 
 
 def _aabb(c: Component) -> list[float]:

@@ -42,6 +42,7 @@ class Chat:
         self.stopped = False
         self.waiting: list[dict] = []   # what you sent while it works and it hasn't read yet
         self.started = 0.0
+        self.begun: dict[str, float] = {}
         self.asking: dict | None = None
         self.answer: asyncio.Future | None = None
         self.permit = ""                # who allows commands and file changes, one of PERMITS
@@ -228,6 +229,7 @@ class Chat:
             first = "Read atlas_guide before your first change.\n\n" + (f"{notes}\n\n" if (notes := notebook.digest(self.root)) else "") + first
         self.save()                     # so that its tools know which conversation this is
         self.busy, self.running, self.ready, self.stopped, self.started = True, o.provider, False, False, time.time()
+        self.begun = {}
         view.hold(self.root, pad.on_tab())
         opts = {"model": o.model, "effort": "" if o.effort == "default" else o.effort, "mode": self._mode(st), "pictures": pictures}
 
@@ -365,6 +367,7 @@ class Chat:
                     old["input"] = e["input"] or old.get("input", "")
                 else:
                     self.items.append({"role": "tool", "id": e["id"], "name": e["name"], "input": e["input"], "state": "running"})
+                    self.begun[e["id"]] = time.time()
             elif t == "tool_done":
                 old = next((i for i in reversed(self.items[-60:]) if i.get("id") == e["id"]), None)
                 if old:
@@ -517,8 +520,12 @@ def draw(region):
         y += lead * .4
     if C.busy:
         n = int(time.time() * 2.5) % 4
-        gpu2d.draw_text(pad, y, f"Working{'.' * n}  {time.time() - C.started:.0f} s", size, SOFT)
-        y += lead * 1.4
+        step = min((C.begun[i["id"]] for i in C.items[-60:] if i.get("state") == "running" and i.get("id") in C.begun), default=None)
+        on = f", {jobs.long(time.time() - step)} on this step" if step and time.time() - step > 20 else ""
+        for r in reversed(wrap(f"Working for {jobs.long(time.time() - C.started)}{on}{'.' * n}", W - 2 * pad, size)):
+            gpu2d.draw_text(pad, y, r, size, SOFT)
+            y += lead
+        y += lead * .4
     for run in reversed(runs(C.items)):
         it = run[0]
         key = W, k, it.get("id") in C.opened, *((len(i.get("text", "")), i.get("state"), i.get("picture")) for i in run)

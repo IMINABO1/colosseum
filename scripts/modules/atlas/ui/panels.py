@@ -942,6 +942,7 @@ def settle(area):
     ui = next((r for r in area.regions if r.type == "UI"), None)
     if area.type == "VIEW_3D":
         area.spaces.active.show_region_tool_header = False
+        edit3d.usable_button(area)
         edit3d.frame_all(area)
         scene.apply_style()
     if ui and ui.width > 1 and not again:
