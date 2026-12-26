@@ -16,7 +16,11 @@ GROWS = .35                     # how much bigger a tetrahedron may be for each 
 FACES = np.array([[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]])                   # of a tetrahedron, looking outwards
 SIDES = np.array([[0, 1], [1, 2], [0, 2], [0, 3], [1, 3], [2, 3]])                # which corners nodes 4 to 9 are between
 REGULAR = 6 * 2 ** .5
-CORES = max(1, (os.cpu_count() or 2) // 2)       # the other half stays free for the person
+
+
+def _cores(p) -> int:
+    """How many to search with: starting them takes longer than a small search, and half stay free for the person."""
+    return max(1, (os.cpu_count() or 2) // 2) if len(p) > 3000 else 1
 
 
 class NoMesh(Exception):
@@ -214,7 +218,7 @@ class Skin:
         many = min(40 if along is not None else 16, len(on))
         for s in range(0, len(p), 20000):
             own = np.arange(s, min(s + 20000, len(p)))
-            near = on[tree.query(p[own], many, workers=CORES)[1].reshape(len(own), -1)]
+            near = on[tree.query(p[own], many, workers=_cores(own))[1].reshape(len(own), -1)]
             at, d = off(np.repeat(p[own], near.shape[1], 0), np.repeat(own, near.shape[1]), near.ravel())
             k, r = d.reshape(near.shape).argmin(1), np.arange(len(own))
             out[own], far[own], which[own] = at.reshape(*near.shape, 3)[r, k], d.reshape(near.shape)[r, k], near[r, k]
@@ -223,7 +227,7 @@ class Skin:
         for s in range(0, len(left), 2000):
             own = left[s:s + 2000]
             for reach, bits, tree_ in kinds:
-                who, bit = _joined(tree_.query_ball_point(p[own], far[own] + reach, workers=CORES))
+                who, bit = _joined(tree_.query_ball_point(p[own], far[own] + reach, workers=_cores(own)))
                 if not len(who):
                     continue
                 who, bit = own[who], bits[bit]
@@ -243,10 +247,10 @@ class Skin:
         if None not in self.near:
             self._nearest(p[:1], None, None, True)
         tree, _, kinds = self.near[None]
-        d = tree.query(p, workers=CORES)[0]
+        d = tree.query(p, workers=_cores(p))[0]
         out = np.ones(len(p), bool)
         for reach, _, tree_ in kinds:
-            out[out] = tree_.query(p[out], workers=CORES)[0] - reach > than[out] * (1 + 1e-9)
+            out[out] = tree_.query(p[out], workers=_cores(p))[0] - reach > than[out] * (1 + 1e-9)
         near = np.flatnonzero(~out & (d > than * (1 - 1e-9)))
         out[near] = self.nearest(p[near], about=True)[1] > than[near]
         return out
@@ -321,7 +325,7 @@ class Sizes:
         out = np.full(len(p), self.most)
         for size, tree in reversed(self.levels):        # the smallest first, because where it is that small already the others have no say
             left = np.flatnonzero(out > size)
-            d = tree.query(p[left], distance_upper_bound=(self.most - size) / GROWS + 1e-9, workers=CORES)[0]
+            d = tree.query(p[left], distance_upper_bound=(self.most - size) / GROWS + 1e-9, workers=_cores(left))[0]
             out[left] = np.minimum(out[left], size + GROWS * d)
         return out
 
@@ -422,7 +426,7 @@ def _thin(p, r, kept, luck, rounds=60) -> np.ndarray:
     from scipy.spatial import cKDTree
     left = np.arange(len(p))
     if len(kept):
-        left = left[cKDTree(kept).query(p, workers=CORES)[0] >= r]
+        left = left[cKDTree(kept).query(p, workers=_cores(p))[0] >= r]
     out = []
     for _ in range(rounds):
         if not len(left):
@@ -430,7 +434,7 @@ def _thin(p, r, kept, luck, rounds=60) -> np.ndarray:
         some = left if len(left) < 400 else luck.choice(left, max(len(left) // 6, 400), replace=False)
         some = luck.permutation(some)
         # each looks only as far as its own r, because one coarse place would otherwise make all the fine ones look that far
-        a, b = _joined(cKDTree(p[some]).query_ball_point(p[some], r[some] * (1 + 1e-9), workers=CORES, return_sorted=False))
+        a, b = _joined(cKDTree(p[some]).query_ball_point(p[some], r[some] * (1 + 1e-9), workers=_cores(some), return_sorted=False))
         close = np.linalg.norm(p[some[a]] - p[some[b]], axis=1) < np.maximum(r[some[a]], r[some[b]])
         a, b = np.minimum(a, b)[close & (a != b)], np.maximum(a, b)[close & (a != b)]
         order = np.argsort(a, kind="stable")
@@ -442,7 +446,7 @@ def _thin(p, r, kept, luck, rounds=60) -> np.ndarray:
                 lose[b[i:j]] = True
         new = some[~lose]
         out.append(new)
-        left = left[cKDTree(p[new]).query(p[left], workers=CORES)[0] >= r[left]]
+        left = left[cKDTree(p[new]).query(p[left], workers=_cores(left))[0] >= r[left]]
     return np.concatenate(out) if out else np.zeros(0, int)
 
 
@@ -570,14 +574,32 @@ def quality(p, t) -> np.ndarray:
 
 
 def _outer(t: np.ndarray):
-    """The triangles that belong to one tetrahedron only, and to which."""
+    """The triangles only one tetrahedron has, looking outwards, and whose they are."""
     f = t[:, FACES].reshape(-1, 3)
-    key = np.sort(f, 1)
-    order = np.lexsort(key.T[::-1])
-    k = key[order]
-    same = (k[1:] == k[:-1]).all(1)
-    alone = ~(np.concatenate([[False], same]) | np.concatenate([same, [False]]))
-    return f[order[alone]], order[alone] // 4
+    a, b, c = f.T
+    low, high = np.minimum(np.minimum(a, b), c), np.maximum(np.maximum(a, b), c)
+    n = int(high.max(initial=0)) + 1
+    key = (low * n + a + b + c - low - high) * n + high
+    order = np.argsort(key, kind="stable")
+    same = np.diff(key[order]) == 0
+    alone = np.ones(len(key), bool)
+    alone[1:] &= ~same
+    alone[:-1] &= ~same
+    k = np.sort(order[alone])
+    return f[k], k // 4
+
+
+def _once(x: np.ndarray) -> np.ndarray:
+    """Like np.unique, whose hashing is very slow on numbers made of two others."""
+    x = np.sort(x, axis=None)
+    return x[np.concatenate([[True], x[1:] != x[:-1]])] if len(x) else x
+
+
+def _among(x: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """Which of x are in known, which is sorted."""
+    if not len(known):
+        return np.zeros(len(x), bool)
+    return known[np.minimum(np.searchsorted(known, x), len(known) - 1)] == x
 
 
 def _filled(cloud: _Cloud) -> np.ndarray:
@@ -597,7 +619,7 @@ def _filled(cloud: _Cloud) -> np.ndarray:
     t, q = t[keep], q[keep]
     n = len(p)
     ends = [np.stack([ids[:-1], ids[1:]], 1) for _, _, ids in cloud.lines]
-    edge = np.unique(np.sort(np.vstack(ends), 1) @ np.array([n, 1])) if ends else np.zeros(0, int)
+    edge = _once(np.sort(np.vstack(ends), 1) @ np.array([n, 1])) if ends else np.zeros(0, int)
     for _ in range(12):
         f, of = _outer(t)
         many = np.bincount(of, minlength=len(t))
@@ -605,7 +627,7 @@ def _filled(cloud: _Cloud) -> np.ndarray:
         # without it, an edge of the part that lies between two of its outsides would be gone
         sides = np.sort(f[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), 1) @ np.array([n, 1])
         key = np.repeat(of, 3) * (n * n) + sides
-        one, times = np.unique(key[np.isin(sides, edge)], return_counts=True)
+        one, times = np.unique(key[_among(sides, edge)], return_counts=True)
         flat[one[times > 1] // (n * n)] = False
         if not flat.any():
             break
@@ -629,7 +651,7 @@ def _repair(cloud: _Cloud, t: np.ndarray) -> tuple[int, float]:
     from scipy.spatial import cKDTree
     p, skin = cloud.p, cloud.skin
     n = len(p)
-    pairs = np.unique(np.sort(t[:, SIDES].reshape(-1, 2), 1) @ np.array([n, 1]))
+    pairs = _once(np.sort(t[:, SIDES].reshape(-1, 2), 1) @ np.array([n, 1]))
     loose = np.flatnonzero(cloud.kind > 0)
     tree = cKDTree(p[loose]) if len(loose) else None
     gone, wrong = set(), 0
@@ -651,7 +673,7 @@ def _repair(cloud: _Cloud, t: np.ndarray) -> tuple[int, float]:
     crowd, added, extra, lines = set(), [], len(p), []
     for (s, line), where, ids in cloud.lines:
         a, b = np.array(ids[:-1]), np.array(ids[1:])
-        lost = ~np.isin(np.minimum(a, b) * n + np.maximum(a, b), pairs) & (a != b)
+        lost = ~_among(np.minimum(a, b) * n + np.maximum(a, b), pairs) & (a != b)
         c, half = (p[a] + p[b]) / 2, np.linalg.norm(p[a] - p[b], axis=1) / 2
         lost &= 2 * half > .12 * cloud.size(c)       # splitting any further would go on for ever
         wrong += int(lost.sum())
@@ -793,6 +815,20 @@ def _polish(cloud: _Cloud, t: np.ndarray, least: float):
             p[k] = tries[each.min(1).argmax()]
 
 
+def _mended(cloud: _Cloud, t: np.ndarray, rounds: int) -> np.ndarray:
+    """Mends until nothing is wrong or it stops helping: a crevice between two skins that nearly touch can take new points for ever."""
+    least, since = math.inf, 0
+    for _ in range(rounds):
+        wrong, _ = _repair(cloud, t)
+        if not wrong:
+            break
+        t = _filled(cloud)
+        least, since = (wrong, 0) if wrong < .9 * least else (least, since + 1)
+        if since == 2:
+            break
+    return t
+
+
 def fill(skin: Skin, size, least=.08) -> Tets:
     """The mesh of a part whose tetrahedra have about this size."""
     skin.asked.clear()
@@ -807,11 +843,7 @@ def fill(skin: Skin, size, least=.08) -> Tets:
         t = _filled(cloud)
         _repair(cloud, t)
         t = _filled(cloud)
-    for _ in range(14):
-        wrong, _ = _repair(cloud, t)
-        if not wrong:
-            break
-        t = _filled(cloud)
+    t = _mended(cloud, t, 14)
     t = _shake(cloud, t, .15, 30)
     stuck = t[(quality(cloud.p, t) < .03) & (cloud.kind[t] == 0).all(1)]
     if len(stuck):
@@ -820,10 +852,7 @@ def fill(skin: Skin, size, least=.08) -> Tets:
         if len(c):
             cloud.add(c[_thin(c, np.full(len(c), .1) * cloud.size(c), cloud.p, luck)], 2)
             t = _shake(cloud, _filled(cloud), .15, 10)
-    for _ in range(6):
-        if not _repair(cloud, t)[0]:
-            break
-        t = _filled(cloud)
+    t = _mended(cloud, t, 6)
     _polish(cloud, t, .15)
     done = _finish(cloud, t, least)
     skin.asked.clear()
