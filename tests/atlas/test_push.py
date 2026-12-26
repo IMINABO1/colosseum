@@ -247,3 +247,41 @@ def test_one_drag_is_one_undo():
         assert edges(d)[3] == 25
         d.undo()
         assert step(d, 0) == BOX
+
+
+def test_a_drag_never_runs_away():
+    from atlas.mech.push import Pull
+
+    def camera(eye_z, width=1000, height=800):
+        """A camera that looks down from eye_z, with a 90° view across."""
+        f, n, far = 1.0, 1.0, 1e5
+        P = np.array([[f, 0, 0, 0], [0, f * width / height, 0, 0], [0, 0, -(far + n) / (far - n), -2 * far * n / (far - n)], [0, 0, -1, 0]])
+        V = np.eye(4)
+        V[2, 3] = -eye_z
+        return P @ V, (width, height)
+
+    def on_screen(view, size, p):
+        c = view @ [*p, 1]
+        return c[:2] / c[3] * np.array(size) / 2
+    view, size = camera(1000)
+    foot, right = np.array([200., 50, 0]), (1, 0, 0)
+    for way in ((1, 0, 0), (0, 1, 0), (.6, 0, .8), (.6, 0, -.8), (-.8, .6, 0)):
+        way = np.array(way, float)
+        pull = Pull.seen(foot, way, right, view, size)
+        for by in (-60, 5, 120):
+            dx, dy = on_screen(view, size, foot + way * by) - on_screen(view, size, foot)
+            assert math.isclose(pull.by(dx, dy), by, rel_tol=1e-6), "it stays under the mouse"
+    for z in (1, -1):       # straight at the eye, or away from it: up is out
+        pull = Pull.seen(foot, (0, 0, z), right, view, size)
+        assert pull.by(0, 10) > 0 and math.isclose(pull.by(0, 10), 20, rel_tol=1e-6)
+    most, eye = 0, math.radians(1)
+    for a in np.arange(0, 2 * math.pi, eye):
+        for b in np.arange(-math.pi / 2, math.pi / 2, eye * 5):
+            way = np.array([math.cos(a) * math.cos(b), math.sin(a) * math.cos(b), math.sin(b)])
+            pull = Pull.seen(foot, way, right, view, size)
+            walk = [pull.by(x * pull.along[0], x * pull.along[1]) for x in range(-400, 401, 20)]
+            assert all(p < q for p, q in zip(walk, walk[1:])), "further is always more"
+            most = max(most, abs(walk[0]), abs(walk[-1]))
+    assert most < 400 * 2 / .35 * 2 + 1, most
+    d = part(BOX)
+    assert 20 <= Face(d.data, "p", ">X").furthest < 200

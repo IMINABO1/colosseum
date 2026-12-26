@@ -15,7 +15,7 @@ from pathlib import Path
 
 import bpy
 
-from .. import reuse, view  # noqa: F401
+from .. import alerts, reuse, view  # noqa: F401
 from ..checker import Checker
 from ..doc import FILE, CommandError, Design, OldVersion
 from ..elec import analyses, arrange, board, circuit, spice  # noqa: F401
@@ -33,6 +33,10 @@ class State:
         self.pad: Pad | None = None             # the drawing board beside it
         self.ctx: Context | None = None
         self.report: Report | None = None
+        self.alerts: list[alerts.Alert] = []    # what is wrong, one for each cause
+        self.steps: list[int] = []      # the changes that can be undone, by the revision each made
+        self._told_of: set | None = None        # the alerts there were at the last whole check, or None before the first
+        self._shown = ("", "", ())      # the alert picked in the list, the finding in it, and what was selected then
         self.stale = True               # mechanical checks still running for the current revision
         self.version = 0                # bumps whenever the picture must be rebuilt
         self.drawings: dict[str, tuple] = {}
@@ -90,6 +94,7 @@ class State:
         self.selected, self.pick, self.first_connector = [], None, None
         self._seen = (view.stamp(root), "")
         self.hidden = view.hidden(root, self.data)
+        self._told_of, self._shown = None, ("", "", ())
         self.scope, self._scope_at, self._simulated = None, 0, None
         self._read_scope()
         remember(root)
@@ -166,6 +171,7 @@ class State:
             traceback.print_exc()
             self.report = Report([], {}, {})
             self.say(f"The checks stopped: {e}", True)
+        self._weigh("elec", self.report.findings)
         for fn in self.listeners:
             try:
                 fn()
@@ -173,6 +179,42 @@ class State:
                 traceback.print_exc()
         self._start_mech()
         redraw()
+
+    def _weigh(self, slot="", new=()):
+        """Say since when what was just found is there, if that isn't known yet, and make the alerts anew."""
+        if slot and not self.looking:
+            try:
+                alerts.date(self.design.root, self.data, new, slot)
+            except Exception:
+                traceback.print_exc()
+        self.alerts = alerts.gather(self.report.findings, self.data)
+        self.steps = self.design.steps()
+
+    def _tell_new(self):
+        """Say what the last change broke. The whole check can take minutes, so they may be doing something else by now."""
+        now = {a.key for a in self.alerts if a.worst.severity == "error"}
+        if self._told_of is not None and not self.looking:
+            new = [a for a in self.alerts if a.key in now - self._told_of and a.since and a.worst.domain in ("mech", "chip", "code", "sim")]
+            if new:
+                self.say(f"{new[0].head}. {alerts.in_words(new[0].since)}." + (f" And {len(new) - 1} more under Checks." if len(new) > 1 else ""), True)
+        self._told_of = now
+
+    @property
+    def alert(self) -> tuple[alerts.Alert, Finding | None] | None:
+        """The alert that is being shown in the model, and the one place of it if they picked one. Selecting something else ends it."""
+        key, one, chosen = self._shown
+        a = next((a for a in self.alerts if a.key == key), None)
+        return (a, next((f for f in a.findings if f.key == one), None)) if a and chosen == tuple(self.selected) else None
+
+    def undo_since(self, rev: int):
+        if self.refused():
+            return
+        n = 0
+        while (steps := self.design.steps()) and steps[-1] >= rev and self.design.undo():
+            n += 1
+        self.say(f"Undid {n} change{'s' * (n != 1)}. Redo brings {'them' if n != 1 else 'it'} back." if n else "That change was undone already.", not n)
+        if n:
+            self.changed()
 
     def simulate(self, then=lambda: None, kind="time", **ask):
         """Run ngspice in the background; tick() shows what it found."""
@@ -281,14 +323,14 @@ class State:
         if self._worker and self._worker.is_alive():
             return
         from ..agent.providers import python_exe
-        rev, data, root = self.version, copy.deepcopy(self.data), self.design.root
+        rev, data, root, watch = self.version, copy.deepcopy(self.data), self.design.root, not self.looking
 
         def tell(apart):
             self._apart = rev, apart
 
         def work():
             try:
-                self._result = (rev, self._checker.run(python_exe(), data, tell, root))
+                self._result = (rev, self._checker.run(python_exe(), data, tell, root, watch))
             except Exception as e:
                 traceback.print_exc()
                 self._result = (rev, Report([Finding("", "Checks could not run", f"The checks of parts and movement stopped: {e}", "This is a fault in Atlas, not in your design. Any change to the design runs them again.", domain="mech")], {}, {}))
@@ -312,6 +354,8 @@ class State:
                 self.report.findings = sorted(self.report.findings + rep.findings, key=lambda f: (bool(f.waived), f.severity != "error", f.rule))
                 self.report.ran.update(rep.ran)
                 self.stale = False
+                self._weigh()
+                self._tell_new()
                 for fn in self.listeners:
                     fn()
                 redraw()

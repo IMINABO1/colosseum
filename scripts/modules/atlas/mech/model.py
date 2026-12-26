@@ -5,6 +5,7 @@ import fnmatch
 import itertools
 import json
 import math
+import time
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -417,6 +418,39 @@ class Model:
                 box = (meshes[i] ^ meshes[k]).bounding_box()
             out.append({"a": a.id, "b": b.id, "volume": vol, "box": [float(x) for x in box]})
         return out
+
+    @cached_property
+    def _spread(self) -> tuple:
+        items = [c for c in self.components.values() if c.placed]
+        return (items, *_laid(items))
+
+    def would_hit(self, id: str, built: Built, seconds=.25) -> tuple[list[str], bool]:
+        """What a component would newly run into if it were built like this, as far as that is known within the time, and whether that is all.
+        Parts held by a connector that moves with the change are left out, since they go along."""
+        c, begun = self.components[id], time.perf_counter()
+        moved = {k for k, a in c.built.connectors.items() if k not in built.connectors or not np.allclose(_mat(a.loc), _mat(built.connectors[k].loc), atol=1e-4)}
+        near: dict[str, set] = {}
+        for j in self.joints.values():
+            for a, _ in j.ends:
+                near.setdefault(a, set()).update(b for b, _ in j.ends if b != a)
+        along = [b for j in self.joints.values() if any(a == id and k in moved for a, k in j.ends) for b, _ in j.ends if b != id]
+        out = {id}
+        while along:
+            if (b := along.pop()) not in out:
+                out.add(b)
+                along += near.get(b, ())
+        fastened = {x for pair in self.fastened() if id in pair for x in pair}
+        items, _, meshes, boxes = self._spread
+        T = _mat(c.loc)
+        was, now = c.mesh.transform(T), Component(id, c.part, built, c.loc, c.material).mesh.transform(T)
+        box, hits = now.bounding_box(), []
+        for k in np.flatnonzero((boxes[:, :3] < box[3:]).all(1) & (boxes[:, 3:] > box[:3]).all(1)):
+            if time.perf_counter() - begun > seconds:
+                return hits, False
+            o = items[k].id
+            if o not in out and o not in fastened and (now ^ meshes[k]).volume() > .05 and (was ^ meshes[k]).volume() <= .05:
+                hits.append(o)
+        return hits, True
 
     def engagement(self, j: Joint) -> tuple[float, float]:
         """How far a screw goes into its thread, and how much thread there is."""

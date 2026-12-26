@@ -12,10 +12,12 @@ from mathutils import Matrix, Vector
 
 from ..doc import CommandError
 from ..mech.part import FeatureError
+from ..mech.push import Pull
 from . import motion, scene
-from .edit3d import In3D, Picked, _pixel, _ray, face_under, num, over_controls, selector
+from .edit3d import In3D, Picked, face_under, num, over_controls, selector
 from .state import S, redraw, while_shown
 
+MOVERS = {"builtin.move", "builtin.rotate", "builtin.scale", "builtin.scale_cage", "builtin.transform"}
 QUICK = .3          # seconds that building the part may take for it to change under the mouse
 INK, WRONG = (1, .62, .05, 1), (1, .25, .18, 1)
 
@@ -68,9 +70,10 @@ class ATLAS_OT_push(In3D, bpy.types.Operator):
         c = scene.model().components[self.pick["component"]]
         self.at = scene.matrix(c.loc)
         self.foot, self.way = self.at @ Vector(self.held.at), (self.at.to_3x3() @ Vector(self.held.way)).normalized()
-        self.start, self.from_ = (event.mouse_x, event.mouse_y), self._along(context, event)
-        self.which, self.by, self.typed, self.moved = 0, 0.0, "", False
+        self.start, self.pull = (event.mouse_x, event.mouse_y), Pull.seen(self.foot, self.way, context.region_data.view_rotation @ Vector((1, 0, 0)), context.region_data.perspective_matrix, (context.region.width, context.region.height))
+        self.which, self.by, self.typed, self.moved, self.far = 0, 0.0, "", False, False
         self.shown, self.cost, self.since, self.wrong = 0.0, 0.0, time.time(), ""
+        self.hits = ""
         self.handle = bpy.types.SpaceView3D.draw_handler_add(self._draw, (context,), "WINDOW", "POST_PIXEL")
         self.timer = context.window_manager.event_timer_add(.04, window=context.window)
         context.window_manager.modal_handler_add(self)
@@ -80,14 +83,10 @@ class ATLAS_OT_push(In3D, bpy.types.Operator):
     def now(self):
         return self.held.ways[self.which]
 
-    def _along(self, context, event) -> float:
-        """How far along the way the face looks the mouse is."""
-        o, d = _ray(context, event)
-        slope = d.dot(self.way)
-        if 1 - slope * slope < .02:        # looking straight at it: up and down on the screen
-            return (event.mouse_y - self.start[1]) * _pixel(context.area)
-        w = o - self.foot
-        return (w.dot(self.way) - w.dot(d) * slope) / (1 - slope * slope)
+    def _dragged(self, event, step=.5) -> float:
+        by, most = self.pull.by(event.mouse_x - self.start[0], event.mouse_y - self.start[1]), self.held.furthest
+        self.far = abs(by) > most
+        return self.now.snapped(min(max(by, -most), most), step)
 
     def _set(self, by: float):
         if abs(by - self.by) > 1e-9:
@@ -102,12 +101,12 @@ class ATLAS_OT_push(In3D, bpy.types.Operator):
             far = math.dist(self.start, (event.mouse_x, event.mouse_y)) > 4 * context.preferences.system.ui_scale
             self.moved = self.moved or far
             if self.moved and not self.typed:
-                self._set(self.now.snapped(self._along(context, event) - self.from_, .1 if event.shift else .5))
+                self._set(self._dragged(event, .1 if event.shift else .5))
         elif event.value == "PRESS" and event.type in ("ESC", "RIGHTMOUSE"):
             return self._end({"CANCELLED"})
         elif event.value == "PRESS" and event.type == "TAB":
             self.which, self.typed = (self.which + 1) % len(self.held.ways), ""
-            self._set(self.now.snapped(self._along(context, event) - self.from_, .5) if self.moved else 0.0)
+            self._set(self._dragged(event) if self.moved else 0.0)
             self.shown = None
         elif event.value == "PRESS" and event.type == "BACK_SPACE":
             self.typed = self.typed[:-1]
@@ -138,12 +137,21 @@ class ATLAS_OT_push(In3D, bpy.types.Operator):
         self.shown, begun = self.by, time.time()
         try:
             steps, params = self.held.moved(self.now, self.by)
-            scene.trial(self.pick["part"], build_part({"features": steps}, resolve_params(params), S.data.get("solids")) if self.by else None)
-            self.wrong = ""
+            built = build_part({"features": steps}, resolve_params(params), S.data.get("solids")) if self.by else None
+            scene.trial(self.pick["part"], built)
+            self.wrong, self.hits = "", self._runs_into(built)
         except (FeatureError, ExprError) as e:
-            self.wrong = str(e)
+            self.wrong, self.hits = str(e), ""
             scene.trial(None)
         self.cost = time.time() - begun
+
+    def _runs_into(self, built) -> str:
+        if built is None:
+            return ""
+        try:
+            return hits_in_words(self.pick["component"], *scene.model().would_hit(self.pick["component"], built))
+        except Exception:       # a shape that can't be meshed; the checks say what is wrong with it afterwards
+            return ""
 
     def _commit(self):
         by, way, pick, held = self.by, self.now, self.pick, self.held
@@ -153,8 +161,10 @@ class ATLAS_OT_push(In3D, bpy.types.Operator):
             except (CommandError, ValueError) as e:
                 self.wrong, self.typed = str(e) if isinstance(e, CommandError) else f"{self.typed} isn't a number", ""
                 return {"RUNNING_MODAL"}
+        hits = self.hits if self.shown == by else ""
         self._end(None)
-        push(pick, held, self.which, by)
+        if push(pick, held, self.which, by) and hits:
+            S.say(f"{way.said(by)}. {hits} Ctrl Z takes it back.", True)
         return {"FINISHED"}
 
     def leave(self, context):
@@ -192,12 +202,21 @@ class ATLAS_OT_push(In3D, bpy.types.Operator):
             draw_text(x, q.y + 13 * k, text, 14 * k, c)
         others = f" Tab: change {self.held.ways[(self.which + 1) % len(self.held.ways)].name} instead." if len(self.held.ways) > 1 else ""
         size = "a thread such as M4" if self.now.stops else "the new size"
-        hint = f"It doesn't fit: {self.wrong}." if self.wrong else f"{self.now.name} sets this face. Type {size} and press Enter for an exact one.{others} Shift: 0.1 mm steps. Esc cancels."
+        hint = f"It doesn't fit: {self.wrong}." if self.wrong else f"That's as far as a drag goes. Type {size} and press Enter to go further. Esc cancels." if self.far and not self.typed else f"{self.now.name} sets this face. Type {size} and press Enter for an exact one.{others} Shift: 0.1 mm steps. Esc cancels."
         lines = textwrap.wrap(hint, max(int((room - 28 * k) / wide(hint, 13 * k) * len(hint)) - 1, 20))
+        if self.hits and not self.wrong:
+            lines = textwrap.wrap(self.hits, max(int((room - 28 * k) / wide(self.hits, 13 * k) * len(self.hits)) - 1, 20)) + lines
         for i, line in enumerate(reversed(lines)):
             y = (12 + 20 * i) * k
             box(region, 8 * k, y - 5 * k, wide(line, 13 * k) + 12 * k, 20 * k, (.03, .04, .05, .8), None, 0)
-            draw_text(14 * k, y, line, 13 * k, WRONG if self.wrong else (1, .8, .4, 1))
+            draw_text(14 * k, y, line, 13 * k, WRONG if self.wrong or line in self.hits else (1, .8, .4, 1))
+
+
+def hits_in_words(id: str, hits: list[str], all_of_them: bool) -> str:
+    if not hits:
+        return ""
+    more = len(hits) - 2
+    return f"{id} now runs into {' and '.join(hits) if len(hits) < 3 else f'{hits[0]}, {hits[1]}'}" + (f" and {'' if all_of_them else 'at least '}{more} more" if more > 0 else "" if all_of_them else " and maybe more") + "."
 
 
 def push(pick: dict, held, which: int, by: float) -> bool:
@@ -248,6 +267,9 @@ class ATLAS_GGT_push(bpy.types.GizmoGroup):
 
     @classmethod
     def poll(cls, context):
+        tool = context.workspace.tools.from_space_view3d_mode("OBJECT", create=False)
+        if tool and tool.idname in MOVERS:      # their own arrows are in the same place, and move the part instead
+            return False
         return Picked.poll.__func__(Picked, context) and S.opts.explode == 0 and not scene.posed() and not scene._trial and context.workspace.name != motion.TAB
 
     def setup(self, context):

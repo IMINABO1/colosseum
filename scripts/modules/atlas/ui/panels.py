@@ -8,9 +8,9 @@ import time
 from pathlib import Path
 
 import bpy
-from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from .. import view
+from .. import alerts, view
 from ..doc import CommandError
 from ..elec import programs
 from ..elec.library import fmt, parse_value
@@ -432,7 +432,7 @@ def list_checks(la, context, wide=None):
     r = S.report
     if r is None:
         return
-    n, w = len(r.errors), len(r.warnings)
+    n, w = (sum(a.worst.severity == s for a in S.alerts) for s in ("error", "warning"))
     top = la.row()
     top.label(text=f"{n} problem{'s' * (n != 1)}, {w} warning{'s' * (w != 1)}" if n or w else "Every rule passes", icon="CANCEL" if n else "ERROR" if w else "CHECKMARK")
     if wide:
@@ -448,23 +448,83 @@ def list_checks(la, context, wide=None):
         top.operator("atlas.dismiss_notes", text="", icon="X")
         for note in came["notes"]:
             paragraphs(b, context, note, "DOT", 3, wide)
-    for f in r.findings:
-        if f.waived:
-            continue
-        b = la.box()
-        top = b.row()
-        top.label(text=f.title, icon=ICONS.get(f.severity, "INFO"))
-        op = top.operator("atlas.show_finding", text="", icon="VIEWZOOM")
-        op.key = f.key
-        top.operator("atlas.accept", text="", icon="CHECKBOX_DEHLT").key = f.key
-        paragraphs(b, context, f.message, wide=wide)
-        if f.fix:
-            paragraphs(b, context, f.fix, "FORWARD", 3, wide)
+    shown = S.alert
+    dated = any(a.since for a in S.alerts)
+    for i, a in enumerate(S.alerts):
+        if dated and not a.since and (i == 0 or S.alerts[i - 1].since or S.alerts[i - 1].worst.severity != a.worst.severity):
+            la.label(text=f"Older {'problems' if a.worst.severity == 'error' else 'warnings'}")
+        _alert(la.box(), context, a, shown and shown[0] is a, wide)
     waived = [f for f in r.findings if f.waived]
     if waived:
         la.label(text=f"{len(waived)} accepted by you")
         for f in waived:
             la.label(text=f"{f.title}: {f.waived}", icon="CHECKBOX_HLT")
+
+
+def _alert(b, context, a, shown, wide):
+    f, many = a.worst, len(a.findings)
+    top = b.row()
+    say = top.column()
+    paragraphs(say, context, a.head, ICONS.get(f.severity, "INFO"), 11, wide)
+    top.operator("atlas.show_finding", text="", icon="VIEWZOOM", depress=bool(shown)).key = a.key
+    top.operator("atlas.accept", text="", icon="CHECKBOX_DEHLT").key = a.key
+    if a.since:
+        paragraphs(b, context, alerts.in_words(a.since) + ".", "TIME", 3, wide)
+        if a.since.get("note") and a.since["rev"] in S.steps:
+            back = sum(s >= a.since["rev"] for s in S.steps)
+            b.operator("atlas.undo_since", text="Undo it" if back == 1 else f"Undo back to before it ({back} changes)", icon="LOOP_BACK").rev = a.since["rev"]
+    paragraphs(b, context, ("The worst: " if many > 1 and f.rule == "M01" else "For example: " if many > 1 else "") + f.message, wide=wide)
+    if f.fix:
+        paragraphs(b, context, f.fix, "FORWARD", 3, wide)
+    if many == 1:
+        return
+    page = _open.get(a.key)
+    b.operator("atlas.open_alert", text=f"All {many} places", icon="RIGHTARROW" if page is None else "DOWNARROW_HLT", emboss=False).key = a.key
+    if page is None:
+        return
+    first = min(page, (many - 1) // PAGE) * PAGE
+    for x in a.findings[first:first + PAGE]:
+        r = b.row(align=True)
+        r.label(text=" and ".join(x.where.get("parts", ())) or x.message)
+        r.operator("atlas.show_finding", text="", icon="VIEWZOOM").key = x.key
+        r.operator("atlas.accept", text="", icon="CHECKBOX_DEHLT").key = x.key
+    if many > PAGE:
+        r = b.row(align=True)
+        for icon, to in (("TRIA_LEFT", first // PAGE - 1), ("TRIA_RIGHT", first // PAGE + 1)):
+            c = r.row(align=True)
+            c.enabled = 0 <= to <= (many - 1) // PAGE
+            op = c.operator("atlas.open_alert", text="", icon=icon)
+            op.key, op.page = a.key, to
+        r.label(text=f"{first + 1} to {min(first + PAGE, many)} of {many}")
+
+
+PAGE = 10
+_open: dict[str, int] = {}      # the alerts whose places are all listed, and the page each is at
+
+
+class ATLAS_OT_open_alert(bpy.types.Operator):
+    """List every place where this is wrong"""
+    bl_idname, bl_label, bl_options = "atlas.open_alert", "All places", {"INTERNAL"}
+    key: StringProperty()
+    page: IntProperty(default=-1, options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        if self.page >= 0:
+            _open[self.key] = self.page
+        elif _open.pop(self.key, None) is None:
+            _open[self.key] = 0
+        redraw()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_undo_since(bpy.types.Operator):
+    """Undo the change that brought this, and what was changed after it. Redo brings it back"""
+    bl_idname, bl_label, bl_options = "atlas.undo_since", "Undo it", {"INTERNAL"}
+    rev: IntProperty()
+
+    def execute(self, context):
+        S.undo_since(self.rev)
+        return {"FINISHED"}
 
 
 class ChecksPanel(Side):
@@ -729,16 +789,30 @@ class ATLAS_OT_simulate(bpy.types.Operator):
 SCREEN = {"elec": "Schematic", "board": "Board", "mech": "Model", "chip": "Chip", "code": "Schematic", "sim": motion.TAB}
 
 
+def _found(key: str):
+    """The alert a key is of, or that the finding is in, and the finding itself or the worst of the alert."""
+    for a in S.alerts:
+        if a.key == key:
+            return a, a.worst
+        if f := next((f for f in a.findings if f.key == key), None):
+            return a, f
+    return None, next((f for f in S.report.findings if f.key == key), None)
+
+
 class ATLAS_OT_show_finding(bpy.types.Operator):
     """Go to where the problem is"""
     bl_idname, bl_label, bl_options = "atlas.show_finding", "Show", {"INTERNAL"}
     key: StringProperty()
 
     def execute(self, context):
-        f = next((f for f in S.report.findings if f.key == self.key), None)
+        a, f = _found(self.key)
         if f is None:
             return {"CANCELLED"}
-        w = f.where
+        if (now := S.alert) and (now[1].key if now[1] else now[0].key) == self.key:      # pressed again: stop showing it
+            S.choose(())
+            S._shown = ("", "", ())
+            return {"FINISHED"}
+        w = {**f.where, "parts": [a.hub]} if a and a.key == self.key and a.hub else f.where
         tags = [f"component:{p}" for p in w.get("parts", ())] + [f"wire:{x}" for x in w.get("wires", ())] + [f"symbol:{s}" for s in w.get("symbols", ())]
         tags += [f"symbol:{p.partition('.')[0]}" for p in w.get("pins", ())] if not tags else []
         tags += [f"joint:{j}" for j in w.get("joints", ())] if not tags else []
@@ -746,6 +820,7 @@ class ATLAS_OT_show_finding(bpy.types.Operator):
         if unseen := [p for p in w.get("parts", ()) if p in S.hidden]:
             S.show(show=unseen)
         S.choose(t for t in tags if S.exists(t))
+        S._shown = (a.key if a else "", f.key if a and a.key != self.key else "", tuple(S.selected))
         if "chips" in w:
             from . import chips
             chips.show(w["chips"][0])
@@ -822,7 +897,7 @@ class ATLAS_OT_close_checks(bpy.types.Operator):
 
 
 class ATLAS_OT_accept(bpy.types.Operator):
-    """Accept this finding and say why, so it stops counting as a problem"""
+    """Accept this and say why, so it stops counting as a problem. For an alert with many places that is all of them"""
     bl_idname, bl_label = "atlas.accept", "Accept"
     key: StringProperty(options={"HIDDEN"})
     why: StringProperty(name="Why")
@@ -832,7 +907,9 @@ class ATLAS_OT_accept(bpy.types.Operator):
 
     def execute(self, context):
         if self.why.strip():
-            S.do({"do": "waive", "finding": self.key, "reason": self.why}, note="accept a finding")
+            a, _ = _found(self.key)
+            keys = [f.key for f in a.findings] if a and a.key == self.key else [self.key]
+            S.do(*({"do": "waive", "finding": k, "reason": self.why} for k in keys), note="accept a finding" if len(keys) == 1 else f"accept {len(keys)} findings")
         return {"FINISHED"}
 
 
@@ -978,7 +1055,7 @@ class ATLAS_OT_export(bpy.types.Operator):
         if S.refused():
             return {"CANCELLED"}
         if S.report.errors:
-            S.say(f"Exported with {len(S.report.errors)} open problems. Look at Checks before you make it.", True)
+            S.say(f"Exported with {sum(a.worst.severity == 'error' for a in S.alerts)} open problems. Look at Checks before you make it.", True)
         files = everything(S.design)
         if not S.report.errors:
             S.say(f"Wrote {len(files)} files to {files[0].parent}")
@@ -1182,7 +1259,7 @@ def topbar(self, context):
             chat.topbar(la)
             history.topbar(la, loom.shown(context.window))
         if S.design and S.report:
-            n = len(S.report.errors)
+            n = sum(a.worst.severity == "error" for a in S.alerts)
             r = la.row()
             r.alert = bool(n)
             r.operator("atlas.open_checks", text=f"{n} problem{'s' * (n != 1)}" if n else "Checking…" if S.stale else "All rules pass",
@@ -1206,7 +1283,7 @@ def topbar(self, context):
 _old_node_header = None
 _hidden: list = []
 _saved: list = []
-CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_explode, ATLAS_OT_open_checks, ATLAS_OT_close_checks,
+CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_open_alert, ATLAS_OT_undo_since, ATLAS_OT_explode, ATLAS_OT_open_checks, ATLAS_OT_close_checks,
            ATLAS_OT_accept, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_face]
 PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), *_pair(HistoryPanel, "history"), ATLAS_PT_problems]
 

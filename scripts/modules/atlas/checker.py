@@ -9,6 +9,7 @@ import traceback
 from dataclasses import asdict
 from pathlib import Path
 
+from . import alerts
 from .doc import Design
 from .rules import Context, Finding, Report, check
 
@@ -17,13 +18,14 @@ class Checker:
     def __init__(self):
         self.process: subprocess.Popen | None = None
 
-    def run(self, python: str, data: dict, apart, root=None) -> Report:
-        """The report. apart is told early how far each part goes when the design is exploded, since the checks take longer."""
+    def run(self, python: str, data: dict, apart, root=None, watch=False) -> Report:
+        """The report. apart is told early how far each part goes when the design is exploded, since the checks take longer.
+        watch: this is the design as it is now, so remember what was found, to tell later which change brought something new."""
         for last in (False, True):
             if self.process is None or self.process.poll() is not None:
                 self.process = _start(python)
             try:
-                return self._ask({"data": data, "root": str(root) if root else None}, apart)
+                return self._ask({"data": data, "root": str(root) if root else None, "watch": watch}, apart)
             except (OSError, ValueError):
                 self.stop()
                 if last:
@@ -51,7 +53,7 @@ def _start(python: str) -> subprocess.Popen:
     return subprocess.Popen([python, "-m", "atlas.checker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def answers(data: dict, root=None):
+def answers(data: dict, root=None, watch=False):
     design = Design.from_data(data)
     design.root = Path(root) if root else None
     ctx, apart = Context(design), {}
@@ -61,7 +63,13 @@ def answers(data: dict, root=None):
     except Exception:
         traceback.print_exc()
     yield {"apart": apart}
-    yield asdict(check(design, ("mech", "chip", "code", "sim"), ctx))
+    report = check(design, ("mech", "chip", "code", "sim"), ctx)
+    if root and watch:
+        try:
+            alerts.date(design.root, data, report.findings, "mech")
+        except Exception:       # not knowing since when is no reason to hide what is wrong
+            traceback.print_exc()
+    yield asdict(report)
 
 
 def main():

@@ -713,6 +713,30 @@ def _rv3d():
     return c.region, c.space_data.region_3d
 
 
+MANY = 12       # more places than this aren't boxed one by one
+FEW = 4         # an alert about more parts than this is marked by the one part they share
+
+
+def marked() -> set[str]:
+    """The components outlined in red: those of the alert that was picked in Checks, else the culprits of every alert."""
+    if got := S.alert:
+        a, f = got
+        return set(f.where.get("parts", ()) if f else a.parts)
+    out = set()
+    for a in S.alerts:
+        if a.worst.domain == "mech" and a.worst.severity == "error":
+            out |= {a.hub} if a.hub else set(a.parts) if len(a.parts) <= FEW else set()
+    return out
+
+
+def _boxes() -> list:
+    """The findings whose place is drawn: of the picked alert, else those that stand alone."""
+    if got := S.alert:
+        a, f = got
+        return [f] if f else a.findings if len(a.findings) <= MANY else a.findings[:1]
+    return [a.worst for a in S.alerts if len(a.findings) == 1]
+
+
 def draw_view():
     m = model()
     if m is None or S.design is None or bpy.context.space_data.type != "VIEW_3D":
@@ -720,7 +744,7 @@ def draw_view():
     region, rv = _rv3d()
     st, off = S.opts.style3d, offsets()
     sh = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
-    bad = {p for f in S.report.findings if f.domain == "mech" and f.severity == "error" and not f.waived for p in f.where.get("parts", ())}
+    bad = marked()
     gpu.state.blend_set("ALPHA")
 
     def lines(kind, color, width, only=None):
@@ -755,7 +779,13 @@ def draw_view():
             lines("edges", (0, 0, 0, 1) if st == "drawing" else (.01, .012, .015, .85), 1.7 if st == "drawing" else 1.2)
         gpu.state.depth_test_set("NONE")
         if bad:
-            lines("edges", (1, .18, .12, .55 + .4 * math.sin(time.time() * 5)), 2.0, bad)
+            red, beat = (1, .18, .12), .55 + .4 * math.sin(time.time() * 5)
+            first = {S.alert[0].hub} & bad if S.alert and len(bad) > FEW else bad
+            if bad - first:     # only what is in sight, since so many outlines on top would hide the parts themselves
+                gpu.state.depth_test_set("LESS_EQUAL")
+                lines("edges", (*red, .3), 1.0, bad - first)
+                gpu.state.depth_test_set("NONE")
+            lines("edges", (*red, beat), 2.0, first)
         _marks(sh, region, m, off)
         _lit_up(sh, region, m, off)
     gpu.state.depth_test_set("NONE")
@@ -815,9 +845,8 @@ def _marks(sh, region, m, off):
             if len(trail) > 1:
                 strip([p for ab in zip(trail, trail[1:]) for p in ab], (1, .72, .25, .55), 1.4)
         return
-    for f in S.report.findings:
-        b = f.where.get("box")
-        if b and not f.waived:
+    for f in _boxes():
+        if b := f.where.get("box"):
             q = [(b[i], b[j], b[k]) for i in (0, 3) for j in (1, 4) for k in (2, 5)]
             strip([q[i] for e in ((0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)) for i in e], (1, .2, .1, 1), 2.5)
     if S.opts.explode > 0 and S.opts.style3d in ("drawing", "solid"):
@@ -941,15 +970,14 @@ def draw_pixels():
             w = blf.dimensions(0, ref)[0]
             gpu2d.box(region, q.x - w / 2 - 7 * k, q.y + 12 * k, w + 14 * k, 22 * k, rgb("#c46a00"), None, 5)
             gpu2d.draw_text(q.x, q.y + 23 * k, ref, 14 * k, (1, 1, 1, 1), "c", "c")
-    if S.opts.explode == 0 and not _moved:
-        for f in S.report.findings:
-            b = f.where.get("box")
-            q = b and not f.waived and project(region, rv, ((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5]))
-            if q:
-                blf.size(0, 13 * k)
-                w = blf.dimensions(0, f.title)[0]
-                gpu2d.box(region, q.x - w / 2 - 8 * k, q.y + 14 * k, w + 16 * k, 22 * k, rgb("#b3261e"), None, 5)
-                gpu2d.draw_text(q.x, q.y + 25 * k, f.title, 13 * k, (1, 1, 1, 1), "c", "c")
+    if S.opts.explode == 0 and not _moved and (got := S.alert):
+        a, f = got
+        text, b = f.title if f else a.head, (f or a.worst).where.get("box")
+        if b and (q := project(region, rv, ((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, b[5]))):
+            blf.size(0, 13 * k)
+            w = blf.dimensions(0, text)[0]
+            gpu2d.box(region, q.x - w / 2 - 8 * k, q.y + 14 * k, w + 16 * k, 22 * k, rgb("#b3261e"), None, 5)
+            gpu2d.draw_text(q.x, q.y + 25 * k, text, 13 * k, (1, 1, 1, 1), "c", "c")
     if _moved:
         said = []
         side = next((r.width for r in bpy.context.area.regions if r.type == "UI"), 0)

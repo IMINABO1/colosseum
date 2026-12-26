@@ -337,6 +337,10 @@ class Design:
             out.append({k: e[k] for k in ("rev", "author", "time", "note")})
         return out
 
+    def steps(self) -> list[int]:
+        """The changes that undo can take back, by the revision each made."""
+        return sorted(int(f.stem) for f in self.hist.glob("*.json")) if self.hist else []
+
     def when(self, redo: bool) -> float | None:
         """When the change that undo or redo would touch was made."""
         steps = sorted(self.hist.glob("*.redo" if redo else "*.json")) if self.hist else []

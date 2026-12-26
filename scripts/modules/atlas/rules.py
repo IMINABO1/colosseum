@@ -25,6 +25,7 @@ class Finding:
     unit: str = ""
     key: str = ""
     waived: str = ""
+    since: dict = field(default_factory=dict)       # the change it came with; see alerts.date
 
     def as_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items() if v not in (None, "", {}, [])}

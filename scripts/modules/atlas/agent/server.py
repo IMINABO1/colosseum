@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, browse, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover
+from atlas import advise, alerts, browse, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -163,11 +163,7 @@ def atlas_apply(commands: list[dict], note: str = "") -> str:
         return f"Nothing was changed. {e}"
     mechanical = any(c["domain"] in ("mech", "reuse", "harness") for c in describe_commands() if c["do"] in {x.get("do") for x in commands})
     r = check(d, None if mechanical else ("elec", "board", "chip", "code", "sim"))
-    return _j({"rev": d.data["rev"], "results": out, "errors": [_brief(f) for f in r.errors], "warnings": [_brief(f) for f in r.warnings][:12]})
-
-
-def _brief(f):
-    return f"[{f.key}] {f.title}: {f.message} {f.fix}"
+    return _j({"rev": d.data["rev"], "results": out, "errors": [a.brief() for a in alerts.gather(r.errors, d.data)], "warnings": [a.brief() for a in alerts.gather(r.warnings, d.data)][:12]})
 
 
 @tool
@@ -274,10 +270,11 @@ def atlas_import_design(file: str, board: bool = True) -> str:
 
 @tool
 def atlas_check(domain: str = "") -> str:
-    """Run the rules. domain: elec, board, mech or empty for all. Shows which devices work, are off, or would be damaged."""
+    """Run the rules. domain: elec, board, mech or empty for all. Shows which devices work, are off, or would be damaged.
+    Findings with one cause come as one, with how many are alike: fix what they share."""
     d = design()
     r, offers = check(d, (domain,) if domain else None), reuse.offer_words(d)
-    return _j({**r.as_dict(), "summary": f"{len(r.errors)} errors, {len(r.warnings)} warnings", **({"remembered": offers} if offers else {})})
+    return _j({**r.as_dict(), **{k: [a.as_dict() for a in alerts.gather(fs, d.data)] for k, fs in (("errors", r.errors), ("warnings", r.warnings))}, "summary": f"{len(r.errors)} errors, {len(r.warnings)} warnings", **({"remembered": offers} if offers else {})})
 
 
 @tool
@@ -743,7 +740,7 @@ def atlas_draft(action: str = "list", name: str = "", why: str = "") -> str:
         name = name or drafts.current(ROOT)
         said, clash = drafts.bring(ROOT, name, AUTHOR, why)
         d = design()
-        return _j({"rev": d.data["rev"], "changed": said[:40], **({"left as the person made it meanwhile": clash} if clash else {}), "errors": [_brief(f) for f in check(d).errors], "note": f"The copy {name} is still there; drop it if it isn't needed."})
+        return _j({"rev": d.data["rev"], "changed": said[:40], **({"left as the person made it meanwhile": clash} if clash else {}), "errors": [a.brief() for a in alerts.gather(check(d).errors, d.data)], "note": f"The copy {name} is still there; drop it if it isn't needed."})
     if action == "drop":
         drafts.drop(ROOT, name)
         return f"The scratch copy {name} is gone."

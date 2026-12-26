@@ -36,7 +36,7 @@ def tick():
                 kind = view_of_area(a)
                 if S.design and (kind or a.type == "VIEW_3D"):
                     panels.settle(a)
-                bad = a.type == "VIEW_3D" and S.report and any(f.domain == "mech" and f.severity == "error" and not f.waived for f in S.report.findings)
+                bad = a.type == "VIEW_3D" and S.report and bool(scene.marked())
                 if kind in ("schematic", "wiring") and S.design and (S.opts.show_flow or S.report.errors) or kind == "board" and S.report and S.report.errors or bad:
                     a.tag_redraw()
                     live = True

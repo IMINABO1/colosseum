@@ -91,6 +91,35 @@ class Way:
         return f"{self.name} {show(self.value)} → {show(self.becomes(by))}" + ("" if self.stops else " mm")
 
 
+@dataclass
+class Pull:
+    """How a drag on the screen moves a face. Following the mouse exactly runs away as the face's way points at the eye, or as the mouse nears the point
+    where that way vanishes, so there a pixel counts for at most a few of the pixels that the face is seen in."""
+    along: tuple[float, float]      # which way to drag, a unit vector on the screen
+    rate: float                     # pixels for every millimetre
+    bend: float = 0.0               # how much nearer or further it gets for every millimetre, as a share of how far it is
+
+    @classmethod
+    def seen(cls, foot, way, right, view, size) -> Pull:
+        """From where the face is held, the way it looks, what is right on the screen, the 4×4 matrix of the view, and how many pixels the view has."""
+        m, half = np.array(view, float), np.array(size, float) / 2
+        p = m @ [*foot, 1]
+
+        def pace(v):
+            d = m @ [*v, 0]
+            return (d[:2] - p[:2] / p[3] * d[3]) / p[3] * half, d[3] / p[3]
+
+        (go, bend), sure = pace(way), float(np.linalg.norm(pace(right)[0]))
+        rate = float(np.linalg.norm(go))
+        if rate < .35 * sure:           # looking almost straight at it: up is out
+            return cls((0.0, 1.0), sure)
+        return cls(tuple(float(x) for x in go / rate), rate, float(bend))
+
+    def by(self, dx: float, dy: float) -> float:
+        even = (dx * self.along[0] + dy * self.along[1]) / self.rate
+        return even / min(max(1 - even * self.bend, .5), 2)
+
+
 def _tidy(v: float) -> float:
     v = round(v, 4) + 0.0
     return int(v) if v == int(v) else v
@@ -122,6 +151,7 @@ class Face:
             self.at = Vector(*face.distance_to_with_closest_points(self.at)[1])
         self.way = face.normal_at(self.at)
         self.flat = face.is_planar
+        self.furthest = max(2 * solid.bounding_box().diagonal, 20.0)      # a drag that goes further is a slip; a size can still be typed
         self.owner = self._owner()
         self.ways = self._ways()
         if not self.ways:
