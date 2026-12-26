@@ -16,7 +16,7 @@ import blf
 import bpy
 from bpy.props import CollectionProperty, StringProperty
 
-from .. import view
+from .. import jobs, notebook, view
 from ..agent.providers import COMPACT, allows
 from ..draw.display import rgb
 from . import gpu2d, pad
@@ -61,6 +61,9 @@ class Chat:
         self.hold = False               # keep what was clicked in place while the rows below it come and go
         self.root = None
         self.id = ""
+        self.looked = self.since = 0.   # when the background work was last looked at, and since when this design is open
+        self.behind: list[dict] = []    # that work, as far as it goes on
+        self.answers: list[str] = []    # answers of it that go with the next message
 
     def start(self):
         if self.loop:
@@ -79,7 +82,7 @@ class Chat:
             return
         from ..agent.providers import PROVIDERS
         self.start()
-        self.root = S.design.root
+        self.root, self.looked, self.since = S.design.root, 0., time.time()
         self.providers = {p.id: p(self.root) for p in PROVIDERS}
         self.pictures, self.waiting = [], []
         self._show(self._read(self.root / ".atlas" / "chat.json"))
@@ -159,6 +162,23 @@ class Chat:
             self._begin(prompt, item["pictures"])
         return True
 
+    def _woken(self) -> bool:
+        """Give the assistant the answers of its background work. What ended while Atlas was closed, or after Stop, waits for your next message."""
+        if not self.root or time.time() - self.looked < 2:
+            return False
+        self.looked = time.time()
+        known, self.behind = [j["id"] for j in self.behind], [j for j in jobs.every(self.root) if j["state"] == "working"]
+        new = [] if self.busy else jobs.news(self.root, self.id)
+        for j in new:
+            jobs.told(self.root, j["id"])
+            self.items.append({"role": "event", "text": f"{jobs.title(j)} {'is done' if j['state'] == 'done' else 'has stopped'}."})
+            self.answers.append(jobs.words(j))
+        if any(j.get("ended", 0) > self.since for j in new) and not self.stopped and self.status.get(S.opts.provider, {}).get("available"):
+            self._begin(f"({S.screen()})\n({STYLE})", [])
+        elif new:
+            self.save()
+        return bool(new) or known != [j["id"] for j in self.behind]
+
     def _available(self) -> bool:
         st = self.status.get(S.opts.provider, {})
         if S.opts.provider in self.providers and st.get("available"):
@@ -202,7 +222,11 @@ class Chat:
     def _begin(self, prompt: str, pictures: list[str]):
         o = S.opts
         p, st = self.providers[o.provider], self.status[o.provider]
-        first = "Read atlas_guide before your first change.\n\n" if o.provider not in self.threads else ""
+        first = "".join(f"{a}\n\n" for a in self.answers) if prompt != COMPACT else ""
+        self.answers = [] if first else self.answers
+        if o.provider not in self.threads:
+            first = "Read atlas_guide before your first change.\n\n" + (f"{notes}\n\n" if (notes := notebook.digest(self.root)) else "") + first
+        self.save()                     # so that its tools know which conversation this is
         self.busy, self.running, self.ready, self.stopped, self.started = True, o.provider, False, False, time.time()
         view.hold(self.root, pad.on_tab())
         opts = {"model": o.model, "effort": "" if o.effort == "default" else o.effort, "mode": self._mode(st), "pictures": pictures}
@@ -320,7 +344,7 @@ class Chat:
         self.asking = None
 
     def pump(self) -> bool:
-        changed = False
+        changed = self._woken()
         while True:
             try:
                 e = self.events.get_nowait()
@@ -458,7 +482,9 @@ TOOLS = {"atlas_get": "Read the design", "atlas_apply": "Changed the design", "a
          "atlas_commands": "Read the commands", "atlas_guide": "Read the guide", "atlas_solve": "Solved the circuit", "atlas_simulate": "Simulated over time", "atlas_motion": "Simulated how it moves", "atlas_frequency": "Tested the frequencies", "atlas_analyse": "Analysed the circuit", "atlas_measure": "Measured", "atlas_connectors": "Read connectors",
          "atlas_undo": "Undid a change", "atlas_history": "Looked through the versions", "atlas_restore": "Went back to a version", "atlas_name_version": "Named a version", "atlas_rules": "Read the rules", "atlas_screen": "Looked at your screen", "atlas_show": "Changed what you see",
          "ToolSearch": "Got its tools ready", "Glob": "Looked for files", "Grep": "Searched the files", "Read": "Read a file", "Write": "Wrote a file", "Edit": "Edited a file",
-         "atlas_look": "Moved your view", "Bash": "Ran a command", "PowerShell": "Ran a command", "WebSearch": "Searched the web", "WebFetch": "Read a web page", "compact": "Summed up the older messages"}
+         "atlas_look": "Moved your view", "Bash": "Ran a command", "PowerShell": "Ran a command", "WebSearch": "Searched the web", "WebFetch": "Read a web page", "compact": "Summed up the older messages",
+         "atlas_camera": "Looked through a camera", "atlas_place": "Placed the parts", "atlas_stack": "Added up tolerances", "atlas_drawing": "Drew a drawing", "atlas_designs": "Looked in the library", "atlas_insert": "Put in a design", "atlas_save_design": "Kept a design",
+         "atlas_advise": "Compared materials", "atlas_harness": "Laid the wires", "atlas_measured": "Compared with a measurement", "atlas_robot": "Wrote the robot's files", "atlas_limits": "Read a part's limits", "atlas_faults": "Tested faults", "atlas_start": "Started work in the background", "atlas_jobs": "Checked the background work", "atlas_draft": "Used a scratch copy", "atlas_notes": "Used the notes", "atlas_search": "Searched everything"}
 
 
 QUIET = {"ToolSearch", "Glob", "Grep", "atlas_guide", "atlas_commands", "atlas_screen", "atlas_get", "atlas_library", "atlas_connectors", "atlas_rules"}
@@ -484,6 +510,11 @@ def draw(region):
     y -= C.offset
     for w in reversed(C.waiting):
         y = _item(region, w["item"], y, W, pad, size, lead, top, k)
+    for j in C.behind:
+        for r in reversed(wrap(f"{jobs.title(j)} goes on in the background, {jobs.lasted(j)} so far", W - 2 * pad, size)):
+            gpu2d.draw_text(pad, y, r, size, SOFT)
+            y += lead
+        y += lead * .4
     if C.busy:
         n = int(time.time() * 2.5) % 4
         gpu2d.draw_text(pad, y, f"Working{'.' * n}  {time.time() - C.started:.0f} s", size, SOFT)
@@ -724,7 +755,7 @@ def _item(region, it, y, W, pad, size, lead, floor, k):
             y += lead
     for r, start in reversed(rows):
         if y > floor - lead:
-            _row(region, it, pad, y, size, r, start, BAD if role == "error" else INK)
+            _row(region, it, pad, y, size, r, start, BAD if role == "error" else SOFT if role == "event" else INK)
         y += lead
     return y + 8 * k
 

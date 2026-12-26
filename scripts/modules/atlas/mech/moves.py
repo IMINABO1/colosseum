@@ -9,7 +9,7 @@ from pathlib import Path
 from ..doc import CommandError
 
 FILE = "moves.json"
-PLAIN = {"seconds": None, "show": [], "release": False, "lift": 0, "drive": {}, "push": [], "throw": {}, "damage": True, "drops": 1, "land": "as it is", "free": []}
+PLAIN = {"seconds": None, "show": [], "release": False, "lift": 0, "drive": {}, "push": [], "throw": {}, "damage": True, "drops": 1, "land": "as it is", "free": [], "circuit": True, "inputs": {}}
 OTHER = {"push": "N", "throw": "m/s", "lift": "mm", "time": "s"}
 
 
@@ -62,7 +62,7 @@ def adjusted(move: dict, values: list[float]) -> dict:
                 if "speed" in t:
                     t["speed"] = [v * f for v in t["speed"]]
         elif c["of"] == "time":
-            ask["drive"] = {j: plan if plan == "loose" else [[t * f, v] for t, v in plan] for j, plan in ask["drive"].items()}
+            ask["drive"] = {j: plan if not isinstance(plan, list) else [[t * f, v] for t, v in plan] for j, plan in ask["drive"].items()}
             if ask.get("seconds"):
                 ask["seconds"] = min(ask["seconds"] * f, 60)
         else:
@@ -85,7 +85,7 @@ def _control(c: dict, ask: dict, joints: dict) -> dict:
     label, of = str(c.get("label", "")).strip(), c.get("of")
     if not label or len(label) > 30:
         raise CommandError("each control needs a label of up to 30 letters, such as \"How far it opens\"")
-    drive = {j: sorted(p) for j, p in (ask.get("drive") or {}).items() if p != "loose"}
+    drive = {j: sorted(p) for j, p in (ask.get("drive") or {}).items() if isinstance(p, (list, tuple))}
     if isinstance(of, str) and of in OTHER:
         now = {"lift": lambda: ask.get("lift") or 0, "push": lambda: max((math.hypot(*p["force"]) for p in ask.get("push") or []), default=0),
                "throw": lambda: max((math.hypot(*t["speed"]) for t in (ask.get("throw") or {}).values() if "speed" in t), default=0),

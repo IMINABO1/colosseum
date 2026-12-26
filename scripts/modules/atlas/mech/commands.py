@@ -3,10 +3,12 @@ from __future__ import annotations
 from ..doc import CommandError, Design, check_id, command, fresh_id, get, numbers, real
 from ..expr import ExprError, number
 from ..view import groups, pick
-from . import surroundings  # noqa: F401
+from . import gears, stack, surroundings  # noqa: F401
 
 JOINTS = ("rigid", "revolute", "slider", "cylindrical", "planar", "ball")
-JOINT_FIELDS = ("type", "a", "b", "offset", "angle", "flush", "value", "limits", "torque_nm", "force_n", "friction", "holds_n")
+from .meshed import links
+
+JOINT_FIELDS = ("type", "a", "b", "offset", "angle", "flush", "value", "limits", "torque_nm", "force_n", "friction", "holds_n", "geared")
 FASTENER_FIELDS = ("type", "screw", "through", "into", "load_n")
 
 
@@ -146,13 +148,14 @@ def delete_feature(d: Design, part: str, id: str):
         raise CommandError(f"{part} has no feature {id!r}")
     p["features"] = keep
     _try_part(d, part)
+    _forget_solids(d)
 
 
 @command
-def set_part(d: Design, name: str, material: str | None = None, color: list | None = None, title: str | None = None, params: dict | None = None):
-    """Change a part's material, colour ([r,g,b] 0–1), title, or a bought part's size."""
+def set_part(d: Design, name: str, material: str | None = None, color: list | None = None, title: str | None = None, params: dict | None = None, process: str | None = None):
+    """Change a part's material, colour ([r,g,b] 0–1), title, a bought part's size, or the process it is made with: 3D print, laser cut, CNC, bought. The process sets how exact its sizes are."""
     p = get(d.data["parts"], name, "part")
-    for k, v in (("material", material and _material(material)), ("color", color and _color(color)), ("title", title)):
+    for k, v in (("material", material and _material(material)), ("color", color and _color(color)), ("title", title), ("process", process)):
         if v is not None:
             p[k] = v
     if params:
@@ -181,6 +184,39 @@ def delete_part(d: Design, name: str):
     if users:
         raise CommandError(f"{name} is used by {', '.join(users)}; delete those first")
     del d.data["parts"][name]
+    _forget_solids(d)
+
+
+def _forget_solids(d: Design):
+    """Drop the solids of imported parts that are gone. Undo and the versions still have them."""
+    if "solids" in d.data:
+        used = {f.get("solid") for p in d.data["parts"].values() for f in p.get("features", [])}
+        d.data["solids"] = {k: v for k, v in d.data["solids"].items() if k in used}
+        if not d.data["solids"]:
+            del d.data["solids"]
+
+
+@command
+def add_step(d: Design, file: str, parts: dict, components: dict, joints: dict, solids: dict, group: str = ""):
+    """Add what was read from a STEP file. Never write this yourself: atlas_import reads the file and sends it."""
+    from .model import Model
+    asm = d.data["assembly"]
+    for new, have, what in ((parts, d.data["parts"], "part"), (components, asm["components"], "component"), (joints, asm["joints"], "joint")):
+        for k in new:
+            if check_id(k) in have:
+                raise CommandError(f"{what} {k!r} already exists; the design changed while {file} was being read. Import it again.")
+    for p in parts.values():
+        p["material"] = _material(p.get("material", "steel"))
+    d.data.setdefault("solids", {}).update(solids)
+    d.data["parts"].update(parts)
+    asm["components"].update(components)
+    asm["joints"].update(joints)
+    m = Model.of(d)
+    if wrong := [f"part {k}: {e}" for k, e in m.part_errors.items() if k in parts] + [f"{k}: {e}" for k, e in m.joint_errors.items() if k in joints]:
+        raise CommandError(f"{file} can't be used. {wrong[0]}")
+    if group:
+        asm.setdefault("groups", {})[_group_name(asm, group)] = list(components)
+    return list(components)
 
 
 @command
@@ -229,7 +265,12 @@ def delete_component(d: Design, id: str):
     del asm["components"][id]
     for k in [k for k, j in asm["joints"].items() if id in _members(j)]:
         del asm["joints"][k]
+    for j in asm["joints"].values():
+        if j.get("geared") and j["geared"] not in asm["joints"]:
+            del j["geared"]
     _leave(asm, [id])
+    from .. import harness
+    harness.gone(d.data, id)
 
 
 def _leave(asm, ids):
@@ -351,19 +392,33 @@ def add_fastener(d: Design, screw: str, through: list, into: str | None = None, 
 def set_joint(d: Design, id: str, changes: dict):
     """Change a joint's fields, e.g. {"value": 45} to pose it or {"limits": [0, 90]}. null removes a field."""
     j = get(d.data["assembly"]["joints"], id, "joint")
+    if "geared" in changes:
+        raise CommandError("use gear_joints and ungear_joint for that")
+    follow = {}
+    if changes.get("value") is not None and "value" in changes and links(d.data["assembly"]["joints"]):
+        from .model import Model
+        m = Model.of(d)
+        if id in m.joints:
+            follow = {k: v for k, v in m.spread({id: _length(d, changes["value"], "value")}).items() if k != id}
     for k, v in changes.items():
         if v is None:
             j.pop(k, None)
         else:
             j[k] = v
     _check_joint(d, j)
+    for k, v in follow.items():
+        d.data["assembly"]["joints"][k]["value"] = round(v, 9)
 
 
 @command
 def delete_joint(d: Design, id: str):
     """Remove a joint or fastener."""
-    get(d.data["assembly"]["joints"], id, "joint")
-    del d.data["assembly"]["joints"][id]
+    joints = d.data["assembly"]["joints"]
+    get(joints, id, "joint")
+    del joints[id]
+    for j in joints.values():
+        if j.get("geared") == id:
+            del j["geared"]
 
 
 LENGTHS = (4, 5, 6, 8, 10, 12, 14, 16, 20, 25, 30, 35, 40, 45, 50)

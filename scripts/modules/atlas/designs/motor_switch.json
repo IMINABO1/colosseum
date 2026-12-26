@@ -1,0 +1,69 @@
+{
+ "format": 1,
+ "name": "motor_switch",
+ "title": "Switch a motor from an Arduino pin",
+ "kind": "circuit",
+ "does": [
+  "drive a motor from an Arduino pin",
+  "switch a DC motor, fan, pump, valve or relay coil with a microcontroller",
+  "control motor speed with PWM",
+  "low-side switch with flyback diode"
+ ],
+ "about": "The transistor connects the motor's minus side to ground when the pin is high. When it opens, the motor's coil keeps pushing current; the diode gives that a way round instead of hundreds of volts on the transistor. R2 keeps the motor off while the board starts up. The IRLZ44N is a logic-level part that a 5 V pin opens fully. A 3.3 V pin doesn't, so take the AO3400A there.",
+ "avoid": "turning a motor both ways (that needs an H-bridge), mains voltage, or a plain IRFZ44N in its place, which 5 V doesn't open fully.",
+ "params": {
+  "volts": {"value": 12, "least": 3, "most": 24, "unit": "V", "what": "the motor's supply"},
+  "amps": {"value": 1, "least": 0.05, "most": 3, "unit": "A", "what": "what the motor takes at full load"},
+  "diode": {"value": "SS34", "what": "SS34 up to 3 A, 1N5819 up to 1 A in a leaded package", "choices": {"SS34": {"i_diode": 3}, "1N5819": {"i_diode": 1}}},
+  "v_signal": {"value": 5, "least": 3.3, "most": 5, "unit": "V", "what": "the pin's high level"},
+  "switch": {"value": "IRLZ44N", "what": "IRLZ44N for a 5 V pin, NMOS is an AO3400A for a 3.3 V or 5 V pin", "choices": {"IRLZ44N": {"v_open": 4.9}, "NMOS": {"v_open": 3.3}}}
+ },
+ "needs": [
+  {"expect": "v_signal >= v_open", "else": "a pin below 4.9 V doesn't open the IRLZ44N fully; use the switch NMOS"},
+  {"expect": "amps <= i_diode", "else": "the diode has to carry the motor's current for a moment; choose SS34"}
+ ],
+ "commands": [
+  {"do": "add_symbol", "type": "{switch}", "ref": "Q1", "at": [16, 0]},
+  {"do": "add_symbol", "type": "R", "ref": "R1", "at": [6, 0], "props": {"ohms": 150}},
+  {"do": "add_symbol", "type": "R", "ref": "R2", "at": [10, -8], "rot": 90, "props": {"ohms": "10k"}},
+  {"do": "add_symbol", "type": "{diode}", "ref": "D1", "at": [24, 12], "rot": 90},
+  {"do": "connect", "a": "R1.2", "b": "Q1.G"},
+  {"do": "connect", "a": "R2.1", "b": "Q1.G"},
+  {"do": "add_label", "net": "SIGNAL", "at": [0, 0], "to": "R1.1"},
+  {"do": "add_label", "net": "GND", "at": [10, -14], "to": "R2.2"},
+  {"do": "add_label", "net": "GND", "at": [18, -14], "to": "Q1.S"},
+  {"do": "add_label", "net": "MOTOR-", "at": [30, 5], "to": "Q1.D"},
+  {"do": "connect", "a": "D1.A", "b": "Q1.D"},
+  {"do": "add_label", "net": "MOTOR+", "at": [24, 20], "to": "D1.K", "kind": "power"},
+  {"do": "arrange"}
+ ],
+ "ends": {"SIGNAL": "the pin that switches it", "MOTOR+": "the motor's plus and its supply", "MOTOR-": "the motor's minus", "GND": "ground, shared by the supply and the board"},
+ "bench": [
+  {"do": "add_symbol", "type": "SUPPLY", "ref": "PS1", "at": [-16, 0], "props": {"volts": "=volts", "amps_max": 6}},
+  {"do": "add_symbol", "type": "SUPPLY", "ref": "PS2", "at": [-10, 0], "props": {"volts": "=v_signal", "amps_max": 0.5}},
+  {"do": "add_symbol", "type": "L", "ref": "LM", "at": [40, 14], "rot": 90, "props": {"henries": "1m", "amps_max": 10, "dcr": 0.001}},
+  {"do": "add_symbol", "type": "R", "ref": "RM", "at": [40, 6], "rot": 90, "props": {"ohms": "=volts/amps", "watts": "=volts*amps*2"}},
+  {"do": "add_label", "net": "MOTOR+", "at": [-16, 8], "to": "PS1.+", "kind": "power"},
+  {"do": "add_label", "net": "GND", "at": [-16, -8], "to": "PS1.-"},
+  {"do": "add_label", "net": "SIGNAL", "at": [-10, 8], "to": "PS2.+"},
+  {"do": "add_label", "net": "GND", "at": [-10, -8], "to": "PS2.-"},
+  {"do": "add_label", "net": "MOTOR+", "at": [40, 22], "to": "LM.1", "kind": "power"},
+  {"do": "connect", "a": "LM.2", "b": "RM.1"},
+  {"do": "add_label", "net": "MOTOR-", "at": [40, 0], "to": "RM.2"}
+ ],
+ "checks": [
+  {"says": "with the pin high the motor gets all but 3 % of its supply", "expect": "V('MOTOR+','MOTOR-') > 0.97*volts"},
+  {"says": "with the pin low nothing flows", "with": [{"do": "set_props", "ref": "PS2", "props": {"volts": 0.001}}], "expect": "I('RM') < 0.0001"},
+  {
+   "says": "when it switches off, a 1 mH coil lifts the transistor no more than 1.5 V above the supply",
+   "simulate": {"seconds": 0.02, "start": "settled", "drive": {"PS2": [[0, "=v_signal"], [0.01, 0]]}},
+   "expect": "highest('V(MOTOR-)') < volts + 1.5"
+  }
+ ],
+ "tried": [{"v_signal": 3.3, "switch": "NMOS", "amps": 3}, {"switch": "NMOS", "volts": 24}],
+ "source": [
+  {"for": "flyback diode, gate resistor and pull-down", "where": "Horowitz and Hill, The Art of Electronics, 3rd edition, chapter 3, MOSFETs as power switches"},
+  {"for": "opens fully at 5 V, 55 V, 47 A", "where": "Infineon, IRLZ44N datasheet"},
+  {"for": "opens at 2.5 V, 30 V, 5.8 A", "where": "Alpha & Omega, AO3400A datasheet"}
+ ]
+}

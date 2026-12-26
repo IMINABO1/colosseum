@@ -1,11 +1,15 @@
 """Takes the person to something: opens a tab that shows it if none does, zooms in, and clears what is in the way."""
 from __future__ import annotations
 
+import math
 import time
+from pathlib import Path
 
 import bpy
+import gpu
+import numpy as np
 from bpy.props import EnumProperty, StringProperty
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 from .. import view
 from . import motion, scene
@@ -144,9 +148,72 @@ def follow():
         if want.get("view") == "simulation":
             S.latest()
             view.answer(root, want["at"], motion.show(*want["tags"]))
+        elif want.get("view") in ("photo", "drawn"):
+            try:
+                did = photo(Path(want["to"])) if want["view"] == "photo" else drawn(Path(want["to"]), want["angle"], want["size"])
+            except (RuntimeError, ReferenceError, OSError) as e:
+                did = f"No picture: {e}"
+            view.answer(root, want["at"], did)
         elif want.get("view") in TAB:
             S.latest()      # it means the design as it is now
             go(want["tags"], want["view"], lambda did: view.answer(root, want["at"], did))
+
+
+def photo(to: Path) -> str:
+    """The person's own views of the design, exactly as they are on the screen, without the chat."""
+    win = bpy.context.window or bpy.context.window_manager.windows[0]
+    if win.width < 50 or win.height < 50:
+        return "No picture: the window is closed to the taskbar."
+    made = []
+    for area in win.screen.areas:
+        what = "model" if area.type == "VIEW_3D" else VIEW_OF.get(area.spaces.active.tree_type) if area.type == "NODE_EDITOR" else None
+        if what is None or what == "chat" or area.width < 80 or area.height < 80:
+            continue
+        f = to / f"{time.time_ns()}.png"
+        with bpy.context.temp_override(window=win, area=area, region=next(r for r in area.regions if r.type == "WINDOW")):
+            bpy.ops.screen.screenshot_area(filepath=str(f), check_existing=False)
+        made.append(f"The {what}. Picture: {f}")
+    return "\n".join(made) or "No picture: no view of the design is open."
+
+
+def drawn(to: Path, angle: str, size: list) -> str:
+    """The model from one side, drawn by the app itself in the person's style, without moving their view."""
+    from ..draw.model_image import ANGLES
+    win = bpy.context.window or bpy.context.window_manager.windows[0]
+    area = next((a for s in (win.screen, *bpy.data.screens) for a in s.areas if a.type == "VIEW_3D"), None)
+    obs = [o for o in scene.collection().objects if o.visible_get()]
+    if area is None or not obs or S.opts.explode > 0 or S.looking or scene.posed():
+        return "No picture: the 3D view shows something else than the design as it is now."
+    az, el = (math.radians(a) for a in ANGLES[angle])
+    eye = Vector((math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)))
+    turn = eye.to_track_quat("Z", "Y").to_matrix()
+    pts = [turn.transposed() @ (o.matrix_world @ Vector(c)) for o in obs for c in o.bound_box]
+    lo, hi = (Vector([f(p[i] for p in pts) for i in range(3)]) for f in (min, max))
+    w, h = size
+    half = max((hi.x - lo.x) / 2, (hi.y - lo.y) / 2 * w / h) * 1.06 + 1e-3
+    middle, deep = (lo + hi) / 2, (hi.z - lo.z) + 10
+    v = Matrix.Translation(turn @ Vector((middle.x, middle.y, hi.z + deep))) @ turn.to_4x4()
+    near, far = 1., 2 * deep + (hi.z - lo.z)
+    p = Matrix(((1 / half, 0, 0, 0), (0, w / h / half, 0, 0), (0, 0, -2 / (far - near), -(far + near) / (far - near)), (0, 0, 0, 1)))
+    sp, region = area.spaces.active, next(r for r in area.regions if r.type == "WINDOW")
+    off = gpu.types.GPUOffScreen(w, h)
+    try:
+        off.draw_view3d(bpy.context.scene, bpy.context.view_layer, sp, region, v.inverted(), p, do_color_management=True)
+        with off.bind():
+            with gpu.matrix.push_pop(), gpu.matrix.push_pop_projection():
+                gpu.matrix.load_matrix(v.inverted())
+                gpu.matrix.load_projection_matrix(p)
+                scene.outline((w, h), S.opts.style3d)
+            got = gpu.state.active_framebuffer_get().read_color(0, 0, w, h, 4, 0, "UBYTE")
+        got.dimensions = w * h * 4
+    finally:
+        off.free()
+    rgb = np.array(got, np.uint8).reshape(h, w, 4)[::-1, :, :3]
+    from PIL import Image
+    to.mkdir(parents=True, exist_ok=True)
+    f = to / f"{time.time_ns()}.png"
+    Image.fromarray(rgb).save(f)
+    return f"Drawn. Picture: {f}"
 
 
 class ATLAS_OT_look(bpy.types.Operator):

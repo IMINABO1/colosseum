@@ -1,0 +1,101 @@
+{
+ "format": 1,
+ "name": "slide_rail",
+ "title": "Dovetail slide",
+ "kind": "mechanism",
+ "does": ["let a part slide in a straight line", "linear guide, slide rail, drawer", "adjust a position along a rail"],
+ "about": "The rail is wider at its top than the opening of the slide, so it can only move along the rail. A little dry PTFE spray helps; nylon on another plastic runs best. Print rail and slide standing on their ends for smooth faces. It has no stops: put a screw in each end.",
+ "avoid": "fast or heavy movement all day: use steel rods with ball bearings there.",
+ "params": {
+  "length": {"value": 100, "least": 50, "most": 250, "unit": "mm", "what": "of the rail"},
+  "slide": {"value": 35, "least": 20, "most": 80, "unit": "mm", "what": "length of the slide"},
+  "top": {"value": 20, "least": 12, "most": 50, "unit": "mm", "what": "width of the rail's top"},
+  "play": {"value": 0.25, "least": 0.1, "most": 0.5, "unit": "mm", "what": "on each side"},
+  "t": {"value": 4, "least": 3, "most": 10, "unit": "mm", "what": "over the rail"},
+  "pull_n": {"value": 50, "least": 1, "most": 100, "unit": "N", "what": "lifting the slide; used for the check"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"high": "=5", "neck": "=top - 5", "hooks": "=(top - neck)/2 - play"},
+ "needs": [
+  {"expect": "length >= slide + 10", "else": "the rail is hardly longer than the slide"},
+  {"expect": "slide >= top", "else": "a slide shorter than it is wide jams when it is pushed off centre; make it longer"}
+ ],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "rail",
+   "title": "Dovetail rail",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "foot", "type": "box", "size": ["=top + 12", "=length", 4], "at": [0, 0, 0]},
+    {
+     "id": "tail",
+     "type": "sketch",
+     "plane": "XZ",
+     "shapes": [{"polygon": [["=-neck/2", 3.9], ["=neck/2", 3.9], ["=neck/2", 5], ["=top/2", "=5 + high"], ["=-top/2", "=5 + high"], ["=-neck/2", 5]]}]
+    },
+    {"id": "way", "type": "extrude", "sketch": "tail", "distance": "=length", "both": true},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]},
+    {"id": "line_at", "type": "connector", "name": "line", "origin": [0, 0, 5], "z": [0, 1, 0]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "carriage",
+   "title": "Slide",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "block", "type": "box", "size": ["=top + 12", "=slide", "=high + 4.4 + t"], "at": [0, 0, "=-0.6"]},
+    {
+     "id": "tail",
+     "type": "sketch",
+     "plane": "XZ",
+     "shapes": [
+      {
+       "polygon": [
+        ["=-neck/2 - play", -2],
+        ["=neck/2 + play", -2],
+        ["=neck/2 + play", "=-play"],
+        ["=top/2 + play", "=high - play"],
+        ["=top/2 + play", "=high + play"],
+        ["=-top/2 - play", "=high + play"],
+        ["=-top/2 - play", "=high - play"],
+        ["=-neck/2 - play", "=-play"]
+       ]
+      }
+     ]
+    },
+    {"id": "slot", "type": "extrude", "sketch": "tail", "distance": "=2*slide", "both": true, "op": "cut"},
+    {"id": "line_at", "type": "connector", "name": "line", "origin": [0, 0, 0], "z": [0, 1, 0]},
+    {"id": "top_at", "type": "connector", "name": "top", "origin": [0, 0, "=high + 3.8 + t"], "z": [0, 0, 1]}
+   ]
+  },
+  {"do": "add_component", "part": "rail", "id": "rail", "ground": true},
+  {"do": "add_component", "part": "carriage", "id": "carriage"},
+  {"do": "add_joint", "a": "rail.line", "b": "carriage.line", "type": "slider", "id": "slide", "flush": true, "limits": ["=-(length - slide)/2", "=(length - slide)/2"]}
+ ],
+ "ends": {"rail.under": "the fixed part", "carriage.top": "what slides"},
+ "checks": [
+  {"says": "can't lift off: the rail reaches {hooks} mm under the slide on both sides", "expect": "hooks > 1"},
+  {
+   "says": "moves over the whole rail when driven, {length} mm long",
+   "move": {"seconds": 1, "show": ["slide"], "drive": {"slide": [[0, "=-(length - slide)/2"], [0.9, "=(length - slide)/2"]]}},
+   "expect": "abs(end('slide') - (length - slide)/2) < 1"
+  },
+  {
+   "says": "takes {pull_n} N of lifting with at least twice the strength it needs",
+   "load": {
+    "on": "carriage",
+    "held": [{"box": [["=-top/4", "=-slide/2", "=high + 3.8 + t"], ["=top/4", "=slide/2", "=high + 3.8 + t"]]}],
+    "push": [
+     {"box": [["=neck/2 + play", "=-slide/2", "=0.2"], ["=top/2 + play", "=slide/2", "=high"]], "force": [0, 0, "=-pull_n/2"]},
+     {"box": [["=-top/2 - play", "=-slide/2", "=0.2"], ["=-neck/2 - play", "=slide/2", "=high"]], "force": [0, 0, "=-pull_n/2"]}
+    ]
+   },
+   "expect": "margin() > 2"
+  }
+ ],
+ "source": [{"for": "a slide longer than it is wide doesn't jam", "where": "Slocum, Precision Machine Design (Saint-Venant's principle for guides)"}]
+}

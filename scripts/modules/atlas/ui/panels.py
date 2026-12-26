@@ -12,6 +12,7 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 
 from .. import view
 from ..doc import CommandError
+from ..elec import programs
 from ..elec.library import fmt, parse_value
 from ..mech import motion as mechanics
 from ..mech.commands import _members
@@ -62,7 +63,7 @@ class AtlasSettings(bpy.types.PropertyGroup):
     ansi: BoolProperty(name="Zigzag resistors", description="ANSI symbols instead of IEC", update=_touch)
     show_flow: BoolProperty(name="Current", description="Show charge moving where current really flows", default=True, update=_touch)
     show_values: BoolProperty(name="Values", description="Show solved voltages and currents", default=True, update=_touch)
-    layer_view: EnumProperty(name="Copper", update=_touch, items=[("both", "Both", ""), ("top", "Top", ""), ("bottom", "Bottom", "")])
+    layer_view: EnumProperty(name="Copper", update=_touch, items=[("both", "All", ""), ("top", "Top", ""), *((f"in{k}", f"Inner {k}", "") for k in range(1, 5)), ("bottom", "Bottom", "")])
     track_width: FloatProperty(name="Track", default=.3, min=.1, max=10, precision=2)
     style3d: EnumProperty(name="Look", items=scene.STYLES, update=_style)
     explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=_explode, description="Pull the assembly apart the way it really comes apart")
@@ -169,7 +170,7 @@ def refill():
                         if "value" in q:
                             add("feat", f"{q['type'].replace('_', ' ').capitalize()}  {' '.join(x for x in q['of'] if x != 'o')}", f"feature:{c['part']}:{f['id']}", f"constraints.{i}.value", q["value"], "°" if q["type"] == "angle" else "mm")
                 else:
-                    for path, v in _leaves("", {k: v for k, v in f.items() if k not in ("id", "type")}):
+                    for path, v in _leaves("", {} if f["type"] == "step" else {k: v for k, v in f.items() if k not in ("id", "type")}):
                         head, _, tail = path.rpartition(".")
                         lab = f"{head.replace('.', ' ')} {XYZ.get(tail, tail)}".strip() if head else path
                         add("feat", lab.replace("_", " ").capitalize(), f"feature:{c['part']}:{f['id']}", path, v)
@@ -358,6 +359,8 @@ class SelectionPanel(Side):
             rows(la, "sel")
             if view_of(context) != "board" and d["pcb"].get("outline") and key not in d["pcb"].get("placement", {}):
                 la.operator("atlas.to_board", icon="MESH_GRID").ref = key
+            if dev and programs.board_of(dev):
+                la.operator("atlas.program", text="Program" if key in programs.of(d) else "Write a program", icon="TEXT").ref = key
             if dev and dev.source:
                 la.operator("wm.url_open", text="Datasheet", icon="URL").url = dev.source
         elif kind == "component" and key in d["assembly"]["components"]:
@@ -719,7 +722,7 @@ class ATLAS_OT_simulate(bpy.types.Operator):
         return {"FINISHED"}
 
 
-SCREEN = {"elec": "Schematic", "board": "Board", "mech": "Model", "chip": "Chip", "sim": motion.TAB}
+SCREEN = {"elec": "Schematic", "board": "Board", "mech": "Model", "chip": "Chip", "code": "Schematic", "sim": motion.TAB}
 
 
 class ATLAS_OT_show_finding(bpy.types.Operator):

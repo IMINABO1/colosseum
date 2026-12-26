@@ -1,0 +1,35 @@
+{
+ "format": 1,
+ "name": "led_indicator",
+ "title": "LED on a pin",
+ "kind": "circuit",
+ "does": ["light an LED from an Arduino pin", "status light, indicator lamp", "resistor for an LED"],
+ "about": "The resistor takes the voltage the LED doesn't and so sets the current: R = (V − Vf) / I. A few mA is bright enough for an indicator. High turns it on.",
+ "avoid": "more than about 15 mA from one pin, or strips and lamps; switch those with motor_switch.",
+ "params": {
+  "volts": {"value": 5, "least": 3.3, "most": 24, "unit": "V", "what": "the pin's high level, or a supply"},
+  "milliamps": {"value": 5, "least": 1, "most": 15, "unit": "mA", "what": "through the LED"},
+  "led": {"value": "LED_RED", "what": "LED is green", "choices": {"LED_RED": {"vf": 1.9}, "LED": {"vf": 2.1}, "LED_BLUE": {"vf": 3.1}}}
+ },
+ "let": {"ohms": "=e12((volts - vf)/milliamps*1000)", "watts": "=max(0.125, 2.2*(volts - vf)**2/ohms)", "expected": "=(volts - vf)/ohms*1000"},
+ "needs": [{"expect": "volts >= vf + 1", "else": "the LED needs almost all of that voltage, so its current can't be set with a resistor; use a higher voltage or a red LED"}],
+ "commands": [
+  {"do": "add_symbol", "type": "R", "ref": "R1", "at": [6, 0], "props": {"ohms": "=ohms", "watts": "=watts"}},
+  {"do": "add_symbol", "type": "{led}", "ref": "D1", "at": [16, 0]},
+  {"do": "connect", "a": "R1.2", "b": "D1.A"},
+  {"do": "add_label", "net": "SIGNAL", "at": [0, 0], "to": "R1.1"},
+  {"do": "add_label", "net": "GND", "at": [22, -4], "to": "D1.K"},
+  {"do": "arrange"}
+ ],
+ "ends": {"SIGNAL": "the pin or supply that lights it", "GND": "ground"},
+ "bench": [
+  {"do": "add_symbol", "type": "SUPPLY", "ref": "PS1", "at": [-12, 0], "props": {"volts": "=volts", "amps_max": 0.5}},
+  {"do": "connect", "a": "PS1.+", "b": "R1.1"},
+  {"do": "add_label", "net": "GND", "at": [-12, -12], "to": "PS1.-"}
+ ],
+ "checks": [
+  {"says": "with a standard resistor of {ohms} Ω about {milliamps} mA flows, within 20 %", "expect": "abs(I('D1')*1000/milliamps - 1) < 0.2"},
+  {"says": "the resistor carries less than half of its rating", "expect": "P('R1') < 0.5*watts"}
+ ],
+ "source": [{"for": "series resistor", "where": "Horowitz and Hill, The Art of Electronics, 3rd edition, chapter 2"}]
+}

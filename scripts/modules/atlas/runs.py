@@ -48,7 +48,7 @@ def keep(root, data: dict, result: dict, ask: dict | None = None) -> int:
         ask = {k: result[k] for k in SETUP[kind]} if kind in SETUP else result.get("ask") or {}
     ask = _asked(kind, ask)
     name = next((k for k, m in moves.load(root).items() if alike(kind, m["ask"], ask)), "") if kind == "motion" else ""
-    more = {"data": data, **{k: result[k] for k in ("at", "frames", "joints", "signals") if k in result}}
+    more = {"data": data, **{k: result[k] for k in ("at", "frames", "joints", "signals", "told", "pieces", "floor") if k in result}}
     facts = {"time": time.time(), "kind": kind, "name": name, "title": result.get("title", ""), "ask": ask, "print": _fingerprint(data, kind),
              "tree": Versions(Path(root)).tree(_files(data)), **{k: result.get(k) for k in ("show", "x", "seconds", "low", "high", "traces", "table", "over", "notes")}}
     folder = _folder(root)
@@ -59,6 +59,18 @@ def keep(root, data: dict, result: dict, ask: dict | None = None) -> int:
         _write(folder / f"{n:05d}.json", json.dumps({"run": n, **facts}).encode())
         _tidy(root, data)
     return n
+
+
+def adopt(root, other, n: int) -> int:
+    """Take a run over from another folder. Returns its number here."""
+    a, b = _folder(other) / f"{n:05d}.json", _folder(root)
+    r, more = json.loads(a.read_text(encoding="utf-8")), (_folder(other) / f"{n:05d}.more.gz").read_bytes()
+    b.mkdir(parents=True, exist_ok=True)
+    with locked(b / "lock"):
+        new = max(_numbers(root), default=0) + 1
+        _write(b / f"{new:05d}.more.gz", more)
+        _write(b / f"{new:05d}.json", json.dumps({**r, "run": new}).encode())
+    return new
 
 
 def _tidy(root, data: dict):
@@ -361,6 +373,8 @@ class Reader:
                 raise CommandError(f"{text} means {len(pairs)} pairs of parts; name two parts")
             return Gap(text, at, [_Pair(self.model.components[x], self.model.components[y], self._pose(x), self._pose(y)) for x, y in pairs])
         if what not in MOVES or len(inside) != 1:
+            if self.more.get("signals"):
+                return self._signal(text)
             raise CommandError(f"{text!r} can't be read; use a joint that moves, gap(a, b), distance(a, b) or {', '.join(f'{k}(part)' for k in MOVES)}")
         c = self._parts(inside[0])[0]
         T, t = self._pose(c), np.asarray(at, float)
@@ -413,7 +427,20 @@ class Reader:
 
     # the circuit
 
+    def _told(self, ref: str, word: str) -> Line:
+        """A number that a program prints after a word, as in "speed: 12.5", from each time it did to the next."""
+        lines = (self.more.get("told") or {}).get(ref)
+        if not lines:
+            raise CommandError(f"{ref} printed nothing in run {self.facts['run']}")
+        rows = [(t, float(m[1])) for t, text in lines if (m := re.search(rf"(?<![\w.]){re.escape(word)}\s*[:=]?\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", text))]
+        if not rows:
+            raise CommandError(f"{ref} never printed a number after {word!r}; it printed lines such as {lines[-1][1]!r}")
+        x, y = np.array(rows).T
+        return Line(f"told({ref}, {word})", "", np.append(np.repeat(x, 2)[1:], self.facts["seconds"]), np.repeat(y, 2))
+
     def _signal(self, text: str) -> Line:
+        if m := re.fullmatch(r"told\s*\(\s*(\w+)\s*,(.+)\)", text):
+            return self._told(m[1], m[2].strip().strip("'\""))
         m = re.fullmatch(r"([VIP])\s*\((.+)\)", text, re.I)
         what, inside = (m[1].upper(), [s.strip().strip("'\"") for s in m[2].split(",")]) if m else ("V", [text])
         dev = self.ckt.devices.get(inside[0])

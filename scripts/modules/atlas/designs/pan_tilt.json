@@ -1,0 +1,123 @@
+{
+ "format": 1,
+ "name": "pan_tilt",
+ "title": "Pan and tilt head",
+ "kind": "mechanism",
+ "does": ["point a camera or sensor in any direction", "turn and tilt something with two servos", "turret, camera head, solar tracker"],
+ "about": "The fork turns on the base's post and the plate tilts between its arms on two pins. The lower the middle of the weight sits above the tilt axis, the less the servo has to hold. Drive pan and tilt with a hobby servo each; an SG90 gives 0.18 N·m at 4.8 V. For a head that turns on and on, use a slip ring.",
+ "avoid": "heavy cameras: with more than about 300 g use ball bearings and larger servos.",
+ "params": {
+  "wide": {"value": 50, "least": 36, "most": 100, "unit": "mm", "what": "between the arms"},
+  "deep": {"value": 36, "least": 20, "most": 60, "unit": "mm", "what": "of the plate"},
+  "tilt": {"value": 45, "least": 10, "most": 60, "unit": "°", "what": "each way"},
+  "payload_g": {"value": 100, "least": 5, "most": 300, "unit": "g", "what": "what it carries; used for the check"},
+  "servo_nm": {"value": 0.18, "least": 0.1, "most": 2, "unit": "N·m", "what": "what each servo gives"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"axis_h": "=6 + 8 + deep/2 + 4"},
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "base",
+   "title": "Base",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "foot", "type": "cylinder", "d": "=wide + 16", "h": 8},
+    {"id": "post", "type": "cylinder", "d": 12, "h": 9, "at": [0, 0, 8]},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "fork",
+   "title": "Turning fork",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "disc", "type": "cylinder", "d": "=wide + 14", "h": 6},
+    {"id": "bore", "type": "hole", "face": ">Z", "at": [[0, 0]], "size": 12.3},
+    {"id": "arm_1", "type": "box", "size": [5, 16, "=axis_h + 8"], "at": ["=-(wide/2 + 3)", 0, 0]},
+    {"id": "arm_2", "type": "box", "size": [5, 16, "=axis_h + 8"], "at": ["=(wide/2 + 3)", 0, 0]},
+    {"id": "pivot", "type": "hole", "face": ">X", "at": [[0, "=axis_h"]], "size": 5.3},
+    {"id": "middle_at", "type": "connector", "name": "middle", "origin": [0, 0, "=axis_h"], "z": [1, 0, 0], "kind": "hole", "d": 5.3}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "cradle",
+   "title": "Tilting plate",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "plate", "type": "box", "size": ["=wide - 1", "=deep", 4], "at": [0, 0, -8]},
+    {"id": "ear_1", "type": "box", "size": [6, 12, 14], "at": ["=-(wide/2 - 3.5)", 0, -8]},
+    {"id": "ear_2", "type": "box", "size": [6, 12, 14], "at": ["=(wide/2 - 3.5)", 0, -8]},
+    {"id": "pivot", "type": "hole", "face": ">X", "at": [[0, 0]], "size": 5.1},
+    {"id": "middle_at", "type": "connector", "name": "middle", "origin": [0, 0, 0], "z": [1, 0, 0], "kind": "shaft", "d": 5},
+    {"id": "top_at", "type": "connector", "name": "top", "origin": [0, 0, -4], "z": [0, 0, 1]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "pin",
+   "title": "Pivot pin",
+   "material": "steel",
+   "process": "machined",
+   "features": [{"id": "bar", "type": "cylinder", "d": 5, "h": 11.5, "at": [0, 0, 0], "axis": "X"}]
+  },
+  {"do": "add_component", "part": "base", "id": "base", "ground": true},
+  {"do": "add_component", "part": "fork", "id": "fork"},
+  {"do": "add_component", "part": "cradle", "id": "cradle"},
+  {"do": "add_component", "part": "pin", "id": "pin_1"},
+  {"do": "add_component", "part": "pin", "id": "pin_2"},
+  {
+   "do": "add_joint",
+   "a": "base.post.top",
+   "b": "fork.bore.1",
+   "type": "revolute",
+   "id": "pan",
+   "flush": true,
+   "offset": -3,
+   "limits": [-90, 90],
+   "torque_nm": "=servo_nm"
+  },
+  {"do": "add_joint", "a": "fork.middle", "b": "cradle.middle", "type": "revolute", "id": "tilt", "flush": true, "limits": ["=-tilt", "=tilt"], "torque_nm": "=servo_nm"},
+  {
+   "do": "add_feature",
+   "part": "cradle",
+   "feature": {"id": "pin_1_at", "type": "connector", "name": "pin_1", "origin": ["=wide/2 - 6", 0, 0], "z": [1, 0, 0], "kind": "hole", "d": 5.1}
+  },
+  {
+   "do": "add_feature",
+   "part": "cradle",
+   "feature": {"id": "pin_2_at", "type": "connector", "name": "pin_2", "origin": ["=6 - wide/2", 0, 0], "z": [-1, 0, 0], "kind": "hole", "d": 5.1}
+  },
+  {"do": "add_joint", "a": "cradle.pin_1", "b": "pin_1.bar.bottom", "type": "rigid"},
+  {"do": "add_joint", "a": "cradle.pin_2", "b": "pin_2.bar.bottom", "type": "rigid"}
+ ],
+ "ends": {"base.under": "what it stands on", "cradle.top": "what it points"},
+ "bench": [
+  {
+   "do": "add_part",
+   "name": "payload",
+   "title": "What it carries, for the check",
+   "material": "steel",
+   "process": "machined",
+   "features": [
+    {"id": "block", "type": "box", "size": [20, 16, "=payload_g*1000/7.85/320"], "at": [0, 0, 0]},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {"do": "add_component", "part": "payload", "id": "payload"},
+  {"do": "add_joint", "a": "cradle.top", "b": "payload.under", "type": "rigid"}
+ ],
+ "checks": [
+  {
+   "says": "a servo of {servo_nm} N·m tilts {payload_g} g to {tilt}° and holds it there, and turns it 90°",
+   "move": {"seconds": 2, "show": ["tilt", "pan"], "drive": {"tilt": [[0, 0], [1, "=tilt"]], "pan": [[0, 0], [1, 90]]}},
+   "expect": "abs(end('tilt') - tilt) < 2 and abs(end('pan') - 90) < 2"
+  }
+ ],
+ "source": [{"for": "torque of an SG90", "where": "Tower Pro, SG90 data sheet: 1.8 kgf·cm"}, {"for": "half as much torque again as the weight needs", "where": "Atlas rule M10"}]
+}

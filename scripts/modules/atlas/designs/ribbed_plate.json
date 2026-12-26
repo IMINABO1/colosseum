@@ -1,0 +1,66 @@
+{
+ "format": 1,
+ "name": "ribbed_plate",
+ "title": "Stiff plate with ribs",
+ "kind": "structure",
+ "does": ["make a large flat panel stiff without more material", "light and stiff plate, floor, lid or shelf", "stop a printed plate from bending"],
+ "about": "Material far from the middle does the work in bending, so tall thin ribs beat a thicker plate. Keep ribs up to 10 times as high as they are thick, so they don't buckle. Print it flat, ribs up.",
+ "avoid": "bending across the ribs: it is only as stiff as its skin that way. Add cross ribs, or use a closed box.",
+ "params": {
+  "length": {"value": 150, "least": 60, "most": 300, "unit": "mm", "what": "along the ribs"},
+  "width": {"value": 80, "least": 40, "most": 200, "unit": "mm"},
+  "skin": {"value": 2, "least": 1.2, "most": 5, "unit": "mm"},
+  "rib": {"value": 2, "least": 1.2, "most": 5, "unit": "mm", "what": "thickness of a rib"},
+  "rib_h": {"value": 10, "least": 4, "most": 30, "unit": "mm", "what": "height of the ribs"},
+  "load_n": {"value": 30, "least": 1, "most": 100, "unit": "N", "what": "along a line across the middle; used for the check"},
+  "material": {
+   "value": "PETG",
+   "what": "printed material",
+   "choices": {
+    "PETG": {"E": 1500, "yields": 50, "rho": 1.27},
+    "PLA": {"E": 2300, "yields": 55, "rho": 1.24},
+    "ABS": {"E": 1900, "yields": 40, "rho": 1.04},
+    "nylon": {"E": 1700, "yields": 70, "rho": 1.14}
+   }
+  }
+ },
+ "let": {"solid": "=(skin*width + 5*rib*rib_h)/width"},
+ "needs": [
+  {"expect": "rib_h <= 10*rib", "else": "the ribs are more than 10 times as high as they are thick and could buckle"},
+  {"expect": "width >= 25*rib", "else": "the ribs nearly touch; make them thinner"}
+ ],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "plate",
+   "title": "Ribbed plate",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "skin", "type": "box", "size": ["=length", "=width", "=skin"], "at": [0, 0, 0]},
+    {"id": "rib", "type": "box", "size": ["=length", "=rib", "=rib_h + 0.01"], "at": [0, "=-width/2 + rib/2", "=skin - 0.01"]},
+    {"id": "ribs", "type": "pattern", "of": "rib", "linear": {"dir": [0, 1, 0], "step": "=(width - rib)/4", "count": 5}},
+    {"id": "top", "type": "connector", "name": "flat", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {"do": "add_component", "part": "plate", "id": "plate", "ground": true}
+ ],
+ "ends": {"plate.flat": "the flat side"},
+ "checks": [
+  {
+   "says": "lying on both ends with {load_n} N across its middle, it bends less than a third as far as a flat plate of the same weight, which would be {solid} mm thick",
+   "load": {
+    "on": "plate",
+    "held": [
+     {"box": [["=-length/2", "=-width/2", 0], ["=-length/2 + 0.01", "=width/2", 0]]},
+     {"box": [["=length/2 - 0.01", "=-width/2", 0], ["=length/2", "=width/2", 0]], "only": "yz"}
+    ],
+    "push": [{"box": [[-4, "=-width/2", 0], [4, "=width/2", "=skin"]], "force": [0, 0, "=load_n"]}],
+    "bricks": 9000
+   },
+   "expect": "bends() < load_n*length**3/(48*E*width*solid**3/12)/3 and margin() > 2"
+  }
+ ],
+ "tried": [{"length": 300, "width": 120, "rib_h": 20, "load_n": 50}],
+ "source": [{"for": "bending of a plate strip on two supports", "where": "Young and Budynas, Roark's Formulas for Stress and Strain, table of beams"}]
+}

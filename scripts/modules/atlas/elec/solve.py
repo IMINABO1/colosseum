@@ -462,7 +462,7 @@ class Solver:
             g = 1 / 50
             rail = v[vp] - v[vm] - p.get("head", .02) if e.state == "hi" else p.get("foot", .02)
             drive = 1e5 * (v[ip] - v[im]) if e.state == "lin" else rail
-            top_up = (3, 4, 0.0, self._lag(e, "sourced", max(g * (drive - v[out] + v[vm]), 0.0)))
+            top_up = (3, 4, 0.0, self._lag(e, "sourced", max(g * (min(drive, v[vp] - v[vm]) - v[out] + v[vm]), 0.0)))
             if e.state == "lin":
                 return [(2, 4, g, 0.0), (4, 2, (g * 1e5, 0, 1), 0.0), top_up]
             return [(2, 4, g, -g * rail), top_up]

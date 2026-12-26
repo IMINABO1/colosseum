@@ -1,0 +1,78 @@
+{
+ "format": 1,
+ "name": "hinge",
+ "title": "Hinge with a pin",
+ "kind": "mechanism",
+ "does": ["let a lid or door swing open", "join two parts so they can turn", "hinge, pivot"],
+ "about": "The pin is tight in the outer knuckles and loose in the middle one, so it stays in while the moving leaf turns. A piece of steel rod or a long screw with its head cut off does as a pin. It opens from flat (0°) to folded over (180°).",
+ "avoid": "a door that hangs from one hinge: use two, far apart, with their pins in one line.",
+ "params": {
+  "width": {"value": 40, "least": 24, "most": 120, "unit": "mm", "what": "along the pin"},
+  "leaf": {"value": 20, "least": 12, "most": 60, "unit": "mm", "what": "each leaf"},
+  "pin": {"value": 3, "least": 2, "most": 6, "unit": "mm"},
+  "t": {"value": 3, "least": 2, "most": 6, "unit": "mm"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"knuckle": "=max(pin + 4, 2*t + 1)"},
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "leaf_a",
+   "title": "Hinge leaf, fixed",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "plate", "type": "box", "size": ["=width", "=leaf", "=t"], "at": [0, "=-(knuckle/2 + 0.6 + leaf/2)", 0]},
+    {"id": "web_1", "type": "box", "size": ["=width/3 - 0.3", "=knuckle/2 + 1", "=t"], "at": ["=-(width/3 + 0.15)", "=-(knuckle/4 + 0.5)", 0]},
+    {"id": "roll_1", "type": "cylinder", "d": "=knuckle", "h": "=width/3 - 0.3", "at": ["=-width/2", 0, "=knuckle/2"], "axis": "X"},
+    {"id": "web_2", "type": "box", "size": ["=width/3 - 0.3", "=knuckle/2 + 1", "=t"], "at": ["=(width/3 + 0.15)", "=-(knuckle/4 + 0.5)", 0]},
+    {"id": "roll_2", "type": "cylinder", "d": "=knuckle", "h": "=width/3 - 0.3", "at": ["=width/6 + 0.3", 0, "=knuckle/2"], "axis": "X"},
+    {"id": "bore", "type": "cylinder", "d": "=pin + 0.1", "h": "=width", "at": ["=-width/2", 0, "=knuckle/2"], "axis": "X", "op": "cut"},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, "=-(knuckle/2 + 0.6 + leaf/2)", 0], "z": [0, 0, -1]},
+    {"id": "middle_at", "type": "connector", "name": "middle", "origin": [0, 0, "=knuckle/2"], "z": [1, 0, 0], "kind": "hole", "d": "=pin + 0.1"}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "leaf_b",
+   "title": "Hinge leaf, moving",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "plate", "type": "box", "size": ["=width", "=leaf", "=t"], "at": [0, "=knuckle/2 + 0.6 + leaf/2", 0]},
+    {"id": "web", "type": "box", "size": ["=width/3 - 0.3", "=knuckle/2 + 1", "=t"], "at": [0, "=knuckle/4 + 0.5", 0]},
+    {"id": "roll", "type": "cylinder", "d": "=knuckle", "h": "=width/3 - 0.3", "at": ["=0.15 - width/6", 0, "=knuckle/2"], "axis": "X"},
+    {"id": "bore", "type": "cylinder", "d": "=pin + 0.4", "h": "=width/3 - 0.3", "at": ["=0.15 - width/6", 0, "=knuckle/2"], "axis": "X", "op": "cut"},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, "=knuckle/2 + 0.6 + leaf/2", 0], "z": [0, 0, -1]},
+    {"id": "middle_at", "type": "connector", "name": "middle", "origin": [0, 0, "=knuckle/2"], "z": [1, 0, 0], "kind": "hole", "d": "=pin + 0.4"}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "pin",
+   "title": "Hinge pin",
+   "material": "steel",
+   "process": "machined",
+   "features": [
+    {"id": "rod", "type": "cylinder", "d": "=pin", "h": "=width", "at": ["=-width/2", 0, 0], "axis": "X"},
+    {"id": "middle_at", "type": "connector", "name": "middle", "origin": [0, 0, 0], "z": [1, 0, 0], "kind": "shaft", "d": "=pin"}
+   ]
+  },
+  {"do": "add_component", "part": "leaf_a", "id": "leaf_a", "ground": true},
+  {"do": "add_component", "part": "pin", "id": "pin"},
+  {"do": "add_component", "part": "leaf_b", "id": "leaf_b"},
+  {"do": "add_joint", "a": "leaf_a.middle", "b": "pin.middle", "type": "rigid", "id": "pin_fit", "flush": true},
+  {"do": "add_joint", "a": "pin.middle", "b": "leaf_b.middle", "type": "revolute", "id": "swing", "flush": true, "limits": [0, 180]}
+ ],
+ "ends": {"leaf_a.under": "the fixed part", "leaf_b.under": "the part that swings"},
+ "checks": [
+  {"says": "turns from 0 to 180° without touching itself, and the leaves then lie {knuckle} mm apart from outside to outside", "expect": "knuckle >= 2*t + 1"},
+  {
+   "says": "let go at 60° it falls flat by its own weight",
+   "with": [{"do": "set_joint", "id": "swing", "changes": {"value": 60}}],
+   "move": {"seconds": 1, "show": ["swing"], "drive": {"swing": "loose"}},
+   "expect": "start('swing') > 59 and abs(end('swing')) < 2"
+  }
+ ],
+ "source": [{"for": "0.1 mm for a tight and 0.4 mm for a loose printed fit", "where": "common practice for filament printers; print a test piece on yours"}]
+}

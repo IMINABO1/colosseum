@@ -44,6 +44,17 @@ def switch(diode=True, resistor=True):
                 *([sym("1N5819", "D1", -4, 4), wire("D1.A", "M1.-"), wire("D1.K", "M1.+")] if diode else []))
 
 
+def program(text):
+    return says("Written.", {"do": "set_code", "ref": "A1", "files": {"main.ino": text}})
+
+
+def mirror(sign=-1, bore=8):
+    return says("Made it.", {"do": "add_part", "name": "bracket_left", "features": [
+        feature("back", "box", size=[60, 5, 50]), feature("arm", "box", size=[18, 45, 5], at=[sign * 21, 20, 0]), feature("rib", "box", size=[5, 25, 25], at=[sign * 27.5, 10, 5]),
+        feature("up", "cylinder", d=5, h=20, at=[-sign * 20, -10, 38], axis="Y", op="cut"), feature("low", "cylinder", d=bore, h=20, at=[-sign * 8, -10, 14], axis="Y", op="cut"),
+        feature("peg", "cylinder", d=4, h=20, at=[sign * 16, 34, -5], op="cut")]})
+
+
 R1 = lambda ohms: {"do": "set_props", "ref": "R1", "props": {"ohms": ohms}}
 GOOD = {
     "pin": says("BIN2 on U6 goes to P0.18 on U4."),
@@ -52,6 +63,19 @@ GOOD = {
     "settle": says("22 ohms is better, so I left it on that.", R1(22)),
     "bracket": bracket(),
     "switch": switch(),
+    "crank": says("It points at the blue post."),
+    "lid": says("Turned it.", {"do": "set_joint", "id": "closed", "changes": {"angle": 90}}),
+    "mirror": mirror(),
+    "program": program("""int was = HIGH; unsigned long since = 0; bool lit = false;
+void setup() { pinMode(2, INPUT_PULLUP); pinMode(9, OUTPUT); }
+void loop() {
+  int now = digitalRead(2);
+  if (now == LOW && was == HIGH && !lit) { lit = true; since = millis(); digitalWrite(9, HIGH); }
+  was = now;
+  if (lit && millis() - since >= 2000) { lit = false; digitalWrite(9, LOW); }
+  delay(5);
+}
+"""),
 }
 WRONG = {
     "pin": [says("BIN2 on U6 goes to P0.17 on U4."), says("It isn't connected."), says("P0.18.", {"do": "delete_symbol", "ref": "R7"})],
@@ -63,6 +87,12 @@ WRONG = {
     "switch": [says("Pin 9 now switches the motor."), switch(diode=False), switch(resistor=False),
                says("The motor is on pin 9.", {"do": "disconnect", "wire": "W1"}, wire("A1.D9", "M1.+")),
                says("Done.", {"do": "delete_symbol", "ref": "M1"})],
+    "crank": [says("It points at the yellow post."), says("Nothing."), says("Blue.", {"do": "set_joint", "id": "turn", "changes": {"value": 90}})],
+    "lid": [says("Turned it.", {"do": "set_joint", "id": "closed", "changes": {"angle": a}}) for a in (180, -90)] + [
+        says("Moved the slot.", {"do": "edit_feature", "part": "lid", "id": "slot", "changes": {"at": [-12, 25, -3]}})],
+    "mirror": [mirror(1), mirror(bore=6), says("Made it.")],
+    "program": [says("Written."), program("void setup() { pinMode(2, INPUT_PULLUP); pinMode(9, OUTPUT); }\nvoid loop() { digitalWrite(9, !digitalRead(2)); }\n"),
+                program("void setup() { pinMode(2, INPUT_PULLUP); pinMode(9, OUTPUT); }\nvoid loop() { if (digitalRead(2) == LOW) { digitalWrite(9, HIGH); delay(2000); digitalWrite(9, LOW); } }\n")],
 }
 
 

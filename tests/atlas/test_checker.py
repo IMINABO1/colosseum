@@ -13,7 +13,7 @@ EXAMPLE = Path(checker.__file__).parent / "examples" / "nightlight"
 
 def test_same_answers_as_in_one_process_and_again_after_it_ends():
     d, c, told = Design(EXAMPLE), checker.Checker(), []
-    want = check(d, ("mech", "chip"))
+    want = check(d, ("mech", "chip", "code"))
     try:
         got = c.run(sys.executable, d.data, told.append)
         assert [(f.key, f.severity, f.message) for f in got.findings] == [(f.key, f.severity, f.message) for f in want.findings]

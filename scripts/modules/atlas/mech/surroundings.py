@@ -89,6 +89,8 @@ def fingerprint(data: dict) -> str:
     """Changes whenever something that could change how the assembly moves does."""
     core = {k: data.get(k) for k in ("params", "parts", "assembly", "surroundings")}
     core["assembly"] = {k: v for k, v in core["assembly"].items() if k != "groups"}
+    if any(j.get("wired") for j in core["assembly"]["joints"].values()) or any(c.get("carries") for c in core["assembly"]["components"].values()):
+        core.update(circuit=data["circuit"], code=data.get("code"))
     if any(p.get("library") == "pcb" for p in data["parts"].values()):
         core["pcb"] = data["pcb"]
     return hashlib.sha1(json.dumps(core, sort_keys=True, default=str).encode()).hexdigest()[:16]

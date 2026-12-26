@@ -12,6 +12,7 @@ build/bin/5.2/python/bin/python.exe tests/atlas/jobs/test_jobs.py               
 build/bin/5.2/python/bin/python.exe tests/atlas/jobs/run.py --label now --out now.json # all jobs with Claude
 ```
 
+- **Which model is best:** `run.py --list-models` shows what your sign-ins offer, and `run.py --models claude:opus,claude:sonnet,codex:default --repeat 3 --out models.json` gives each of them the same jobs and prints a table by skill: CAD, circuits, sense of space, and code. Each skill counts the same in the overall score. `--skill space` runs one kind, `--rank models.json` shows the table again. It makes many long requests, so begin with one skill.
 - **Options:** `--jobs delay,gap`, `--provider codex`, `--model`, `--repeat 3`, `--parallel 2`, `--limit 300` (seconds for each job).
 - **An older version:** `git archive COMMIT scripts/modules/atlas | tar -x -C OLD`, then `run.py --source OLD/scripts/modules --label old --out old.json`. The assistant and its tools come from that copy; the grading stays the same. `atlas_provider` and `atlas_server` in the results say which copy each one really was.
 - **Side by side:** `run.py --compare old.json now.json`. One run says little, because a model doesn't do the same thing twice; use `--repeat`.

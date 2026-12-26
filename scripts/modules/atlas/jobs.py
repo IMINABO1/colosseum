@@ -1,0 +1,169 @@
+"""Slow work that goes on by itself, so that the assistant and the chat aren't held up. It outlives both."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from .doc import CommandError, locked
+
+KEEP = 30
+SLOW = ("atlas_simulate", "atlas_motion", "atlas_faults", "atlas_frequency", "atlas_analyse", "atlas_goals", "atlas_designs", "atlas_place", "atlas_stress", "atlas_measured", "atlas_robot", "atlas_harness")
+
+
+def _folder(root) -> Path:
+    return Path(root) / ".atlas" / "jobs"
+
+
+def _write(f: Path, value: dict):
+    tmp = f.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, default=str), encoding="utf-8")
+    for _ in range(50):
+        try:
+            return os.replace(tmp, f)
+        except PermissionError:
+            time.sleep(.02)
+    raise CommandError(f"{f.name} is locked by another program")
+
+
+def _read(f: Path) -> dict | None:
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def every(root) -> list[dict]:
+    """Each job, the oldest first. One whose program is gone without an answer has stopped."""
+    out = []
+    for f in sorted(_folder(root).glob("[0-9]*.json")):
+        if (j := _read(f)) is None:
+            continue
+        if j["state"] == "working" and not _alive(j) and (_read(f) or j)["state"] == "working" and time.time() - j["begun"] > 20:
+            j["state"], j["said"] = "stopped", "It ended without an answer."
+        out.append(j)
+    return out
+
+
+def _alive(j: dict) -> bool:
+    import psutil
+    try:
+        return bool(j.get("pid")) and abs(psutil.Process(j["pid"]).create_time() - j["born"]) < 2
+    except psutil.Error:
+        return False
+
+
+def start(root, tool: str, args: dict, then: str = "", thread: str = "", draft: str = "", python: str | None = None) -> int:
+    """Run one of the slow tools in a program of its own. then: what the assistant means to do with the answer, which also wakes it."""
+    if tool not in SLOW:
+        raise CommandError(f"{tool} can't run in the background; {', '.join(SLOW)} can")
+    folder = _folder(root)
+    folder.mkdir(parents=True, exist_ok=True)
+    with locked(folder / "lock"):
+        n = max((int(f.stem) for f in folder.glob("[0-9]*.json") if f.stem.isdigit()), default=0) + 1
+        _write(folder / f"{n:05d}.json", {"id": n, "tool": tool, "args": args, "then": then, "thread": thread, "draft": draft, "state": "working", "begun": time.time(), "said": "", "told": not then})
+        for old in sorted(folder.glob("[0-9]*.json"))[:-KEEP]:
+            if (_read(old) or {}).get("state") != "working":
+                old.unlink(missing_ok=True)
+    env = {**os.environ, "ATLAS_PROJECT": str(root), "ATLAS_DRAFT": draft, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8"}
+    # The one in between ends at once, so that nothing that closes this program's children finds the real one.
+    go = "import subprocess, sys; subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, creationflags=FLAGS)"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    exe = python or sys.executable
+    for extra in (getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), 0):      # some programs don't let their children out
+        try:
+            subprocess.run([exe, "-c", go.replace("FLAGS", str(flags | extra)), exe, "-m", "atlas.jobs", str(root), str(n)], env=env, creationflags=flags, check=True, timeout=60, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        end = time.time() + 60
+        while time.time() < end and not (_read(folder / f"{n:05d}.json") or {}).get("pid"):      # until then the design mustn't change
+            time.sleep(.05)
+        return n
+    _write(folder / f"{n:05d}.json", {**_read(folder / f"{n:05d}.json"), "state": "failed", "said": "It couldn't be started."})
+    raise CommandError("the work couldn't be started in the background; run the tool itself")
+
+
+def stop(root, n: int) -> str:
+    import psutil
+    j = next((j for j in every(root) if j["id"] == n), None)
+    if j is None:
+        raise CommandError(f"there is no job {n}")
+    if j["state"] != "working":
+        return f"Job {n} has already {'finished' if j['state'] == 'done' else 'ended'}."
+    if _alive(j):
+        p = psutil.Process(j["pid"])
+        for q in [*p.children(recursive=True), p]:
+            try:
+                q.kill()
+            except psutil.Error:
+                pass
+    f = _folder(root) / f"{n:05d}.json"
+    _write(f, {**_read(f), "state": "stopped", "said": "Stopped.", "ended": time.time()})
+    return f"Job {n} is stopped."
+
+
+def news(root, thread: str = "") -> list[dict]:
+    """The jobs of this chat that have ended and whose answer it hasn't had yet."""
+    return [j for j in every(root) if j["state"] != "working" and not j["told"] and j["thread"] in ("", thread)]
+
+
+def told(root, n: int):
+    f = _folder(root) / f"{n:05d}.json"
+    if (j := _read(f)) and not j["told"]:
+        _write(f, {**j, "told": True})
+
+
+def words(j: dict) -> str:
+    """What the assistant is woken with."""
+    return f"[Background work, not a message from the person] {line(j)}.\n{j['said'][:12000]}\n\nWhat you meant to do with it: {j['then']}"
+
+
+TITLES = {"atlas_simulate": "the circuit's simulation", "atlas_motion": "the movement's simulation", "atlas_faults": "the fault tests", "atlas_frequency": "the frequency test", "atlas_analyse": "the circuit's analysis",
+          "atlas_place": "placing the parts", "atlas_harness": "laying the wires",
+          "atlas_measured": "fitting the simulation to the measurement", "atlas_robot": "writing the robot's files"}
+
+
+def title(j: dict) -> str:
+    what = TITLES.get(j["tool"], j["tool"].removeprefix("atlas_").replace("_", " "))
+    return what[0].upper() + what[1:]
+
+
+def lasted(j: dict) -> str:
+    took = (j.get("ended") or time.time()) - j["begun"]
+    return f"{took:.0f} s" if took < 120 else f"{took / 60:.0f} min" if took < 7200 else f"{took / 3600:.1f} h"
+
+
+def line(j: dict) -> str:
+    much = lasted(j)
+    args = json.dumps(j["args"], ensure_ascii=False)
+    return f"Job {j['id']}, {j['tool'].removeprefix('atlas_')} {args[:160]}{'…' * (len(args) > 160)}" + (f" in the scratch copy {j['draft']}" if j.get("draft") else "") + ": " + \
+        {"working": f"still working, for {much} so far", "done": f"finished after {much}", "failed": f"failed after {much}", "stopped": "stopped"}[j["state"]]
+
+
+def main(root: str, n: int):
+    """Work out one job. Once its program has said who it is, it has read the design, so later changes don't matter to it."""
+    import psutil
+    f, me = _folder(root) / f"{n:05d}.json", psutil.Process()
+    from .agent import server
+    d = server.design()
+    server.design = lambda: d
+    j = {**_read(f), "pid": me.pid, "born": me.create_time()}
+    _write(f, j)
+    try:
+        out = getattr(server, j["tool"])(**j["args"])
+        text = out if isinstance(out, str) else "\n".join(x for x in out if isinstance(x, str))
+        end = {"state": "done", "said": text}
+    except Exception as e:
+        if not isinstance(e, ValueError) and type(e).__name__ != "ToolError":
+            traceback.print_exc()
+        end = {"state": "failed", "said": str(e) or type(e).__name__}
+    if (_read(f) or j)["state"] == "working":
+        _write(f, {**j, **end, "ended": time.time()})
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], int(sys.argv[2]))

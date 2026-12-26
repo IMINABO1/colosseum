@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import math
 import operator as op
+from functools import lru_cache
 
 OPS = {ast.Add: op.add, ast.Sub: op.sub, ast.Mult: op.mul, ast.Div: op.truediv, ast.Pow: op.pow, ast.Mod: op.mod,
        ast.USub: op.neg, ast.UAdd: op.pos, ast.Not: op.not_,
@@ -16,6 +17,7 @@ class ExprError(ValueError):
     pass
 
 
+@lru_cache(512)
 def _parsed(text: str) -> ast.AST:
     try:
         return ast.parse(text.strip(), mode="eval")

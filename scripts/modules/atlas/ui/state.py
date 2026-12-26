@@ -15,7 +15,7 @@ from pathlib import Path
 
 import bpy
 
-from .. import view
+from .. import reuse, view  # noqa: F401
 from ..checker import Checker
 from ..doc import FILE, CommandError, Design, OldVersion
 from ..elec import analyses, arrange, board, circuit, spice  # noqa: F401
@@ -371,8 +371,10 @@ class State:
         from . import chips, motion, pad
         fragments, playing = motion.on_screen()
         old = f"They are looking at version {self.looking.number} of {len(self.now.versions.log())} from History ({self.looking.title}), not at the design as it is now, which is what you read and change." if self.looking else ""
+        from .. import drafts
+        draft = f"You are working in the scratch copy {name}, while they see the real design." if (name := drafts.current(self.design.root)) else ""
         return view.describe(self.data, win.workspace.name, self.selected, self.pick, self.hidden, [p for p in panels if p in view.VIEWS], {**(fragments or {}), **pad.names()},
-                             " ".join(t for t in (old, playing or chips.on_screen() or pad.on_screen(), motion.saved()) if t))
+                             " ".join(t for t in (draft, old, playing or chips.on_screen() or pad.on_screen(), motion.saved()) if t))
 
     def show(self, hide=(), show=(), only=()):
         """Hide or show components in the 3D view. The design stays the same."""
@@ -439,7 +441,7 @@ class State:
         if self.drawings.get(view, (None,))[0] != key:
             from ..draw.views import draw_view
             kw = {"schematic": dict(style=o.sheet_style, ansi=o.ansi, flow=o.show_flow, volts=o.show_values), "wiring": dict(flow=o.show_flow, volts=o.show_values),
-                  "board": dict(layers={"both": ("top", "bottom")}.get(o.layer_view, (o.layer_view,)))}[view]
+                  "board": dict(layers=None if o.layer_view == "both" else (o.layer_view,))}[view]
             self.drawings[view] = (key, draw_view(self.design, view, self.ctx, self.report, selected=sel, **kw))
         return self.drawings[view][1]
 

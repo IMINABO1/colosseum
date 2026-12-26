@@ -262,3 +262,18 @@ def _digital_chips():
 
 
 _digital_chips()
+
+# ---- sensors that a simulation of the movement drives; see mech/wired.py
+
+_units = {"v_min": "V", "v_max": "V", "v_abs_max": "V", "amps": "A"}
+_feed = ("LOAD", "VCC", "GND", "$amps", "$v_min", "$v_max", "$v_abs_max")
+_p, _a = box([("VCC", "1", "power_in"), ("GND", "2", "ground")], [("A", "3", "output"), ("B", "4", "output")], width=6)
+add("ENCODER", "Rotary encoder, two channels", "EN", _p, _a, "Sensor", None, props={"part": "", "v_min": 3.0, "v_max": 5.5, "v_abs_max": 7.0, "amps": .01}, units=_units,
+    model=[_feed, ("R", "A", "GND", 1e5, {}), ("R", "B", "GND", 1e5, {})], footprint="PinHeader_1x04")
+_p, _a = box([("VCC", "1", "power_in"), ("TRIG", "2", "input")], [("ECHO", "3", "output"), ("GND", "4", "ground")], width=8)
+add("SONAR", "Distance sensor, HC-SR04", "US", _p, _a, "Sensor", None, props={"part": "HC-SR04", "distance_mm": 1000.0, "v_min": 4.5, "v_max": 5.5, "v_abs_max": 6.0, "amps": .015}, units={**_units, "distance_mm": "mm"},
+    model=[_feed, ("R", "ECHO", "GND", 1e5, {})], footprint="PinHeader_1x04", source="https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf")
+_p, _a = box([("VCC", "1", "power_in"), ("GND", "2", "ground"), ("SCL", "3", "input"), ("SDA", "4", "bidirectional")], [("INT", "8", "output"), ("AD0", "7", "input")], width=8)
+add("MPU6050", "Motion sensor, 3 axes of turning and 3 of speeding up", "U", _p, _a, "Sensor", None, props={"part": "GY-521 module", "v_min": 3.3, "v_max": 5.5, "v_abs_max": 6.0, "amps": .005}, units=_units,
+    model=[_feed, ("R", "SCL", "VCC", 4700.0, {}), ("R", "SDA", "VCC", 4700.0, {}), ("R", "AD0", "GND", 4700.0, {}), ("R", "INT", "GND", 1e5, {})], footprint="PinHeader_1x08",
+    source="https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Datasheet1.pdf")

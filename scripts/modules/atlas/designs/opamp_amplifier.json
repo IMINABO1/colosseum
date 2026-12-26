@@ -1,0 +1,50 @@
+{
+ "format": 1,
+ "name": "opamp_amplifier",
+ "title": "Amplifier for a small signal",
+ "kind": "circuit",
+ "does": ["amplify a small sensor signal", "make a voltage larger for an analog input", "op-amp amplifier, non-inverting", "buffer a weak signal"],
+ "about": "The output is the input times 1 + R2 / R1, and hardly any current is taken from the source. The MCP6002 works from a single 1.8 to 6 V supply and reaches to within 25 mV of both ends of it. It handles 1 MHz ÷ gain.",
+ "avoid": "signals that go below ground, or outputs above the supply: the top is cut off there. Its own error of up to 4.5 mV is amplified as well.",
+ "params": {"gain": {"value": 10, "least": 2, "most": 100, "what": "how many times larger"}, "vcc": {"value": 5, "least": 2, "most": 5.5, "unit": "V", "what": "supply"}},
+ "let": {"r_ground": "=1000", "r_back": "=e24(r_ground*(gain - 1))", "g_real": "=1 + r_back/r_ground", "v_test": "=0.5*vcc/g_real", "f_top": "=1e6/g_real"},
+ "commands": [
+  {"do": "add_symbol", "type": "MCP6002", "ref": "U1", "at": [16, 0]},
+  {"do": "add_symbol", "type": "R", "ref": "R1", "at": [10, -12], "rot": 90, "props": {"ohms": "=r_ground"}},
+  {"do": "add_symbol", "type": "R", "ref": "R2", "at": [18, -8], "props": {"ohms": "=r_back"}},
+  {"do": "add_symbol", "type": "C", "ref": "C1", "at": [30, 4], "props": {"farads": "100n"}},
+  {"do": "add_label", "net": "IN", "at": [2, 2], "to": "U1.+"},
+  {"do": "connect", "a": "U1.-", "b": "R1.1"},
+  {"do": "connect", "a": "R2.1", "b": "U1.-"},
+  {"do": "connect", "a": "R2.2", "b": "U1.OUT"},
+  {"do": "add_label", "net": "OUT", "at": [28, 0], "to": "U1.OUT"},
+  {"do": "add_label", "net": "VCC", "at": [16, 12], "to": "U1.V+", "kind": "power"},
+  {"do": "connect", "a": "U1.V+", "b": "C1.1"},
+  {"do": "add_label", "net": "GND", "at": [16, -20], "to": "U1.V-"},
+  {"do": "add_label", "net": "GND", "at": [10, -20], "to": "R1.2"},
+  {"do": "add_label", "net": "GND", "at": [30, -4], "to": "C1.2"},
+  {"do": "arrange"}
+ ],
+ "ends": {"IN": "the small signal", "OUT": "the amplified signal", "VCC": "supply, 2 to 5.5 V", "GND": "ground"},
+ "bench": [
+  {"do": "add_symbol", "type": "SUPPLY", "ref": "PS1", "at": [-20, 0], "props": {"volts": "=vcc", "amps_max": 1, "r_internal": 0.001}},
+  {"do": "add_symbol", "type": "SIGNAL", "ref": "SG1", "at": [-10, 0], "props": {"offset": "=v_test", "volts_peak": "=v_test/4", "hertz": 100}},
+  {"do": "add_label", "net": "VCC", "at": [-20, 12], "to": "PS1.+", "kind": "power"},
+  {"do": "add_label", "net": "GND", "at": [-20, -12], "to": "PS1.-"},
+  {"do": "add_label", "net": "IN", "at": [-10, 12], "to": "SG1.+"},
+  {"do": "add_label", "net": "GND", "at": [-10, -12], "to": "SG1.-"}
+ ],
+ "checks": [
+  {"says": "with standard resistors the gain is {g_real}, within 6 % of what was asked", "expect": "abs(g_real/gain - 1) < 0.06"},
+  {"says": "makes a steady input {g_real} times larger", "expect": "abs(V('OUT')/V('IN') - g_real) < 0.01*g_real"},
+  {
+   "says": "falls 3 dB at 1 MHz ÷ gain, within 10 %",
+   "frequency": {"source": "SG1", "show": ["OUT"], "low": 10, "high": 10000000},
+   "expect": "abs(at(f_top, 'OUT') - at(20, 'OUT') + 3.01) < 0.6"
+  }
+ ],
+ "source": [
+  {"for": "gain and bandwidth", "where": "Horowitz and Hill, The Art of Electronics, 3rd edition, chapter 4"},
+  {"for": "supply, 1 MHz, output swing, offset", "where": "Microchip, MCP6001/2/4 datasheet"}
+ ]
+}

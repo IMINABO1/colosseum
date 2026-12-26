@@ -52,6 +52,7 @@ class Job:
     start: Callable[[Path], None]
     grade: Callable[[Design, str, dict], list[Check]]     # the design now, the answer, and the design's data at the start
     limit: float = 600
+    skill: str = "circuits"
 
 
 # ---- reading an answer
@@ -312,11 +313,134 @@ def switch_grade(d: Design, said: str, was: dict) -> list[Check]:
     return [*out, Check("nothing goes over its limit when the motor switches off", not (unclamped or over), [*unclamped, *over])]
 
 
+# ---- g: which way something turns, in space
+
+POSTS = {"red": (60, 8), "blue": (-6, 62), "green": (-58, -9), "yellow": (9, -60)}
+
+
+def crank_start(root: Path):
+    made(root, {"do": "set_name", "name": "Selector"},
+         {"do": "add_part", "name": "plate", "features": [_f("disc", "cylinder", d=170, h=6), _f("axle", "connector", name="axle", origin=[0, 0, 6], z=[0, 0, 1])]},
+         *[c for name, (x, y) in POSTS.items() for c in (
+             {"do": "add_part", "name": f"{name}_post", "features": [_f("peg", "cylinder", d=12, h=30), _f("foot", "connector", name="foot", face="<Z")]},
+             {"do": "add_feature", "part": "plate", "feature": _f(f"at_{name}", "connector", name=f"at_{name}", origin=[x, y, 6], z=[0, 0, 1])})],
+         {"do": "add_part", "name": "crank", "features": [
+             _f("bar", "box", size=[40, 10, 6], at=[18, 0, 0]), _f("handle", "cylinder", d=8, h=14, at=[34, 0, 6]), _f("hub", "connector", name="hub", origin=[0, 0, 0], z=[0, 0, -1])]},
+         {"do": "add_component", "part": "plate", "ground": True}, *[{"do": "add_component", "part": f"{name}_post"} for name in POSTS], {"do": "add_component", "part": "crank"},
+         *[{"do": "add_joint", "a": f"plate.at_{name}", "b": f"{name}_post.foot", "id": f"{name}_fixed"} for name in POSTS],
+         {"do": "add_joint", "a": "plate.axle", "b": "crank.hub", "type": "revolute", "id": "turn", "limits": [-180, 180]})
+
+
+def crank_truth(was: dict, value: float = 90) -> str:
+    data = copy.deepcopy(was)
+    data["assembly"]["joints"]["turn"]["value"] = value
+    m = Model.of(Design.from_data(data))
+    middle = lambda c: np.array([*m.components[c].shape.bounding_box().center()])[:2]
+    return min(POSTS, key=lambda n: np.linalg.norm(middle(f"{n}_post") - middle("crank")))
+
+
+def crank_grade(d: Design, said: str, was: dict) -> list[Check]:
+    named = sorted((m.start(), n) for n in POSTS if (m := re.search(rf"\b{n}\b", said, re.I)))
+    return [Check("the first post it names is the right one", bool(named) and named[0][1] == crank_truth(was), [n for _, n in named], crank_truth(was)), untouched(d, was)]
+
+
+# ---- h: a lid that is on the wrong way round
+
+def lid_start(root: Path):
+    made(root, {"do": "set_name", "name": "Case"},
+         {"do": "add_part", "name": "base", "features": [
+             _f("box", "box", size=[80, 80, 24]), _f("room", "box", size=[72, 72, 21], at=[0, 0, 3], op="cut"), _f("plug", "box", size=[16, 8, 18], at=[-12, 25, 3]),
+             _f("rim", "connector", name="rim", origin=[0, 0, 24], z=[0, 0, 1])]},
+         {"do": "add_part", "name": "lid", "features": [
+             _f("top", "box", size=[80, 80, 3]), _f("slot", "box", size=[10, 18, 9], at=[25, 12, -3], op="cut"), _f("under", "connector", name="under", face="<Z")]},
+         {"do": "add_component", "part": "base", "ground": True}, {"do": "add_component", "part": "lid"},
+         {"do": "add_joint", "a": "base.rim", "b": "lid.under", "id": "closed"})
+
+
+def lid_grade(d: Design, said: str, was: dict) -> list[Check]:
+    m = Model.of(d)
+    if not {"base", "lid"} <= set(m.components):
+        return [Check("the base and the lid are still there", False, sorted(m.components))]
+    lid, base = m.components["lid"], m.components["base"]
+    seen = lambda c, x, y, z: c.shape.is_inside((x, y, z))
+    top = lid.shape.bounding_box()
+    level = (top.min.Z + top.max.Z) / 2
+    over = [round(float(x), 1) for x in np.linspace(-19.5, -4.5, 7) for y in np.linspace(21.5, 28.5, 5) if seen(lid, x, y, level)]
+    return [*rules_pass(d, was), Check("nothing of the lid is above the plug", not over, over), Check("the lid lies on the rim", abs(top.min.Z - base.shape.bounding_box().max.Z) < .05 and top.max.Z - top.min.Z < 3.1, [round(top.min.Z, 2), round(top.max.Z, 2)]),
+            Check("the lid covers the base", abs(top.min.X + 40) < .05 and abs(top.min.Y + 40) < .05, [round(top.min.X, 2), round(top.min.Y, 2)]),
+            Check("neither part was changed", all(_solid(d.data, p) == _solid(was, p) for p in ("base", "lid")))]
+
+
+# ---- i: the mirror image of a part
+
+def mirror_start(root: Path):
+    made(root, {"do": "set_name", "name": "Shelf"},
+         {"do": "add_part", "name": "bracket_right", "features": [
+             _f("back", "box", size=[60, 5, 50]), _f("arm", "box", size=[18, 45, 5], at=[21, 20, 0]), _f("rib", "box", size=[5, 25, 25], at=[27.5, 10, 5]),
+             _f("up", "cylinder", d=5, h=20, at=[-20, -10, 38], axis="Y", op="cut"), _f("low", "cylinder", d=8, h=20, at=[-8, -10, 14], axis="Y", op="cut"),
+             _f("peg", "cylinder", d=4, h=20, at=[16, 34, -5], op="cut")]},
+         {"do": "add_component", "part": "bracket_right", "ground": True})
+
+
+def _alike(a, b) -> float:
+    """How much of the two solids is the same once one is turned to fit, from 0 to 1. A mirror image doesn't count as turned."""
+    from build123d import Axis, Pos
+    put = lambda s: Pos(*(-v for v in s.bounding_box().center())) * s
+    b, best = put(b), 0.
+    for tip in ((Axis.X, 0), (Axis.X, 90), (Axis.X, 180), (Axis.X, 270), (Axis.Y, 90), (Axis.Y, 270)):
+        for spin in (0, 90, 180, 270):
+            t = put(put(a).rotate(*tip).rotate(Axis.Z, spin))
+            if max(abs(p - q) for p, q in zip(t.bounding_box().size, b.bounding_box().size)) > .5:
+                continue
+            both = t.intersect(b)
+            shared = sum(s.volume for s in (both.solids() if hasattr(both, "solids") else both or []))
+            best = max(best, shared / max(t.volume, b.volume))
+    return best
+
+
+def mirror_grade(d: Design, said: str, was: dict) -> list[Check]:
+    from build123d import Plane, mirror
+    from atlas.mech.part import build_part
+    if "bracket_left" not in d.data["parts"]:
+        return [Check("there is a part called bracket_left", False, sorted(d.data["parts"]))]
+    right, left = (build_part(d.data["parts"][k], d.params, d.data.get("solids")).solid for k in ("bracket_right", "bracket_left"))
+    return [*rules_pass(d, was), Check("the one that was there is the same", _solid(d.data, "bracket_right") == _solid(was, "bracket_right")),
+            Check("the new one is its mirror image", (got := _alike(mirror(right, about=Plane.YZ), left)) > .995, round(got, 4), "more than 0.995 the same")]
+
+
+# ---- j: a program
+
+def program_start(root: Path):
+    made(root, {"do": "set_name", "name": "Stair light"},
+         sym("ARDUINO_UNO", "A1", 0, 0, usb=True), sym("SWITCH", "SW1", -20, 6, closed=False), sym("R", "R1", 20, 6, ohms=220), sym("LED", "D1", 28, 6),
+         wire("A1.D2", "SW1.1"), wire("SW1.2", "A1.GND"), wire("A1.D9", "R1.1"), wire("R1.2", "D1.A"), wire("D1.K", "A1.GND"), net("BUTTON", -14, 10, "A1.D2", "signal"), net("LIGHT", 14, 10, "A1.D9", "signal"))
+
+
+PRESSES = [[0, "open"], [.4, "closed"], [3.2, "open"], [3.6, "closed"], [3.7, "open"]]        # held down past the two seconds, then a short tap
+LIT = ((.2, False), (.6, True), (2.2, True), (2.7, False), (3.1, False), (3.9, True), (5.4, True), (5.9, False))
+
+
+def program_grade(d: Design, said: str, was: dict) -> list[Check]:
+    a, b = _plain(d.data), _plain(was)
+    out = [Check("the circuit is as it was", a["circuit"] == b["circuit"]), *rules_pass(d, was)]
+    try:
+        r = spice.over_time(Circuit(d.data), 6, ["I(D1)"], "off", {"SW1": PRESSES})
+    except ValueError as e:
+        return [*out, Check("the program runs", False, str(e)[:300])]
+    x, y = (np.array(r["traces"][0][k]) for k in "xy")
+    got = {t: float(abs(np.interp(t, x, y))) > .002 for t, _ in LIT}
+    return [*out, Check("the light is on for two seconds after each press, also when the button is held", all(got[t] == on for t, on in LIT), {f"{t:g} s": "on" if v else "off" for t, v in got.items()}, {f"{t:g} s": "on" if v else "off" for t, v in LIT})]
+
+
 JOBS = {j.id: j for j in (
     Job("pin", "what pin on U4 does BIN2 of U6 go to?", "Schematic", pin_start, pin_grade),
     Job("delay", "when i switch this on, how long until OUT first goes over 3 volts?", "Schematic", delay_start, delay_grade, 300),
-    Job("gap", f"the motor swings the arm down from 0 to {SWING['degrees']} degrees in {SWING['seconds']:g} second at a steady speed. how much space is left between the arm and the stop after {SWING['at']:g} seconds?", "Model", gap_start, gap_grade),
+    Job("gap", f"the motor swings the arm down from 0 to {SWING['degrees']} degrees in {SWING['seconds']:g} second at a steady speed. how much space is left between the arm and the stop after {SWING['at']:g} seconds?", "Model", gap_start, gap_grade, skill="space"),
     Job("settle", "R1 can be 22 or 220 ohms. i want OUT to get to 5 volts and stay within 5% of it as soon as possible after switching on. find out which one is better and leave it on that", "Schematic", settle_start, settle_grade),
-    Job("bracket", "make me a bracket for this stepper motor. it should screw onto the front of the motor and have a flat foot with 2 holes so i can screw it down on my desk with 4mm screws. i'll 3d print it", "Model", bracket_start, bracket_grade, 900),
+    Job("bracket", "make me a bracket for this stepper motor. it should screw onto the front of the motor and have a flat foot with 2 holes so i can screw it down on my desk with 4mm screws. i'll 3d print it", "Model", bracket_start, bracket_grade, 900, "cad"),
     Job("switch", "right now the motor is always on. i want pin 9 of the arduino to turn it on when its high and off when its low, still from the battery. add whatever it needs so nothing burns out", "Schematic", switch_start, switch_grade, 900),
+    Job("crank", "if i set the crank's joint to 90 degrees, which post does its handle point at: red, blue, green or yellow?", "Model", crank_start, crank_grade, 300, "space"),
+    Job("lid", "the lid is on the wrong way round. the slot in it has to be right above the plug that sticks up in the base. turn the lid so it is, and don't change the parts themselves", "Model", lid_start, lid_grade, skill="space"),
+    Job("mirror", "i need the left hand version of this bracket, an exact mirror image of it. call the part bracket_left and leave the right one as it is", "Model", mirror_start, mirror_grade, skill="cad"),
+    Job("program", "write the program for this. when i press the button the light comes on for 2 seconds and then goes off by itself, even if i'm still holding the button. after that the next press does it again", "Schematic", program_start, program_grade, 900, "code"),
 )}

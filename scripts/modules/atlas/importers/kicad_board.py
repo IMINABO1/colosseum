@@ -7,11 +7,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from ..doc import CommandError
+from ..elec.board import COUNTS, OUTER_CU
 from .kicad import _open, arc_points, find_footprint, footprint, footprint_in, kid, kids, loops_of, nums
 from .kicad_design import _few
 from .shelf import footprint_file
 
-SIDES = {"F.Cu": "top", "B.Cu": "bottom"}
+FLIPPED = {"F": "B", "B": "F"}
 
 
 def lay_out(file: Path, made) -> list[str]:
@@ -64,8 +65,14 @@ class Layout:
         self.root, self.made, self.pcb = root, made, made.data["pcb"]
         self.notes: list[str] = []
         self.pcb |= {"placement": {}, "tracks": {}, "vias": {}, "holes": [], "pours": []}
-        self.copper = [layer[1] for layer in kid(root, "layers")[1:] if isinstance(layer, list) and layer[1].endswith(".Cu")]
+        copper = [layer[1] for layer in kid(root, "layers")[1:] if isinstance(layer, list) and layer[1].endswith(".Cu")]
+        self.inner = sorted((c for c in copper if c not in ("F.Cu", "B.Cu")), key=lambda c: int("".join(filter(str.isdigit, c)) or 0))
+        self.fits = len(self.inner) + 2 in COUNTS
+        self.sides = {"F.Cu": "top", **({c: f"in{k}" for k, c in enumerate(self.inner, 1)} if self.fits else {}), "B.Cu": "bottom"}
+        if self.inner and self.fits:
+            self.pcb["layers"] = len(self.inner) + 2
         self._outline()
+        self._stackup()
         self._parts()
         self._rules(file.with_suffix(".kicad_pro"))
         self._copper()
@@ -114,6 +121,18 @@ class Layout:
         if thick := nums(kid(self.root, "general") or [], "thickness"):
             self.pcb["thickness"] = thick[0]
 
+    def _stackup(self):
+        layers = kids(kid(kid(self.root, "setup") or [], "stackup") or [], "layer")
+        thick = [(la[1] in self.sides, sum(float(t[1]) for t in kids(la, "thickness"))) for la in layers if la[1] in self.sides or la[1].startswith("dielectric")]
+        copper, gaps = [t for is_copper, t in thick if is_copper], []
+        for is_copper, t in thick:
+            if is_copper:
+                gaps.append(0.0)
+            elif gaps:
+                gaps[-1] += t
+        if len(copper) == len(self.sides) and all(copper) and all(gaps[:-1]) and self.fits and (self.inner or set(copper) != {OUTER_CU}):
+            self.pcb["stackup"] = {"copper": copper, "gaps": [round(g, 4) for g in gaps[:-1]]}
+
     def _footprints(self):
         return kids(self.root, "footprint") or kids(self.root, "module")
 
@@ -123,7 +142,7 @@ class Layout:
         self.net_at: dict[str, Counter] = defaultdict(Counter)
         from ..elec.circuit import Circuit
         ckt = Circuit(self.made.data)
-        under, turned, extra, bad = [], [], [], defaultdict(list)
+        turned, extra, bad = [], [], defaultdict(list)
         placed = set()
         for f in self._footprints():
             ref = next((p[2] for p in kids(f, "property") if p[1] == "Reference"), None) or next((t[2] for t in kids(f, "fp_text") if t[1] == "reference"), "")
@@ -147,30 +166,28 @@ class Layout:
                     extra.append(ref or f[1])
                 continue
             placed.add(own)
-            if (kid(f, "layer") or ["", ""])[1] != "F.Cu":
-                under.append(own)
-            elif rot % 90:
+            under = (kid(f, "layer") or ["", ""])[1] == "B.Cu"
+            if rot % 90:
                 turned.append(own)
             else:
                 try:
-                    _give(self.made, ref, footprint_in(f, f[1] if ":" in f[1] else f"KiCad:{f[1]}", rot)[0])
-                    self.pcb["placement"][own] = {"at": self.at(x, y), "rot": int(rot) % 360}
+                    _give(self.made, ref, footprint_in(_turned_over(f, rot) if under else f, f[1] if ":" in f[1] else f"KiCad:{f[1]}", rot)[0])
+                    self.pcb["placement"][own] = {"at": self.at(x, y), "rot": int(rot + 180 * under) % 360, **({"side": "bottom"} if under else {})}
                 except CommandError as e:
                     bad[str(e)].append(own)
         off = [k for k in self.made.ids.values() if k not in placed]
-        for names, text in ((under, "{} sit{s} on the underside. Atlas only puts parts on top, so {they} left off the board."),
-                            (turned, "{} {are} turned by an angle that isn't a multiple of 90 degrees, so {they} left off the board."),
+        for names, text in ((turned, "{} {are} turned by an angle that isn't a multiple of 90 degrees, so {they} left off the board."),
                             (extra, "{} {are} on the board but not in the schematic, so {they} left out."),
                             (off, "{} {are} in the schematic but not on KiCad's board.")):
             if names:
                 one = len(names) == 1
-                self.notes.append(text.format(_few(names), s="s" if one else "", are="is" if one else "are", they="it was" if one else "they were"))
+                self.notes.append(text.format(_few(names), are="is" if one else "are", they="it was" if one else "they were"))
         for why, names in bad.items():
             self.notes.append(f"{_few(names)}: left off the board because {why}.")
         if self.pcb["placement"]:
             from . import DRAWN_TALL
             self.notes.append(f"KiCad footprints don't say how tall parts are, so every part is a {DRAWN_TALL:g} mm tall block in 3D. Look up the real heights before you design a case.")
-        self.off = len(under) + len(turned) + sum(map(len, bad.values()))
+        self.off = len(turned) + sum(map(len, bad.values()))
 
     # ---- copper
 
@@ -192,7 +209,7 @@ class Layout:
         if widths:
             out["min_track"] = min([w for w in (out["min_track"], min(widths)) if w])
         vias = Counter((nums(v, "size")[0], nums(v, "drill")[0]) for v in kids(self.root, "via") if nums(v, "drill"))
-        if len(self.copper) > 2:
+        if not self.fits:
             if (usual.get("via_drill") or 0) < (usual.get("via_diameter") or 0):
                 out["via"], out["via_drill"] = usual["via_diameter"], usual["via_drill"]
         elif vias:
@@ -212,12 +229,12 @@ class Layout:
         if mixed := [c for c in self.net_at.values() if len(c) > 1]:
             self.notes.append(f"KiCad's board and schematic don't agree on {len(mixed)} net{'s' if len(mixed) > 1 else ''}, such as {_few(list(mixed[0]), 3)}. Atlas follows the schematic, so check those tracks.")
         lines = [*kids(self.root, "segment"), *kids(self.root, "arc")]
-        if len(self.copper) > 2:
-            self.notes.append(f"KiCad's board has {len(self.copper)} copper layers and Atlas boards have 2, so its tracks were left out. Autoroute can try it on 2 layers.")
+        if not self.fits:
+            self.notes.append(f"KiCad's board has {len(self.inner) + 2} copper layers and Atlas boards have {', '.join(map(str, COUNTS[:-1]))} or {COUNTS[-1]}, so its tracks were left out. Autoroute can try it on fewer layers.")
             return
         runs, lost = defaultdict(list), 0
         for s in lines:
-            net, layer = self._net(s), SIDES.get((kid(s, "layer") or ["", ""])[1])
+            net, layer = self._net(s), self.sides.get((kid(s, "layer") or ["", ""])[1])
             if net is None or layer is None:
                 lost += 1
                 continue
@@ -227,7 +244,11 @@ class Layout:
         for (net, layer, w), pieces in runs.items():
             for path in _chains(pieces):
                 self.pcb["tracks"][f"T{len(self.pcb['tracks']) + 1}"] = {"net": net, "layer": layer, "w": w, "pts": [list(p) for p in path]}
-        for v in kids(self.root, "via"):
+        vias = kids(self.root, "via")
+        through = [v for v in vias if not {"blind", "buried", "micro"} & {x for x in v if isinstance(x, str)} and {"F.Cu", "B.Cu"} <= {*(kid(v, "layers") or ("F.Cu", "B.Cu"))}]
+        if part_way := len(vias) - len(through):
+            self.notes.append(f"{part_way} via{'s' if part_way > 1 else ''} on KiCad's board {'join' if part_way > 1 else 'joins'} only some of the layers (blind or buried). Atlas vias go through the whole board, so {'they were' if part_way > 1 else 'it was'} left out, and the nets there need routing again.")
+        for v in through:
             if net := self._net(v):
                 self.pcb["vias"][f"V{len(self.pcb['vias']) + 1}"] = {"net": net, "at": self.at(*nums(v, "at")[:2])}
             else:
@@ -242,7 +263,7 @@ class Layout:
                 continue
             net = self._net(z)
             named = (kid(z, "layer") or kid(z, "layers") or [""])[1:]
-            on = [side for name, side in SIDES.items() if name in named or "F&B.Cu" in named or "*.Cu" in named]
+            on = [side for name, side in self.sides.items() if name in named or "F&B.Cu" in named or "*.Cu" in named]
             size = max((abs(_area([tuple(float(v) for v in xy[1:3]) for xy in kids(kid(p, "pts") or [], "xy")])) for p in kids(z, "polygon")), default=0)
             for side in on:
                 if net is None or size < self.area / 2 or size <= best.get(side, (0,))[0]:
@@ -253,6 +274,19 @@ class Layout:
         self.pcb["pours"] = [{"net": net, "layer": side} for side, (_, net) in best.items()]
         if small:
             self.notes.append(f"{small} smaller copper area{'s were' if small > 1 else ' was'} left out, because an Atlas pour fills a whole side.")
+
+
+def _turned_over(f, rot: float):
+    """A footprint KiCad put on the underside, as it is in the library: KiCad keeps it turned over top to bottom, with the layers swapped."""
+    def back(x):
+        if isinstance(x, str):
+            return x
+        if x and x[0] in ("layer", "layers"):
+            return [f"{FLIPPED[y[0]]}{y[1:]}" if y[:2] in ("F.", "B.") else y for y in x]
+        if x and x[0] in ("at", "start", "mid", "end", "center", "xy") and len(x) > 2:
+            return [x[0], x[1], str(-float(x[2])), *([str(2 * rot - float(x[3])), *x[4:]] if len(x) > 3 and x[0] == "at" and x[3] != "unlocked" else x[3:])]
+        return [back(y) for y in x]
+    return [f[0], f[1], *(back(x) for x in f[2:])]
 
 
 def _area(pts) -> float:

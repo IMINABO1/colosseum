@@ -18,6 +18,28 @@ RULES = {"clearance": .2, "track": .3, "via": .8, "via_drill": .4, "edge": .4, "
 # Toner transfer holds about this. The gap is no wider because the legs of a SOT-23-5 are .3 apart.
 HOME = {"clearance": .3, "track": .5, "via": 1.6, "via_drill": .8, "annular": .3, "min_track": .3, "pour_clearance": .5}
 LAYERS = ("top", "bottom")
+COUNTS = (2, 4, 6)
+OUTER_CU, INNER_CU, PREPREG = .035, .0175, .21      # mm: 1 oz outside, half an ounce inside and one sheet of 7628, the usual cheap four-layer board
+
+
+def layer_names(pcb: dict) -> tuple[str, ...]:
+    """The copper layers from the top down: top, in1, in2, bottom."""
+    return ("top", *(f"in{k}" for k in range(1, pcb.get("layers", 2) - 1)), "bottom")
+
+
+def stackup(pcb: dict) -> dict[str, list[float]]:
+    """The thickness of each copper layer, and of the insulation under each but the last, in mm."""
+    if own := pcb.get("stackup"):
+        return own
+    n = pcb.get("layers", 2)
+    copper = [OUTER_CU, *[INNER_CU] * (n - 2), OUTER_CU]
+    room = pcb.get("thickness", 1.6) - sum(copper)
+    if n == 2:
+        return {"copper": copper, "gaps": [round(room, 4)]}
+    sheets, cores = n // 2, n // 2 - 1
+    sheet = min(PREPREG, room / (sheets + cores))
+    core = (room - sheets * sheet) / cores
+    return {"copper": copper, "gaps": [round(core if k % 2 else sheet, 4) for k in range(n - 1)]}
 
 
 @dataclass
@@ -132,6 +154,7 @@ class Board:
         self.ckt = ckt
         self.pcb = ckt.data["pcb"]
         self.rules = {**RULES, **self.pcb.get("rules", {})}
+        self.layers = layer_names(self.pcb)
         self.exists = bool(self.pcb.get("outline"))
         self.outline = [tuple(p) for p in self.pcb.get("outline", [])]
         self.holes = self.pcb.get("holes", [])
@@ -154,19 +177,26 @@ class Board:
                 r = min(w, h) / 2 if pad.shape != "rect" else min(pad.corner, w / 2, h / 2)
                 a, c = (v if v > 1e-6 else 0 for v in (w / 2 - r, h / 2 - r))
                 pts = list(dict.fromkeys([(x - a, y - c), (x + a, y - c), (x + a, y + c), (x - a, y + c)]))
-                self.items.append(Copper(f"{ref}.{name or pad.num}", net, LAYERS if pad.drill else ("top",), pts, r, "hole" if pad.shape == "hole" else "pad", pad.drill))
+                self.items.append(Copper(f"{ref}.{name or pad.num}", net, self.layers if pad.drill else (self.side(ref),), pts, r, "hole" if pad.shape == "hole" else "pad", pad.drill))
         for tid, t in self.pcb.get("tracks", {}).items():
             for k, (a, b) in enumerate(zip(t["pts"], t["pts"][1:])):
                 self.items.append(Copper(f"{tid}", t["net"], (t["layer"],), [tuple(a), tuple(b)], t["w"] / 2, "track"))
         for vid, v in self.pcb.get("vias", {}).items():
-            self.items.append(Copper(vid, v["net"], LAYERS, [tuple(v["at"])], self.rules["via"] / 2, "via", self.rules["via_drill"]))
+            self.items.append(Copper(vid, v["net"], self.layers, [tuple(v["at"])], self.rules["via"] / 2, "via", self.rules["via_drill"]))
 
     def footprint_name(self, ref):
         return self.ckt.symbols[ref].get("footprint") or self.ckt.devices[ref].footprint
 
+    def side(self, ref) -> str:
+        return self.placement[ref].get("side", "top")
+
+    def copper_mm(self, layer: str) -> float:
+        return stackup(self.pcb)["copper"][self.layers.index(layer)]
+
     def world(self, ref, x, y):
+        """A point of a footprint on the board, seen from the top. A part underneath is turned over left to right, then turned."""
         p = self.placement[ref]
-        rx, ry = rotate(x, y, p.get("rot", 0))
+        rx, ry = rotate(x, y, p.get("rot", 0), self.side(ref) == "bottom")
         return p["at"][0] + rx, p["at"][1] + ry
 
     def court(self, ref):
@@ -177,6 +207,21 @@ class Board:
     def court_shape(self, ref) -> list[tuple[float, float]]:
         x0, y0, x1, y1 = self.parts[ref].court
         return [self.world(ref, *p) for p in self.parts[ref].court_shape or ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+
+    def clash(self, a: str, b: str) -> bool:
+        """Whether two parts need the same space. On opposite sides that is where the leads of one come through under the other."""
+        solid = lambda r: self.parts[r].court != (0, 0, 0, 0)
+        if self.side(a) == self.side(b):
+            return solid(a) and solid(b) and _boxes(self.court(a), self.court(b), -.01) and overlap(self.court_shape(a), self.court_shape(b))
+        return any(solid(y) and any(_boxes(lead, self.court(y), -.01) for lead in self._leads.get(x, ())) for x, y in ((a, b), (b, a)))
+
+    @cached_property
+    def _leads(self) -> dict[str, list]:
+        out = defaultdict(list)
+        for i in self.items:
+            if i.drill and i.kind != "via":
+                out[i.id.partition(".")[0]].append(i.box)
+        return out
 
     @property
     def bounds(self):
@@ -313,18 +358,28 @@ def _boxes(a, b, pad):
 
 
 class Router:
-    """Two-layer maze router with 45° moves. A net that can't get through pushes others aside and they reroute."""
+    """Maze router with 45° moves on every copper layer. A net that can't get through pushes others aside and they reroute.
 
-    def __init__(self, board: Board, widths: dict[str, float], fixed_widths=()):
+    An inner layer with a pour is a plane: its own net drops a via to it, and other nets stay off it. Pours outside are cut up by tracks,
+    so nets only reach for those with into_pours, once the rest is laid."""
+
+    def __init__(self, board: Board, widths: dict[str, float], fixed_widths=(), inner: dict[str, float] | None = None, into_pours=False):
+        """inner: the widths on inner layers, where they differ."""
         self.b, self.r = board, board.rules
-        self.w, self.keep = dict(widths), set(fixed_widths)
+        self.w, self.keep, self.inner = dict(widths), set(fixed_widths), dict(inner or {})
+        self.layers = board.layers
+        self.planes = {}
+        for k, z in enumerate(self.layers):
+            if z in board.pours and (z not in LAYERS or into_pours):
+                net, _, pieces = board.pours[z]
+                self.planes[k] = net, pieces == np.bincount(pieces[pieces > 0], minlength=2).argmax()       # its largest piece
         self.margin = 0.0
         self.fixed = [i for i in board.items]
         self.new: dict[str, list[Copper]] = defaultdict(list)
         self.paths: dict[str, list] = defaultdict(list)
         X, _, self.inside, self.edge = board.grid
         self.shape = X.shape
-        self.history = np.zeros((2, *self.shape), np.float32)
+        self.history = np.zeros((len(self.layers), *self.shape), np.float32)
 
     def run(self) -> list[str]:
         """Routes everything it can. Copper that still ends up too close is laid again with more room."""
@@ -369,52 +424,66 @@ class Router:
             if hit is None:
                 if tries[net] < 6:
                     todo.append(net)
-                elif self.w.get(net, 0) > self.r["track"] and net not in self.keep:
-                    self.w[net] = max(self.r["track"], round(self.w[net] * .75, 2))
+                elif self._widest(net) > self.r["track"] and net not in self.keep:
+                    for table in (self.w, self.inner):
+                        if net in table:
+                            table[net] = max(self.r["track"], round(table[net] * .75, 2))
                     tries[net] = 1
                     todo.append(net)
                 else:
                     failed.append(net)
                 continue
-            for other in hit:
+            for other in sorted(hit):
                 self.new[other].clear()
                 self.paths[other].clear()
                 if other not in todo:
                     todo.append(other)
         return failed + todo
 
-    def _masks(self, net, w):
-        hard = np.zeros((2, *self.shape), bool)
+    def _width(self, net, k) -> float:
+        w = self.w.get(net, self.r["track"])
+        return self.inner.get(net, w) if self.layers[k] not in LAYERS else w
+
+    def _widest(self, net) -> float:
+        return max(self._width(net, k) for k in range(len(self.layers)))
+
+    def _masks(self, net):
+        n_layers = len(self.layers)
+        widths = [self._width(net, k) for k in range(n_layers)]
+        hard = np.zeros((n_layers, *self.shape), bool)
         via_hard = ~(self.inside & (self.edge > self.r["edge"] + self.r["via"] / 2))
-        base = ~(self.inside & (self.edge > self.r["edge"] + w / 2))
-        hard[0] |= base
-        hard[1] |= base
-        gap = self._between_cells(self.r["clearance"] + w / 2 + self.margin)
+        for k, w in enumerate(widths):
+            hard[k] |= ~(self.inside & (self.edge > self.r["edge"] + w / 2))
+            if k in self.planes and self.planes[k][0] != net and self.layers[k] not in LAYERS:
+                hard[k] = True
+        gaps = {w: self._between_cells(self.r["clearance"] + w / 2 + self.margin) for w in widths}
         vgap = self._between_cells(self.r["clearance"] + self.r["via"] / 2 + self.margin)
+
+        def around(it):
+            on = [k for k, layer in enumerate(self.layers) if layer in it.layers]
+            near = {w: self.b.near(it, gaps[w]) for w in {widths[k] for k in on}}
+            return [(k, *near[widths[k]]) for k in on]
+
         for it in self.fixed:
             if it.net == net:
                 if it.kind == "pad" and it.drill == 0:
                     s, m = self.b.near(it, self.r["via"] / 2 + .05)
                     via_hard[s] |= m
                 continue
-            s, m = self.b.near(it, gap)
-            for k, layer in enumerate(LAYERS):
-                if layer in it.layers:
-                    hard[k][s] |= m
+            for k, s, m in around(it):
+                hard[k][s] |= m
             s, m = self.b.near(it, vgap)
             via_hard[s] |= m
         owner = {}
-        soft = np.zeros((2, *self.shape), np.int16)
+        soft = np.zeros((n_layers, *self.shape), np.int16)
         vsoft = np.zeros(self.shape, np.int16)
         for n, (other, items) in enumerate(self.new.items(), 1):
             if other == net or not items:
                 continue
             owner[n] = other
             for it in items:
-                s, m = self.b.near(it, gap)
-                for k, layer in enumerate(LAYERS):
-                    if layer in it.layers:
-                        soft[k][s][m] = n
+                for k, s, m in around(it):
+                    soft[k][s][m] = n
                 s, m = self.b.near(it, vgap)
                 vsoft[s][m] = n
         return hard, via_hard, soft, vsoft, owner
@@ -423,23 +492,23 @@ class Router:
         """How far cell centres must stay away so that a diagonal step between two of them still keeps the gap."""
         return math.hypot(gap, self.r["grid"] * math.sqrt(.5)) + .005
 
-    def _fits_its_pads(self, net, w):
+    def _fits_its_pads(self, net):
         """A track wider than its pad can reach a neighbouring pad."""
-        ends = [Copper("", net, i.layers, [i.center], w / 2, "track") for i in self.fixed if i.kind == "pad" and i.net == net]
+        by_width = {v: tuple(z for k, z in enumerate(self.layers) if self._width(net, k) == v) for v in {self._width(net, k) for k in range(len(self.layers))}}
+        ends = [Copper("", net, on, [i.center], v / 2, "track") for i in self.fixed if i.kind == "pad" and i.net == net for v, z in by_width.items() if (on := tuple(x for x in z if x in i.layers))]
         need = self.r["clearance"] - 1e-3
         return all(not set(e.layers) & set(o.layers) or distance(e, o) >= need for e in ends for o in self.fixed if o.net != net)
 
     def _net(self, net, soft):
-        w = self.w.get(net, self.r["track"])
-        if w > self.r["track"] and net not in self.keep and not self._fits_its_pads(net, w):
+        if self._widest(net) > self.r["track"] and net not in self.keep and not self._fits_its_pads(net):
             return None
-        hard, via_hard, occupied, vocc, owner = self._masks(net, w)
+        hard, via_hard, occupied, vocc, owner = self._masks(net)
         self.new[net].clear()
         self.paths[net].clear()
-        groups = [list(g) for g in self.b.groups[net] if any(i.kind == "pad" for i in g)]
+        groups = self._groups(net)
         hits = set()
         while len(groups) > 1:
-            groups.sort(key=len)
+            groups.sort(key=lambda g: (any(i.kind == "plane" for i in g), len(g)))
             src, rest = groups[0], groups[1:]
             path = self._search(src, rest, hard, via_hard, occupied, vocc, soft)
             if path is None:
@@ -452,31 +521,50 @@ class Router:
             for (k0, i0, j0), (k1, i1, j1) in zip(path, path[1:]):
                 if k0 != k1 and vocc[i0, j0]:
                     hits.add(owner[vocc[i0, j0]])
-            items = self._lay(net, path, w, [i for g in groups for i in g if i.kind == "pad"])
+            items = self._lay(net, path, [i for g in groups for i in g if i.kind == "pad"])
             end = path[-1]
             target = next((g for g in rest if any(self._touches(it, end) for it in g)), rest[0])
             groups = [g for g in groups if g is not src and g is not target] + [src + target + items]
         return hits
 
+    def _groups(self, net) -> list[list[Copper]]:
+        """The pieces to join. A plane of this net is one more, together with whatever already reaches it."""
+        groups = [list(g) for g in self.b.groups[net] if any(i.kind == "pad" for i in g)]
+        for k, (owner, mask) in self.planes.items():
+            if owner == net and mask.any():
+                plane = Copper("", net, (self.layers[k],), [(0.0, 0.0)], 0.0, "plane")
+                on = [g for g in groups if any(self._meets_plane(i, k) for i in g)]
+                groups = [g for g in groups if not any(g is h for h in on)] + [[plane, *(i for g in on for i in g)]]
+        return groups
+
+    def _meets_plane(self, it, k) -> bool:
+        if it.kind == "plane" or self.layers[k] not in it.layers:
+            return False
+        s, near = self.b.near(it, .05)
+        return bool((self.planes[k][1][s] & near).any())
+
     def _touches(self, it, cell):
         k, i, j = cell
-        if LAYERS[k] not in it.layers:
+        if self.layers[k] not in it.layers:
             return False
+        if it.kind == "plane":
+            return bool(self.planes[k][1][i, j])
         s, m = self.b.near(it, .02 if it.kind == "pad" else .13)
         a, b = i - s[0].start, j - s[1].start
         return 0 <= a < m.shape[0] and 0 <= b < m.shape[1] and bool(m[a, b])
 
     def _cells(self, items):
-        out = np.zeros((2, *self.shape), bool)
+        out = np.zeros((len(self.layers), *self.shape), bool)
         for it in items:
-            if it.kind == "pad":
+            on = [k for k, layer in enumerate(self.layers) if layer in it.layers]
+            if it.kind == "plane":
+                out[on[0]] |= self.planes[on[0]][1]
+            elif it.kind == "pad":
                 i, j = self._cell(it.center)
-                for k, layer in enumerate(LAYERS):
-                    out[k, i, j] |= layer in it.layers
-                continue
-            s, m = self.b.near(it, .13)
-            for k, layer in enumerate(LAYERS):
-                if layer in it.layers:
+                out[on, i, j] = True
+            else:
+                s, m = self.b.near(it, .13)
+                for k in on:
                     out[k][s] |= m
         return out
 
@@ -524,21 +612,24 @@ class Router:
                 if cost < best.get(n, 1e18):
                     best[n] = cost
                     heapq.heappush(q, (cost + h(a, b) * .7, cost, n, at, m))
-            o = (1 - k, i, j)
-            if o not in came and free_l[1 - k, i, j] and not vh[i, j] and (not vo[i, j] or soft):
-                cost = g + 12 + (20 if vo[i, j] else 0)
-                if cost < best.get(o, 1e18):
-                    best[o] = cost
-                    heapq.heappush(q, (cost + h(i, j) * .7, cost, o, at, -1))
+            if vh[i, j] or vo[i, j] and not soft:
+                continue
+            for other in range(len(free_l)):
+                o = (other, i, j)
+                if other != k and o not in came and free_l[o]:
+                    cost = g + 12 + (20 if vo[i, j] else 0)
+                    if cost < best.get(o, 1e18):
+                        best[o] = cost
+                        heapq.heappush(q, (cost + h(i, j) * .7, cost, o, at, -1))
         return None
 
-    def _lay(self, net, path, w, pads):
+    def _lay(self, net, path, pads):
         X, Y, _, _ = self.b.grid
         items, runs = [], [[path[0]]]
         for a, b in zip(path, path[1:]):
             if a[0] != b[0]:
                 self.paths[net].append(("via", None, (float(X[a[1], a[2]]), float(Y[a[1], a[2]]))))
-                items.append(Copper("via", net, LAYERS, [(X[a[1], a[2]], Y[a[1], a[2]])], self.r["via"] / 2, "via"))
+                items.append(Copper("via", net, self.layers, [(X[a[1], a[2]], Y[a[1], a[2]])], self.r["via"] / 2, "via"))
                 runs.append([b])
             else:
                 runs[-1].append(b)
@@ -552,33 +643,37 @@ class Router:
             keep.append(run[-1])
             pts = [(round(float(X[i, j]), 3), round(float(Y[i, j]), 3)) for _, i, j in keep]
             for end, cell in ((0, keep[0]), (-1, keep[-1])):
-                pad = next((p for p in pads if LAYERS[cell[0]] in p.layers and self._cell(p.center) == cell[1:]), None)
+                pad = next((p for p in pads if self.layers[cell[0]] in p.layers and self._cell(p.center) == cell[1:]), None)
                 if pad:
                     c = tuple(round(v, 3) for v in pad.center)
                     pts = [c, *pts] if end == 0 else [*pts, c]
             pts = [p for k, p in enumerate(pts) if k == 0 or p != pts[k - 1]]
-            self.paths[net].append(("track", LAYERS[run[0][0]], pts))
-            items += [Copper("t", net, (LAYERS[run[0][0]],), [a, b], w / 2, "track") for a, b in zip(pts, pts[1:])]
+            layer, w = self.layers[run[0][0]], self._width(net, run[0][0])
+            self.paths[net].append(("track", layer, pts))
+            items += [Copper("t", net, (layer,), [a, b], w / 2, "track") for a, b in zip(pts, pts[1:])]
         self.new[net] += items
         return items
 
 
-def width_for(amps: float, rise_c=10.0, copper_mm=.035) -> float:
-    """IPC-2221 track width for a temperature rise, outer layers."""
-    area_mil2 = (abs(amps) / (.048 * rise_c ** .44)) ** (1 / .725)
+def width_for(amps: float, rise_c=10.0, copper_mm=.035, inner=False) -> float:
+    """IPC-2221 track width for a temperature rise. Inside the board it carries half as much, because no air cools it."""
+    area_mil2 = (abs(amps) / ((.024 if inner else .048) * rise_c ** .44)) ** (1 / .725)
     return area_mil2 * .00064516 / copper_mm
 
 
 @command
 def set_board(d: Design, size: list | None = None, outline: list | None = None, holes: list | None = None, thickness: float | None = None, rules: dict | None = None, pours: list | None = None,
-              made: str | None = None):
+              made: str | None = None, layers: int | None = None, stackup: dict | str | None = None, assembled: bool | None = None):
     """Create or change the circuit board. size [w, h] or outline [[x,y],...] in mm; holes [{"at":[x,y],"d":3.2}];
     pours [{"net":"GND","layer":"bottom"}] fills a layer; rules: clearance, track, via, via_drill, edge (mm).
     made "home" sets wider tracks, gaps and holes for etching it yourself, "factory" goes back; then clear_tracks and autoroute, because old tracks stay as they are.
-    outline="arduino_uno" gives an Uno shield."""
+    outline="arduino_uno" gives an Uno shield.
+    layers: 2, 4 or 6 copper layers, called top, in1, in2, ... and bottom. A pour on an inner layer makes it a plane, e.g. GND on in1 and the supply on in2; autoroute then joins pads to it with vias.
+    stackup: mm from the top down, {"copper": [.035, .0175, .0175, .035], "gaps": [.21, 1.065, .21]}, or "usual".
+    assembled: true when a factory solders the parts on. Exports then hold the placement file and the parts to order, and parts without an order number are reported (set_sourcing)."""
     p = d.data["pcb"]
-    if not any((size, outline, holes is not None, thickness is not None, rules, pours is not None, made)):
-        raise CommandError("say what to set: size, outline, holes, thickness, rules, pours or made")
+    if not any((size, outline, holes is not None, thickness is not None, rules, pours is not None, made, layers is not None, stackup, assembled is not None)):
+        raise CommandError("say what to set: size, outline, holes, thickness, rules, pours, made, layers, stackup or assembled")
     if made not in (None, "home", "factory"):
         raise CommandError("made is home or factory")
     if outline == "arduino_uno":
@@ -598,11 +693,18 @@ def set_board(d: Design, size: list | None = None, outline: list | None = None, 
         p["outline"] = [[0, 0], [w, 0], [w, h], [0, h]]
     if holes is not None:
         p["holes"] = [{"at": numbers(h.get("at"), 2, "a hole's at"), "d": real(h.get("d"), "a hole's d", over=0)} for h in holes]
-    if thickness is not None:
-        p["thickness"] = real(thickness, "thickness", over=0)
     if made:
         kept = {k: v for k, v in p.get("rules", {}).items() if k not in HOME}
         p["rules"] = {**kept, **HOME} if made == "home" else kept
+    if layers is not None:
+        _set_layers(p, layers, pours)
+    if len(layer_names(p)) > 2 and HOME.items() <= p.get("rules", {}).items():
+        raise CommandError("a board etched at home can have two copper layers at most; use made=\"factory\" for more, or layers=2")
+    if thickness is not None or stackup:
+        _set_stackup(p, thickness, stackup)
+    n, thick = len(layer_names(p)), p.get("thickness", 1.6)
+    if thick <= 2 * OUTER_CU + (n - 2) * INNER_CU + .02 * (n - 1):
+        raise CommandError(f"{thick:g} mm is too thin for {n} copper layers")
     if rules:
         bad = set(rules) - set(RULES)
         if bad:
@@ -615,31 +717,92 @@ def set_board(d: Design, size: list | None = None, outline: list | None = None, 
         p.setdefault("rules", {}).update(new)
     if pours is not None:
         for z in pours:
-            if not isinstance(z, dict) or z.get("layer") not in LAYERS or not isinstance(z.get("net"), str):
-                raise CommandError(f"a pour looks like {{\"net\": \"GND\", \"layer\": \"bottom\"}} with layer top or bottom, not {z!r}")
+            if not isinstance(z, dict) or z.get("layer") not in layer_names(p) or not isinstance(z.get("net"), str):
+                raise CommandError(f"a pour looks like {{\"net\": \"GND\", \"layer\": \"bottom\"}} with layer {_or(layer_names(p))}, not {z!r}")
         p["pours"] = pours
+    if assembled is not None:
+        p["assembled"] = bool(assembled)
+        if not assembled:
+            del p["assembled"]
     for k, v in (("placement", {}), ("tracks", {}), ("vias", {})):
         p.setdefault(k, v)
 
 
+def _or(names) -> str:
+    return f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def _set_layers(p: dict, count: int, pours):
+    if count not in COUNTS or isinstance(count, bool):
+        raise CommandError(f"a board can have 2, 4 or 6 copper layers, not {count!r}")
+    if count == p.get("layers", 2):
+        return
+    left = layer_names({"layers": count})
+    on = [k for k, t in p.get("tracks", {}).items() if t["layer"] not in left]
+    if on:
+        raise CommandError(f"{', '.join(on[:6])}{f' and {len(on) - 6} more' if len(on) > 6 else ''} run on layers that would go; delete them first with delete_track or clear_tracks")
+    if pours is None and (lost := [z["layer"] for z in p.get("pours", []) if z["layer"] not in left]):
+        raise CommandError(f"there is a pour on {' and '.join(lost)}, which would go; give the pours to keep as well")
+    p.pop("stackup", None)
+    p["layers"] = count
+    if count == 2:
+        del p["layers"]
+
+
+def _set_stackup(p: dict, thickness, wanted):
+    n = len(layer_names(p))
+    total = real(thickness, "thickness", over=0) if thickness is not None else None
+    if wanted == "usual":
+        p.pop("stackup", None)
+    elif wanted:
+        if not isinstance(wanted, dict) or set(wanted) != {"copper", "gaps"}:
+            raise CommandError('a stackup looks like {"copper": [.035, .0175, .0175, .035], "gaps": [.21, 1.065, .21]}, in mm from the top down, or "usual"')
+        own = {k: [real(v, f"a stackup's {k}", over=0) for v in numbers(wanted[k], c, f"a stackup's {k} on a board with {n} copper layers")] for k, c in (("copper", n), ("gaps", n - 1))}
+        summed = round(sum(own["copper"]) + sum(own["gaps"]), 4)
+        if total is not None and abs(total - summed) > .05:
+            raise CommandError(f"that stackup adds up to {summed:g} mm, not {total:g}; leave thickness out, or change the gaps")
+        p["stackup"], total = own, total or summed
+    elif "stackup" in p and abs(total - sum(p["stackup"]["copper"]) - sum(p["stackup"]["gaps"])) > .05:
+        raise CommandError("this board has a stackup of its own; give a new one that adds up to that thickness, or stackup=\"usual\"")
+    if total is not None:
+        p["thickness"] = total
+
+
 @command
-def place_part(d: Design, ref: str, at: list, rot: int = 0):
-    """Put a symbol's footprint on the board (mm). Its tracks must be redone if it moves."""
-    if not d.data["pcb"].get("outline"):
+def place_part(d: Design, ref: str, at: list, rot: int = 0, side: str | None = None):
+    """Put a symbol's footprint on the board (mm). Its tracks must be redone if it moves.
+    side: top or bottom; left out, a part stays on the side it is on. A part on the bottom is turned over left to right; at and rot are still as seen from the top."""
+    put_parts(d, {ref: {"at": at, "rot": rot, **({} if side is None else {"side": side})}})
+
+
+def put_parts(d: Design, parts: dict[str, dict]):
+    """Place many parts at once, and take away the copper on the nets of those that moved."""
+    pcb, symbols = d.data["pcb"], d.data["circuit"]["symbols"]
+    if not pcb.get("outline"):
         raise CommandError("make a board first with set_board")
-    s = get(d.data["circuit"]["symbols"], ref, "symbol")
     from .library import device
-    name = s.get("footprint") or device(d.data["circuit"], s["type"]).footprint
-    if footprint(name) is None:
-        raise CommandError(f"{ref} has no footprint; set one with set_footprint, or leave it off the board")
-    old = d.data["pcb"]["placement"].get(ref)
-    d.data["pcb"]["placement"][ref] = {"at": [round(v, 3) for v in numbers(at, 2, "at")], "rot": quarter_turn(rot)}
-    if old and old != d.data["pcb"]["placement"][ref]:
+    moved = []
+    for ref, spot in parts.items():
+        s = get(symbols, ref, "symbol")
+        name = s.get("footprint") or device(d.data["circuit"], s["type"]).footprint
+        if footprint(name) is None:
+            raise CommandError(f"{ref} has no footprint; set one with set_footprint, or leave it off the board")
+        old = pcb["placement"].get(ref)
+        side = spot.get("side") or (old or {}).get("side", "top")
+        if side not in LAYERS:
+            raise CommandError(f"a part goes on the top or the bottom, not {side!r}; nothing can be soldered on an inner layer")
+        if side == "bottom" and name == "Arduino_Uno_Shield":
+            raise CommandError("the headers of a shield go in from the top")
+        new = {"at": [round(v, 3) for v in numbers(spot["at"], 2, "at")], "rot": quarter_turn(spot.get("rot", 0)), **({"side": side} if side == "bottom" else {})}
+        pcb["placement"][ref] = new
+        if old and old != new:
+            moved.append(ref)
+    if moved:
         ckt = Circuit(d.data)
-        nets = {ckt.net_of[f"{ref}.{p.name}"] for p in ckt.devices[ref].pins}
+        nets = {ckt.net_of[f"{ref}.{p.name}"] for ref in moved for p in ckt.devices[ref].pins}
         for table in ("tracks", "vias"):
-            for k in [k for k, t in d.data["pcb"][table].items() if t["net"] in nets]:
-                del d.data["pcb"][table][k]
+            for k in [k for k, t in pcb[table].items() if t["net"] in nets]:
+                del pcb[table][k]
 
 
 @command
@@ -671,9 +834,9 @@ def unplace_part(d: Design, ref: str):
 
 @command
 def add_track(d: Design, net: str, pts: list, layer: str = "top", w: float | None = None, id: str | None = None):
-    """Draw a copper track through points (mm). Net: a net name or any pin on it."""
-    if layer not in LAYERS:
-        raise CommandError("layer must be top or bottom")
+    """Draw a copper track through points (mm). Net: a net name or any pin on it. layer: top, bottom, or in1, in2, ... on a board with more layers."""
+    if layer not in (names := layer_names(d.data["pcb"])):
+        raise CommandError(f"layer must be {_or(names)}" + ("; for inner layers use set_board with layers=4 first" if len(names) == 2 and str(layer).startswith("in") else ""))
     ckt = Circuit(d.data)
     net = ckt.net_of.get(net, net)
     if net not in ckt.nets:
@@ -692,8 +855,10 @@ def add_track(d: Design, net: str, pts: list, layer: str = "top", w: float | Non
 
 
 @command
-def add_via(d: Design, net: str, at: list):
-    """Join the two copper layers at a point."""
+def add_via(d: Design, net: str, at: list, layers: list | None = None):
+    """Join the copper layers at a point. A via goes through the whole board and joins every layer; blind and buried ones can't be made, so leave layers out."""
+    if layers is not None and set(layers) not in (set(LAYERS), set(layer_names(d.data["pcb"]))):
+        raise CommandError(f"a via from {' to '.join(map(str, layers))} would be blind or buried, and Atlas only makes vias that go through the whole board. Leave layers out")
     ckt = Circuit(d.data)
     net = ckt.net_of.get(net, net)
     if net not in ckt.nets:
@@ -738,17 +903,28 @@ def autoroute(d: Design, widths: dict | None = None):
     if not b.exists:
         raise CommandError("make a board first with set_board")
     amps = {n: total(cases) for n, cases in entries(ckt, solve(ckt), b).items()}
-    w = {n: float(max(b.rules["track"], round(width_for(a) * 1.15 + .049, 1) if a > .3 else 0)) for n, a in amps.items()}
+    thin = min(b.copper_mm(z) for z in LAYERS)
+    w = {n: float(max(b.rules["track"], round(width_for(a, copper_mm=thin) * 1.15 + .049, 1) if a > .3 else 0)) for n, a in amps.items()}
     asked = {ckt.net_of.get(k, k): real(v, f"the width of {k}", over=0) for k, v in (widths or {}).items()}
     if unknown := set(asked) - set(ckt.nets):
         raise CommandError(f"there is no net {', '.join(sorted(unknown))}")
-    r = Router(b, {**w, **asked}, asked)
-    failed = r.run()
+    inside = [width_for(1, copper_mm=b.copper_mm(z), inner=True) for z in b.layers if z not in LAYERS]
+    inner = {n: max(w[n], math.ceil(max(inside) * a ** (1 / .725) * 11.5) / 10) for n, a in amps.items() if n not in asked and max(inside) * a ** (1 / .725) > b.rules["track"]} if inside else {}
     p = d.data["pcb"]
-    for net, parts in r.paths.items():
-        for kind, layer, pts in parts:
-            if kind == "track":
-                p["tracks"][fresh_id(p["tracks"], "T")] = {"net": net, "layer": layer, "w": r.w.get(net, b.rules["track"]), "pts": [list(q) for q in pts]}
-            else:
-                p["vias"][fresh_id(p["vias"], "V")] = {"net": net, "at": [round(pts[0], 3), round(pts[1], 3)]}
-    return {"unfinished": failed}
+    for again in range(4):
+        r = Router(b, {**w, **asked}, asked, inner, bool(again))
+        failed = set(r.run())
+        for net, parts in r.paths.items():
+            for kind, layer, pts in parts:
+                if kind == "track":
+                    p["tracks"][fresh_id(p["tracks"], "T")] = {"net": net, "layer": layer, "w": r._width(net, b.layers.index(layer)), "pts": [list(q) for q in pts]}
+                else:
+                    p["vias"][fresh_id(p["vias"], "V")] = {"net": net, "at": [round(pts[0], 3), round(pts[1], 3)]}
+        b = Board(ckt)      # new copper cuts through a pour, which can leave a pad on a loose piece of it
+        left = {net for net, _, _ in b.missing()}
+        if not left & {net for net, _, _ in b.pours.values()} or again and not any(r.paths.values()):
+            break
+    return {"unfinished": sorted(failed | left)}
+
+
+from . import place, sourcing  # noqa: E402,F401

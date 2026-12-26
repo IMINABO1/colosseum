@@ -565,6 +565,25 @@ def own_chips(ctx):
                 yield found(f"{name}: {note}", "Change it on the Chip tab, or ask the assistant to.", severity=WARNING, title="Look at this chip's code", chips=[name])
 
 
+@rule("E23", "Program has mistakes", "code")
+def device_programs(ctx):
+    """The program of a board or microcontroller doesn't compile, or leaves it too little memory."""
+    from . import programs
+    for ref in programs.of(ctx.data):
+        try:
+            b = programs.build(ctx.ckt, ref)
+        except programs.CantCompile as e:
+            yield found(f"The program of {ref} wasn't checked: {e}.", severity=WARNING, title="Program not checked", symbols=[ref])
+            continue
+        except CommandError as e:
+            yield found(f"The program of {ref} can't be compiled: {e}.", "Change the program.", symbols=[ref])
+            continue
+        for m in b.mistakes[:8]:
+            yield found(f"In the program of {ref}, {m.file}{f' line {m.line}' if m.line else ''}: {m.text}.", "Change the program.", symbols=[ref])
+        if b.memory[1] and b.memory[0] > .75 * b.memory[1]:
+            yield found(f"The variables of {ref}'s program take {b.memory[0]:,} of its {b.memory[1]:,} bytes of memory, which leaves little for running it.", "Keep fixed texts out of memory with F(\"...\"), or make the arrays smaller.", WARNING, "Little memory left", symbols=[ref])
+
+
 @rule("E18", "Pin can't do that job", "elec")
 def pin_jobs(ctx):
     """A board's pin is used for something its hardware can't do, such as PWM or reading a voltage."""

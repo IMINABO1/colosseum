@@ -1,0 +1,62 @@
+{
+ "format": 1,
+ "name": "telescoping_tube",
+ "title": "Tube that slides in a tube",
+ "kind": "mechanism",
+ "does": ["make a stand or leg that can be made longer", "adjustable height or length", "telescope, extending pole"],
+ "about": "The part that stays inside when it is pulled out keeps it straight: at least twice the diameter. An M4 screw with a knob, through the threaded pad, presses on the inner tube and locks it. A nylon tip on the screw doesn't scratch.",
+ "avoid": "holding a weight upright by the lock alone: put a pin through both tubes there.",
+ "params": {
+  "d": {"value": 24, "least": 14, "most": 50, "unit": "mm", "what": "outside of the inner tube"},
+  "closed": {"value": 140, "least": 70, "most": 280, "unit": "mm", "what": "length of the outer tube"},
+  "wall": {"value": 3, "least": 2, "most": 5, "unit": "mm"},
+  "play": {"value": 0.4, "least": 0.2, "most": 0.8, "unit": "mm", "what": "between the tubes"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"inside": "=2*d", "travel": "=closed - wall - inside", "wobble": "=play/inside*180/pi"},
+ "needs": [{"expect": "travel >= 10", "else": "the outer tube is too short for this diameter; it has to hold twice the diameter of the inner one"}],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "outer",
+   "title": "Outer tube",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "body", "type": "cylinder", "d": "=d + play + 2*wall", "h": "=closed"},
+    {"id": "bore", "type": "cylinder", "d": "=d + play", "h": "=closed - wall", "at": [0, 0, "=wall"], "op": "cut"},
+    {"id": "pad", "type": "box", "size": ["=d/2 + 8", 14, 14], "at": ["=(d/2 + 8)/2", 0, "=closed - 14"]},
+    {"id": "again", "type": "cylinder", "d": "=d + play", "h": 20, "at": [0, 0, "=closed - 20"], "op": "cut"},
+    {"id": "lock", "type": "hole", "face": ">X", "at": [[0, "=closed - 7"]], "size": "M4", "kind": "tapped", "depth": "=8 - play/2 - 0.001 + 1"},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]},
+    {"id": "line_at", "type": "connector", "name": "line", "origin": [0, 0, "=closed"], "z": [0, 0, 1], "kind": "hole", "d": "=d + play"}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "inner",
+   "title": "Inner tube",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "body", "type": "cylinder", "d": "=d", "h": "=closed - wall + 8"},
+    {"id": "bore", "type": "cylinder", "d": "=d - 2*wall", "h": "=closed - 2*wall + 8", "at": [0, 0, 0], "op": "cut"},
+    {"id": "line_at", "type": "connector", "name": "line", "origin": [0, 0, "=closed - wall"], "z": [0, 0, 1], "kind": "shaft", "d": "=d"},
+    {"id": "top_at", "type": "connector", "name": "top", "origin": [0, 0, "=closed - wall + 8"], "z": [0, 0, 1]}
+   ]
+  },
+  {"do": "add_component", "part": "outer", "id": "outer", "ground": true},
+  {"do": "add_component", "part": "inner", "id": "inner"},
+  {"do": "add_joint", "a": "outer.line", "b": "inner.line", "type": "slider", "id": "extend", "flush": true, "offset": 0.2, "limits": [0, "=travel"], "force_n": 20}
+ ],
+ "ends": {"outer.under": "the foot", "inner.top": "what it carries", "outer.lock.1": "an M4 screw that locks it"},
+ "checks": [
+  {"says": "pulled out by {travel} mm it still sits {inside} mm deep, and can lean {wobble}° at most", "expect": "wobble < 1.7"},
+  {
+   "says": "a push of 20 N moves it all the way out",
+   "move": {"seconds": 1, "show": ["extend"], "drive": {"extend": [[0, 0], [0.9, "=travel"]]}},
+   "expect": "abs(end('extend') - travel) < 1"
+  }
+ ],
+ "source": [{"for": "twice the diameter inside", "where": "Slocum, Precision Machine Design (Saint-Venant's principle for guides)"}]
+}

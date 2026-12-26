@@ -26,6 +26,8 @@ _placed: dict[str, Matrix] = {}
 _moved: dict[str, Matrix] = {}
 _gone: set = set()       # parts that are in pieces at this moment
 _drop: dict = {"cracks": [], "lines": [], "floor": None, "at": None, "marks": (), "rims": {}, "bent": {}, "shapes": {}, "bends": {}}      # what else to draw while it plays
+WIRES = "Atlas wires"
+_wires: dict = {"of": None}
 CRUMBS = "Atlas pieces"
 _glow: dict = {"ids": (), "pinned": (), "mouse": (0, 0), "at": (0, 0), "wide": 0, "fills": {}}
 _chosen: set = set()
@@ -207,6 +209,7 @@ def pose(where_: dict | None, bends=None):
             ob.matrix_world = at
             _placed[cid] = at.copy()
     _drop["bends"] = bends
+    wires()
     if changed and S.selected:
         follow_selection()
     for win in bpy.context.window_manager.windows:
@@ -420,7 +423,37 @@ def sync():
     for ob in list(col.objects):
         if ob.name not in want:
             bpy.data.objects.remove(ob)
+    wires()
     follow_selection()
+
+
+def wires():
+    """Show the wires off the board where they lie with the parts at rest. They are away while parts are moved or pulled apart."""
+    from ..harness import tubes
+    kept, col = S.data["wiring"].get("harness"), bpy.data.collections.get(WIRES)
+    if not kept and col is None:
+        return
+    if col is None:
+        col = bpy.data.collections.new(WIRES)
+        bpy.context.scene.collection.children.link(col)
+    if _wires["of"] is not model():
+        for ob in list(col.objects):
+            me = ob.data
+            bpy.data.objects.remove(ob)
+            bpy.data.meshes.remove(me)
+        for t in tubes(S.design, model()) if kept else ():
+            me = bpy.data.meshes.new("atlas wire")
+            me.from_pydata(t["v"].tolist(), [], t["f"].tolist())
+            me.polygons.foreach_set("use_smooth", [True] * len(t["f"]))
+            me.materials.append(material(t["color"], "rubber"))
+            ob = bpy.data.objects.new(f"atlas wire:{t['wire']}", me)
+            ob.color, ob.hide_select = (*t["color"], 1), True
+            col.objects.link(ob)
+        _wires["of"] = model()
+    away = bool(_moved) or S.opts.explode > 0
+    for ob in col.objects:
+        if ob.hide_viewport != away:
+            ob.hide_viewport = away
 
 
 def glow(ids, wide=0):
@@ -659,6 +692,34 @@ def draw_view():
             lines("edges", (1, .18, .12, .55 + .4 * math.sin(time.time() * 5)), 2.0, bad)
         _marks(sh, region, m, off)
         _lit_up(sh, region, m, off)
+    gpu.state.depth_test_set("NONE")
+    gpu.state.blend_set("NONE")
+
+
+def posed() -> bool:
+    """Whether a simulation is moving the parts."""
+    return bool(_moved)
+
+
+def outline(size, style: str):
+    """The parts' edges for a picture seen straight on, as draw_view gives them on the screen."""
+    if style not in ("solid", "drawing"):
+        return
+    sh = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+    proj = gpu.matrix.get_projection_matrix().copy()
+    proj[2][3] -= 1e-4
+    gpu.matrix.load_projection_matrix(proj)
+    gpu.state.blend_set("ALPHA")
+    gpu.state.depth_test_set("LESS_EQUAL")
+    sh.bind()
+    sh.uniform_float("viewportSize", size)
+    sh.uniform_float("lineWidth", 1.7 if style == "drawing" else 1.2)
+    sh.uniform_float("color", (0, 0, 0, 1) if style == "drawing" else (.01, .012, .015, .85))
+    for c in shown(model()).values():
+        if b := geo(c.built).batch("edges"):
+            with gpu.matrix.push_pop():
+                gpu.matrix.multiply_matrix(spot(c))
+                b.draw(sh)
     gpu.state.depth_test_set("NONE")
     gpu.state.blend_set("NONE")
 

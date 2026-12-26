@@ -12,10 +12,10 @@ from .. import env
 env.activate()
 
 from build123d import (Align, Axis, Box, Circle, Cone, Cylinder, Edge, Face, Kind, Location, Part, Plane, Polygon, Pos, RectangleRounded,  # noqa: E402
-                       Rectangle, Rot, Shell, SlotOverall, Sketch, Solid, Vector, Wire, chamfer, extrude, fillet, offset, revolve)
+                       Rectangle, Rot, Shell, SlotOverall, Sketch, Solid, SweepFrame, Transition, Vector, Wire, chamfer, extrude, fillet, loft, offset, revolve, sweep)
 
 from ..expr import ExprError, number  # noqa: E402
-from . import sketch as sk  # noqa: E402
+from . import gears, sketch as sk  # noqa: E402
 
 AXES = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}
 THREADS = {  # tap drill, clearance (ISO 273 medium), stress area mm², coarse pitch
@@ -222,11 +222,16 @@ FEATURES = {
     "fillet": "edges, r", "chamfer": "edges, d", "shell": "open (face or list of faces), wall",
     "pattern": "of (feature id or list), linear: {dir:[x,y,z], step, count} or circular: {axis, at, count, angle}",
     "mirror": "of (feature id or list), plane XY|XZ|YZ",
-    "connector": "name, face + at [u,v], or origin + z [x,y,z]; kind face|hole|shaft, d",
+    "sweep": "sketch, path [[x,y,z],...]: carries the sketch along the path, its origin on the path and square to it, wherever the sketch was drawn; its y stays as near to up (default [0,0,1]) as it can. r (radius of the bends; left out, the corners are mitred), smooth (true: a curve through the points), closed; or instead of path, helix {d, pitch, h, left}, at, axis X|Y|Z; op",
+    "loft": "sketches [ids], two or more on different planes, in order; ruled (true: straight sides from each to the next, otherwise one smooth skin); op",
+    "gear": gears.FIELDS + ". Its first tooth (first space if internal) points along X. internal takes outer (outside diameter), rack takes height (the bar under the teeth) and has its pitch line on X. Makes connectors <id>.top and <id>.bottom on the axis, or <id>.pitch on a rack. The add_gears command makes a pair that fits",
+    "connector": "name, face + at [u,v], or origin + z [x,y,z], or hole [x,y,z]: the round hole or pin nearest to that point, which gives its kind and size; kind face|hole|shaft, d, thread",
+    "holes": "makes a connector at every round hole there is so far, <id>.1, <id>.2 ..., and <id>.1.back where one goes right through; of: pins does it for round pins; d keeps only that diameter; thread (M3) says they are tapped",
+    "step": "a solid from a STEP file. Import the file to make one; then add holes, cuts, fillets and connectors after it as in any part",
 }
 
 
-def build_part(spec: dict, params: dict) -> Built:
+def build_part(spec: dict, params: dict, solids: dict | None = None) -> Built:
     solid: Part | None = None
     out = Built(Part())
     tools: dict[str, tuple[Part, str]] = {}
@@ -290,6 +295,39 @@ def build_part(spec: dict, params: dict) -> Built:
                 back = [-a for a in ax]
                 out.connectors[f"{fid}.top"] = Connector(f"{fid}.top", frame(top, ax), kind, d, depth=h)
                 out.connectors[f"{fid}.bottom"] = Connector(f"{fid}.bottom", frame(at, back), kind, d, depth=h)
+            elif t == "sweep":
+                if f.get("sketch") not in sketches:
+                    raise ValueError(f"no sketch {f.get('sketch')!r} before this feature")
+                tool = _swept(sketches[f["sketch"]][0], f, params)
+            elif t == "loft":
+                ids = f["sketches"]
+                if not isinstance(ids, list) or len(ids) < 2 or (gone := [i for i in ids if i not in sketches]):
+                    raise ValueError(f"no sketch {gone[0]!r} before this feature" if isinstance(ids, list) and len(ids) > 1 else "a loft needs two sketches or more")
+                tool = _lofted([sketches[i][1].location * sketches[i][0] for i in ids], bool(f.get("ruled")))
+            elif t == "gear":
+                at, ax = [_num(v, params) for v in f.get("at", (0, 0, 0))], AXES[f.get("axis", "Z").upper()]
+                raw, g = gears.from_feature(f, n)
+                loc, w, bore = frame(at, ax) * Rot(0, 0, n("turn", 0)), n("width"), n("bore", 0) if not g.internal else 0
+                tool = loc * raw
+                if f.get("kind") == "rack":
+                    out.connectors[f"{fid}.pitch"] = Connector(f"{fid}.pitch", loc * frame((0, 0, w / 2), (0, 1, 0)))
+                else:
+                    for end, here in (("top", loc * Pos(0, 0, w)), ("bottom", loc * Rot(180, 0, 0))):
+                        out.connectors[f"{fid}.{end}"] = Connector(f"{fid}.{end}", here, "hole" if bore else "face", bore or None, depth=w if bore else None, through=bool(bore))
+            elif t == "step":
+                from .step_in import unpack
+                if f.get("solid") not in (solids or {}):
+                    raise ValueError("its solid is missing; import the STEP file again")
+                tool = unpack(solids[f["solid"]])
+            elif t == "holes":
+                from .step_in import connect, rounds
+                if solid is None:
+                    raise ValueError("there is no solid yet to look for holes in")
+                pins = f.get("of", "holes") == "pins"
+                found = [h for h in rounds(solid)[pins] if "d" not in f or abs(h.d - n("d")) < .02]
+                if not found and ("d" in f or "thread" in f):
+                    raise ValueError(f"no round {'pin' if pins else 'hole'} here" + (f" is Ø{n('d'):g}" if "d" in f else ""))
+                out.connectors |= {c.name: c for c in connect(found, fid, "shaft" if pins else "hole", f.get("thread"))}
             elif t in ("hole", "boss"):
                 pl = plane_of(f.get("face", ">Z"), solid, params)
                 spots = f.get("at", [[0, 0]])
@@ -342,6 +380,13 @@ def build_part(spec: dict, params: dict) -> Built:
                         solid = combine(solid, loc(base), bop)
             elif t == "connector":
                 name = f.get("name", fid)
+                if "hole" in f:
+                    from .step_in import connect, nearest_round
+                    got, kind = nearest_round(solid if solid is not None else Part(), [_num(v, params) for v in f["hole"]])
+                    con = next(iter(connect([got], fid, kind, f.get("thread"))))
+                    con.name = name
+                    out.connectors[name] = con
+                    continue
                 if "face" in f:
                     pl = plane_of(f["face"], solid, params)
                     loc = pl.location * Pos(*(_num(v, params) for v in f.get("at", (0, 0))))
@@ -397,3 +442,112 @@ def _copies(t, f, params):
     ax = Axis(Vector(*[_num(v, params) for v in q.get("at", (0, 0, 0))]), Vector(*AXES[q.get("axis", "Z").upper()]))
     step = _num(q.get("angle", 360), params) / cnt
     return [(lambda s, k=k: s.rotate(ax, step * k)) for k in range(1, cnt)]
+
+
+def _path(f, params):
+    """The line a sweep follows, and whether it is closed."""
+    if "helix" in f:
+        q = f["helix"]
+        d, pitch, h = (_num(q[k], params) for k in ("d", "pitch", "h"))
+        if min(d, pitch, h) <= 0:
+            raise ValueError("a helix needs d, pitch and h above 0")
+        loc = frame([_num(v, params) for v in f.get("at", (0, 0, 0))], AXES[f.get("axis", "Z").upper()])
+        return Wire([loc * Edge.make_helix(pitch, h, d / 2, lefthand=bool(q.get("left")))]), False
+    if "path" not in f:
+        raise ValueError("a sweep needs a path, such as [[0,0,0],[0,0,20],[30,0,20]], or a helix")
+    P = [Vector(*(_num(v, params) for v in p)) for p in f["path"]]
+    closed, r = bool(f.get("closed")), _num(f.get("r", 0), params)
+    if closed and len(P) > 1 and (P[0] - P[-1]).length < 1e-6:
+        P.pop()
+    if len(P) < (3 if closed else 2) or any((a - b).length < 1e-6 for a, b in zip(P, P[1:])):
+        raise ValueError(f"the path needs at least {3 if closed else 2} points, each apart from the one before")
+    if f.get("smooth"):
+        return Wire([Edge.make_spline(P, periodic=closed)]), closed
+    if r < 0:
+        raise ValueError("r can't be below 0")
+    if closed:
+        P = [(P[0] + P[1]) / 2, *P[1:], P[0]]       # start on a straight piece, not in a corner
+        P.append(P[0])
+    edges, at, spare = [], P[0], (P[1] - P[0]).length
+    for i in range(1, len(P) - 1):
+        a, b = (P[i] - P[i - 1]).normalized(), (P[i + 1] - P[i]).normalized()
+        turn = math.acos(max(-1, min(1, a.dot(b))))
+        if turn > math.radians(179):
+            raise ValueError(f"the path turns straight back at point {i + 1}")
+        cut = r * math.tan(turn / 2)
+        ahead = (P[i + 1] - P[i]).length
+        if cut > spare + 1e-9 or cut > ahead + 1e-9:
+            raise ValueError(f"a bend of {r:g} doesn't fit at point {i + 1}; it needs {cut:.4g} mm of straight path on both sides")
+        start, spare = P[i] - a * cut, ahead - cut
+        if (start - at).length > 1e-7:
+            edges.append(Edge.make_line(at, start))
+        at = P[i] + b * cut
+        if cut > 1e-9:
+            mid = P[i] + (b - a).normalized() * (r / math.cos(turn / 2) - r)
+            edges.append(Edge.make_three_point_arc(start, mid, at))
+    if (P[-1] - at).length > 1e-7:
+        edges.append(Edge.make_line(at, P[-1]))
+    return Wire(edges), closed
+
+
+def _swept(flat: Sketch, f, params) -> Part:
+    path, closed = _path(f, params)
+    start, z = path.position_at(0), path.tangent_at(0)
+    up = Vector(*(_num(v, params) for v in (AXES[f.get("axis", "Z").upper()] if "helix" in f else f.get("up", (0, 0, 1)))))
+    if up.length < 1e-9 or up.normalized().cross(z).length < 1e-3:
+        up = Vector(0, 1, 0) if abs(z.Y) < .9 else Vector(1, 0, 0)
+    y = (up - z * up.dot(z)).normalized()
+    if "helix" in f:
+        ys, pitch = [e.position_at(k / 6).Y for e in flat.edges() for k in range(7)], _num(f["helix"]["pitch"], params)
+        if (tall := (max(ys) - min(ys)) / y.dot(Vector(*AXES[f.get("axis", "Z").upper()]))) >= pitch:
+            raise ValueError(f"the turns of the helix run into each other: the sketch takes {tall:.3g} mm of a pitch of {pitch:g} mm")
+    _bends(path, flat, y, "helix" in f)
+    placed = Plane(origin=start, x_dir=y.cross(z), z_dir=z).location * flat
+    got = Part() + sweep(placed.faces(), path=path, transition=Transition.RIGHT, frame=SweepFrame.FRENET if "helix" in f else SweepFrame.CORRECTED)
+    if not got.solids() or not got.is_valid or got.volume <= 0:
+        raise ValueError("the sketch can't be carried along this path; make it smaller or the bends wider")
+    return got
+
+
+def _bends(path: Wire, flat: Sketch, y: Vector, even: bool = False):
+    """Refuse a path that bends more tightly than the sketch is wide, which the kernel would build folded into itself. even: every bit of the path is like the first."""
+    rim = [e.position_at(k / 6) for w in flat.wires() for e in w.edges() for k in range(7)]
+    t, edges = path.tangent_at(0), path.order_edges()
+    spots = lambda: [y.cross(t) * p.X + y * p.Y for p in rim]
+    taken = [0.0] * len(rim)        # how much of the straight piece the corner before it uses up, for each point of the rim
+    for i, e in enumerate(edges):
+        steps = {"LINE": 0, "CIRCLE": 1}.get(e.geom_type.name, 200)
+        for k in range(steps + 1):
+            u = k / steps if steps else 0
+            now = e.tangent_at(u)
+            y, t = _carried(y, t, now), now
+            if not steps:
+                continue
+            u0, u1 = max(u - 1e-3, 0), min(u + 1e-3, 1)
+            bend = (e.tangent_at(u1) - e.tangent_at(u0)) / ((u1 - u0) * e.length)
+            if (deep := max(p.dot(bend) for p in spots())) >= 1:
+                raise ValueError(f"the path bends to a radius of {1 / bend.length:.3g} mm, but the sketch reaches {deep / bend.length:.3g} mm towards the inside of the bend; bend it wider")
+            if even:
+                return
+        after = edges[i + 1].tangent_at(0) if i + 1 < len(edges) else t
+        cut = [p.dot(after) / (1 + t.dot(after)) for p in spots()]
+        if not steps and max(a + b for a, b in zip(taken, cut)) >= e.length:
+            raise ValueError(f"the straight piece of {e.length:.3g} mm between two corners is shorter than the sketch needs to turn them; make it longer or the sketch smaller")
+        taken = cut
+
+
+def _carried(y: Vector, a: Vector, b: Vector) -> Vector:
+    """Turn y with a direction that changes from a to b."""
+    n, c = a.cross(b), a.dot(b)
+    return y if n.length < 1e-12 else y * c + n.cross(y) + n * (n.dot(y) / (1 + c))
+
+
+def _lofted(sections, ruled: bool) -> Part:
+    if any(len(s.faces()) != 1 for s in sections):
+        raise ValueError("each sketch of a loft must be one closed shape")
+    if len({len(s.faces()[0].inner_wires()) for s in sections}) > 1:
+        raise ValueError("every sketch of a loft must have the same number of holes")
+    got = Part() + loft([s.faces()[0] for s in sections], ruled=ruled)
+    if not got.solids() or not got.is_valid or got.volume <= 0:
+        raise ValueError("no solid can be stretched over these sketches; check that they are on different planes and in order")
+    return got

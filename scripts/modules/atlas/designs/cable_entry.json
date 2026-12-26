@@ -1,0 +1,38 @@
+{
+ "format": 1,
+ "name": "cable_entry",
+ "title": "Cable through a wall, with a gland",
+ "kind": "structure",
+ "does": ["bring a cable into an enclosure", "seal and hold a cable", "strain relief for a wire", "waterproof cable entry"],
+ "about": "The gland's rubber closes round the cable and takes the pull, so the solder joints inside don't. A PG7 fits cables of 3 to 6.5 mm, a PG9 of 4 to 8 mm. Cut the hole into your own wall and use the panel only as a pattern, or join the panel to it.",
+ "avoid": "flat cables and several cables in one gland: they leak.",
+ "params": {
+  "size": {"value": "PG7", "choices": {"PG7": {"bore": 12.8, "across": 17}, "PG9": {"bore": 15.5, "across": 21}}},
+  "t": {"value": 2.4, "least": 1.2, "most": 4, "unit": "mm", "what": "thickness of the wall"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "panel",
+   "title": "Panel",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "plate", "type": "box", "size": ["=across + 20", "=across + 20", "=t"], "at": [0, 0, 0]},
+    {"id": "hole", "type": "hole", "face": ">Z", "at": [[0, 0]], "size": "=bore"},
+    {"id": "inner", "type": "connector", "name": "inner", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {"do": "add_bought_part", "name": "gland_{size}", "library": "cable_gland", "params": {"size": "{size}"}, "title": "Cable gland {size}"},
+  {"do": "add_bought_part", "name": "locknut_{size}", "library": "gland_nut", "params": {"size": "{size}"}, "title": "Locknut {size}"},
+  {"do": "add_component", "part": "panel", "id": "panel", "ground": true},
+  {"do": "add_component", "part": "gland_{size}", "id": "gland"},
+  {"do": "add_component", "part": "locknut_{size}", "id": "locknut"},
+  {"do": "add_joint", "a": "panel.hole.1", "b": "gland.seat", "type": "rigid"},
+  {"do": "add_joint", "a": "panel.inner", "b": "locknut.bottom", "type": "rigid"}
+ ],
+ "ends": {"panel.inner": "the inside of the enclosure"},
+ "checks": [{"says": "the gland and its nut grip the wall from both sides", "expect": "gap('gland', 'panel') < 0.01 and gap('locknut', 'panel') < 0.01"}],
+ "source": [{"for": "thread 12.5 and 15.2 mm", "where": "DIN 40430, steel conduit thread PG7 and PG9"}]
+}

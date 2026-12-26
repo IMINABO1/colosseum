@@ -1,0 +1,108 @@
+{
+ "format": 1,
+ "name": "truss_beam",
+ "title": "Light truss beam",
+ "kind": "structure",
+ "does": ["span a gap with little material", "light and stiff beam, arm or bridge", "carry a load between two supports", "make a long part lighter"],
+ "about": "Triangles turn bending into pushing and pulling along the bars. The top and bottom bars do the work, the slanted ones keep them apart. Twice the height gives about four times the stiffness for hardly more material. Put the load where bars meet. Print it lying flat.",
+ "avoid": "sideways loads and twisting: it is as thin as a plate that way. Use two side by side with cross pieces, or a tube.",
+ "params": {
+  "span": {"value": 160, "least": 80, "most": 300, "unit": "mm", "what": "between the supports"},
+  "high": {"value": 28, "least": 16, "most": 60, "unit": "mm"},
+  "thick": {"value": 8, "least": 5, "most": 20, "unit": "mm", "what": "sideways"},
+  "bar": {"value": 5, "least": 3, "most": 10, "unit": "mm", "what": "width of the bars"},
+  "load_n": {"value": 50, "least": 1, "most": 150, "unit": "N", "what": "in the middle; used for the check"},
+  "material": {
+   "value": "PETG",
+   "what": "printed material",
+   "choices": {
+    "PETG": {"E": 1500, "yields": 50, "rho": 1.27},
+    "PLA": {"E": 2300, "yields": 55, "rho": 1.24},
+    "ABS": {"E": 1900, "yields": 40, "rho": 1.04},
+    "nylon": {"E": 1700, "yields": 70, "rho": 1.14}
+   }
+  }
+ },
+ "let": {"bay": "=span/4", "tri": "=high - bar", "leg": "=sqrt(bay*bay/4 + tri*tri)", "r": "=bay*tri/(bay + 2*leg)", "k": "=1 - bar/2/r"},
+ "needs": [
+  {"expect": "k > 0.35", "else": "the bars fill the triangles; make them thinner, or the beam higher or longer"},
+  {"expect": "high <= 0.6*span", "else": "it is too high for its length"}
+ ],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "beam",
+   "title": "Truss beam",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "side", "type": "sketch", "plane": "XZ", "shapes": [{"rect": ["=span + 2*bar + 8", "=high"], "at": [0, "=high/2"]}]},
+    {"id": "body", "type": "extrude", "sketch": "side", "distance": "=thick", "both": true},
+    {
+     "id": "up",
+     "type": "sketch",
+     "plane": "XZ",
+     "shapes": [
+      {
+       "cut": false,
+       "polygon": [["=-span/2 + bay/2 - k*bay/2", "=bar/2 + r - k*r"], ["=-span/2 + bay/2 + k*bay/2", "=bar/2 + r - k*r"], ["=-span/2 + bay/2", "=bar/2 + r + k*(tri - r)"]]
+      }
+     ]
+    },
+    {"id": "gap_up", "type": "extrude", "sketch": "up", "distance": "=2*thick", "both": true, "op": "cut"},
+    {"id": "gaps_up", "type": "pattern", "of": "gap_up", "linear": {"dir": [1, 0, 0], "step": "=bay", "count": 4}},
+    {
+     "id": "down",
+     "type": "sketch",
+     "plane": "XZ",
+     "shapes": [
+      {
+       "polygon": [
+        ["=-span/2 + bay - k*bay/2", "=high - bar/2 - r + k*r"],
+        ["=-span/2 + bay + k*bay/2", "=high - bar/2 - r + k*r"],
+        ["=-span/2 + bay", "=high - bar/2 - r - k*(tri - r)"]
+       ]
+      }
+     ]
+    },
+    {"id": "gap_down", "type": "extrude", "sketch": "down", "distance": "=2*thick", "both": true, "op": "cut"},
+    {"id": "gaps_down", "type": "pattern", "of": "gap_down", "linear": {"dir": [1, 0, 0], "step": "=bay", "count": 3}},
+    {"id": "left", "type": "connector", "name": "left", "origin": ["=-span/2", 0, 0], "z": [0, 0, -1]},
+    {"id": "right", "type": "connector", "name": "right", "origin": ["=span/2", 0, 0], "z": [0, 0, -1]},
+    {"id": "middle", "type": "connector", "name": "middle", "origin": [0, 0, "=high"], "z": [0, 0, 1]}
+   ]
+  },
+  {"do": "add_component", "part": "beam", "id": "beam", "ground": true}
+ ],
+ "ends": {"beam.left": "a support", "beam.right": "a support", "beam.middle": "the load"},
+ "checks": [
+  {
+   "says": "with {load_n} N in the middle it has at least twice the strength it needs",
+   "load": {
+    "on": "beam",
+    "held": [
+     {"box": [["=-span/2 - 2", "=-thick/2", 0], ["=-span/2 + 2", "=thick/2", 0]]},
+     {"box": [["=span/2 - 2", "=-thick/2", 0], ["=span/2 + 2", "=thick/2", 0]], "only": "yz"}
+    ],
+    "push": [{"box": [["=-bar", "=-thick/2", "=high"], ["=bar", "=thick/2", "=high"]], "force": [0, 0, "=-load_n"]}],
+    "bricks": 9000
+   },
+   "expect": "margin() > 2"
+  },
+  {
+   "says": "it bends less than two thirds as far as a solid square bar of the same weight would, and about a quarter as far at the sizes it starts with",
+   "load": {
+    "on": "beam",
+    "held": [
+     {"box": [["=-span/2 - 2", "=-thick/2", 0], ["=-span/2 + 2", "=thick/2", 0]]},
+     {"box": [["=span/2 - 2", "=-thick/2", 0], ["=span/2 + 2", "=thick/2", 0]], "only": "yz"}
+    ],
+    "push": [{"box": [["=-bar", "=-thick/2", "=high"], ["=bar", "=thick/2", "=high"]], "force": [0, 0, "=-load_n"]}],
+    "bricks": 9000
+   },
+   "expect": "bends() < load_n*span**3/(48*E*(mass('beam')/rho*1000/(span + 2*bar + 8))**2/12)*2/3"
+  }
+ ],
+ "tried": [{"span": 300, "high": 60, "thick": 10, "bar": 6, "load_n": 100}],
+ "source": [{"for": "bending of a bar on two supports, P L³ / 48 E I", "where": "Young and Budynas, Roark's Formulas for Stress and Strain, table of beams"}]
+}

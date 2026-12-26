@@ -123,10 +123,10 @@ def find(data, what: str, view: str, fragments=None) -> str:
     raise CommandError(f"there is no {what!r} in the {view}")
 
 
-def look(root, tags: list[str], view: str, wait=6.0) -> str | None:
-    """Ask the open app to take the person to something. Returns what it did, or None if no app answered."""
+def look(root, tags: list[str], view: str, wait=6.0, **more) -> str | None:
+    """Ask the open app to take the person to something, or for a picture. Returns what it did, or None if no app answered."""
     at = time.time_ns()
-    _write(root, LOOK, {"at": at, "tags": tags, "view": view})
+    _write(root, LOOK, {"at": at, "tags": tags, "view": view, **more})
     while time.time_ns() - at < wait * 1e9:
         time.sleep(.1)
         done = _read(root, LOOKED, {})

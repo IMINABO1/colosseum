@@ -19,15 +19,16 @@ class EngineMissing(RuntimeError):
 @lru_cache(1)
 def _library():
     here = Path(__file__).resolve()
-    spots = [p / FILE for p in here.parents] + [f for p in here.parents for f in (p / "build" / "bin").glob(f"*/{FILE}")]
+    spots = [p / FILE for p in here.parents] + [p / "build" / "lib" / FILE for p in here.parents]
     path = next((p for p in spots if p.is_file()), None)
     if path is None:
         raise EngineMissing(f"{FILE} isn't there. Build Atlas again with build_atlas.bat.")
     lib, at, i, d = C.CDLL(str(path)), C.c_void_p, C.c_int, C.c_double
     D, N = (np.ctypeslib.ndpointer(t, flags="C") for t in (np.float64, np.int32))
     for name, back, args in (("new", at, (d, d)), ("free", None, (at,)), ("pair", None, (at, i, i, d, d)), ("body", i, (at, d, D, D, i, N, N, D, d)), ("joint", i, (at, i, i, D, D, D, D, i)),
-                             ("motor", None, (at, i, i, d, d)), ("state", None, (at, D)), ("velocity", None, (at, i, D)), ("step", None, (at, D, d)), ("contacts", i, (at, i, N, D)), ("met", i, (at, i, N))):
-        fn = getattr(lib, f"ap_{name}")
+                             ("motor", None, (at, i, i, d, d)), ("rotor", None, (at, i, i, d, d, d)), ("teeth", i, (at, i, i)), ("mesh", None, (at, i, D, D, d)), ("pushed", d, (at, i)), ("part", None, (at, i)), ("effort", None, (at, i, D)), ("state", None, (at, D)), ("velocity", None, (at, i, D)), ("step", None, (at, D, d)), ("contacts", i, (at, i, N, D)), ("met", i, (at, i, N))):
+        if (fn := getattr(lib, f"ap_{name}", None)) is None:
+            raise EngineMissing(f"{path} is older than Atlas. Build Atlas again with build_atlas.bat.")
         fn.restype, fn.argtypes = back, args
     return lib
 
@@ -77,6 +78,32 @@ class World:
         slides = direction < 3
         # Bullet's motors run the other way from the position it measures.
         self.lib.ap_motor(self.h, joint, direction, -speed / self.unit if slides else -speed, most / self.unit if slides else most / self.unit ** 2)
+
+    def rotor(self, joint: int, direction: int, speed: float, inertia: float, rubs: float = 0.0):
+        """The joint is geared to a rotor that would go on at this speed. inertia: what the joint feels of it, in kg m2, or kg along a slide. rubs: the friction in both, in N m or N."""
+        slides = direction < 3
+        self.lib.ap_rotor(self.h, joint, direction, -speed / self.unit if slides else -speed, 1 / (inertia if slides else inertia / self.unit ** 2), rubs / self.unit if slides else rubs / self.unit ** 2)
+
+    def teeth(self, a: int, b: int) -> int:
+        """Two bodies whose teeth mesh."""
+        return self.lib.ap_teeth(self.h, a, b)
+
+    def mesh(self, teeth: int, spot, way, speed: float):
+        """Where the teeth touch, which way they push, and how much faster a goes that way than b."""
+        self.lib.ap_mesh(self.h, teeth, _d(spot) / self.unit, _d(way), speed / self.unit)
+
+    def pushed(self, teeth: int) -> float:
+        """Above 0 when the teeth pushed a along that way in the last step."""
+        return self.lib.ap_pushed(self.h, teeth)
+
+    def part(self, teeth: int):
+        self.lib.ap_part(self.h, teeth)
+
+    def effort(self, joint: int) -> tuple[np.ndarray, np.ndarray]:
+        """The force on the joint's second body over the last step, and the torque about that body's centre of mass."""
+        out = np.empty(6)
+        self.lib.ap_effort(self.h, joint, out)
+        return out[:3] * self.unit, out[3:] * self.unit ** 2
 
     def state(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Positions, quaternions (x y z w), velocities and turning speeds."""

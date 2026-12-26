@@ -133,7 +133,7 @@ TRIO = page(part("R", "R1", 50, 50, "1k"), part("R", "R2", 50, 50 + 2 * G, "1k")
 
 
 def board(*items, layers=2, edge=((100, 100), (140, 100), (140, 120), (100, 120))):
-    more = '(1 "In1.Cu" signal) (2 "In2.Cu" signal)' if layers > 2 else ""
+    more = " ".join(f'({k} "In{k}.Cu" signal)' for k in range(1, layers - 1))
     sides = "".join(f'(gr_line (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (layer "Edge.Cuts"))' for a, b in zip(edge, [*edge[1:], edge[0]]))
     return f'(kicad_pcb (version 20241229) (general (thickness 1.6)) (layers (0 "F.Cu" signal) {more} (31 "B.Cu" signal)) (net 0 "") {A} {B} {GND} {sides} {" ".join(items)})'
 
@@ -157,9 +157,10 @@ def test_a_board_keeps_its_edge_parts_tracks_and_fill():
 
 def test_what_a_board_cannot_hold_is_left_off_and_said():
     parts = [foot("R1", 110, 105, *two("", A, side="B"), side="B"), foot("R2", 120, 110, *two(A, B), rot=30), foot("R3", 130, 105, *two(B, GND, kind="thru_hole", drill="(drill oval 0.5 0.9)"))]
-    data, notes = importers_whole(board(*parts, '(segment (start 112 105) (end 120 112) (width 0.3) (layer "In1.Cu") (net 1))', layers=4))
-    assert not data["pcb"]["placement"] and not data["pcb"]["tracks"] and set(data["circuit"]["symbols"]) == {"R1", "R2", "R3"}
-    for says in ("underside", "multiple of 90", "slot", "4 copper layers"):
+    data, notes = importers_whole(board(*parts, '(segment (start 112 105) (end 120 112) (width 0.3) (layer "In1.Cu") (net 1))', layers=8))
+    assert set(data["pcb"]["placement"]) == {"R1"} and not data["pcb"]["tracks"] and set(data["circuit"]["symbols"]) == {"R1", "R2", "R3"}
+    assert data["pcb"]["placement"]["R1"]["side"] == "bottom" and "layers" not in data["pcb"]
+    for says in ("multiple of 90", "slot", "8 copper layers"):
         assert any(says in n for n in notes), (says, notes)
 
 

@@ -61,7 +61,7 @@ def answers(data: dict, root=None):
     except Exception:
         traceback.print_exc()
     yield {"apart": apart}
-    yield asdict(check(design, ("mech", "chip", "sim"), ctx))
+    yield asdict(check(design, ("mech", "chip", "code", "sim"), ctx))
 
 
 def main():

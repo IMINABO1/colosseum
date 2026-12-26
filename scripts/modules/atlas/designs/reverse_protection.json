@@ -1,0 +1,46 @@
+{
+ "format": 1,
+ "name": "reverse_protection",
+ "title": "Protection against a battery the wrong way round",
+ "kind": "circuit",
+ "does": ["protect a circuit from reversed battery polarity", "stop damage when plus and minus are swapped", "reverse polarity protection with little loss"],
+ "about": "The P-channel transistor sits in the plus wire, turned round: its drain is at the battery. The right way round it is opened by the pull to ground and loses only a few hundredths of a volt. The wrong way round its gate is above its source, so it stays shut.",
+ "avoid": "more than 12 V (the gate of this part takes no more; a zener diode from gate to source is needed there), or stopping current from flowing back into the battery.",
+ "params": {
+  "volts": {"value": 9, "least": 5, "most": 12, "unit": "V", "what": "the battery"},
+  "amps": {"value": 1, "least": 0.001, "most": 2, "unit": "A", "what": "what the circuit takes; used for the check"}
+ },
+ "commands": [
+  {"do": "add_symbol", "type": "PMOS", "ref": "Q1", "at": [12, 6], "rot": 90},
+  {"do": "add_symbol", "type": "R", "ref": "R1", "at": [12, -4], "rot": 90, "props": {"ohms": "100k"}},
+  {"do": "add_label", "net": "IN", "at": [0, 8], "to": "Q1.D", "kind": "power"},
+  {"do": "add_label", "net": "OUT", "at": [24, 8], "to": "Q1.S", "kind": "power"},
+  {"do": "connect", "a": "Q1.G", "b": "R1.1"},
+  {"do": "add_label", "net": "GND", "at": [12, -12], "to": "R1.2"},
+  {"do": "arrange"}
+ ],
+ "ends": {"IN": "the battery's plus", "OUT": "the circuit's supply", "GND": "ground"},
+ "bench": [
+  {"do": "add_symbol", "type": "SUPPLY", "ref": "PS1", "at": [-12, 0], "props": {"volts": "=volts", "amps_max": 4}},
+  {"do": "add_symbol", "type": "R", "ref": "RL", "at": [34, 0], "rot": 90, "props": {"ohms": "=volts/amps", "watts": "=volts*amps*2"}},
+  {"do": "connect", "a": "PS1.+", "b": "Q1.D"},
+  {"do": "add_label", "net": "GND", "at": [-12, -12], "to": "PS1.-"},
+  {"do": "connect", "a": "Q1.S", "b": "RL.1"},
+  {"do": "add_label", "net": "GND", "at": [34, -12], "to": "RL.2"}
+ ],
+ "checks": [
+  {"says": "the right way round it loses less than 0.15 V at {amps} A", "expect": "V('Q1.D','Q1.S') < 0.15"},
+  {
+   "says": "1 ms after the battery is put in the wrong way round, and from then on, the circuit sees less than 0.1 V",
+   "simulate": {"seconds": 0.02, "start": "settled", "drive": {"PS1": [[0, "=volts"], [0.005, "=-volts"]]}},
+   "expect": "start('V(OUT)') > 0.95*volts and lowest('V(OUT)', 0.006, 0.02) > -0.1"
+  }
+ ],
+ "source": [
+  {
+   "for": "P-channel transistor in the plus wire",
+   "where": "Texas Instruments, application report SLVA139, Reverse Current/Battery Protection Circuits",
+   "url": "https://www.ti.com/lit/an/slva139/slva139.pdf"
+  }
+ ]
+}

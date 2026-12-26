@@ -1,0 +1,38 @@
+{
+ "format": 1,
+ "name": "rc_lowpass",
+ "title": "Low-pass filter",
+ "kind": "circuit",
+ "does": ["filter noise from a sensor signal", "smooth a PWM output into a steady voltage", "remove high frequencies", "anti-aliasing filter for an analog input"],
+ "about": "Slow changes pass, fast ones are shorted to ground by the capacitor. At the cutoff f = 1 / (2πRC) a signal is down to 71 %; ten times higher only 10 % is left. To smooth PWM, put the cutoff at least 50 times below the PWM frequency.",
+ "avoid": "feeding anything that draws current: what comes next must take far less than the resistor lets through, such as an analog pin or an op-amp.",
+ "params": {
+  "hertz": {"value": 100, "least": 1, "most": 20000, "unit": "Hz", "what": "cutoff"},
+  "ohms": {"value": 10000, "least": 1000, "most": 100000, "unit": "Ω", "what": "10 kΩ or less in front of an analog pin"}
+ },
+ "let": {"farads": "=e24(1/(2*pi*ohms*hertz))", "f_real": "=1/(2*pi*ohms*farads)"},
+ "commands": [
+  {"do": "add_symbol", "type": "R", "ref": "R1", "at": [6, 0], "props": {"ohms": "=ohms"}},
+  {"do": "add_symbol", "type": "C", "ref": "C1", "at": [14, -6], "props": {"farads": "=farads"}},
+  {"do": "connect", "a": "R1.2", "b": "C1.1"},
+  {"do": "add_label", "net": "IN", "at": [0, 0], "to": "R1.1"},
+  {"do": "add_label", "net": "OUT", "at": [20, 0], "to": "R1.2"},
+  {"do": "add_label", "net": "GND", "at": [14, -12], "to": "C1.2"},
+  {"do": "arrange"}
+ ],
+ "ends": {"IN": "the signal", "OUT": "the filtered signal", "GND": "ground"},
+ "bench": [
+  {"do": "add_symbol", "type": "SIGNAL", "ref": "SG1", "at": [-12, 0], "props": {"hertz": "=f_real", "volts_peak": 1}},
+  {"do": "connect", "a": "SG1.+", "b": "R1.1"},
+  {"do": "add_label", "net": "GND", "at": [-12, -12], "to": "SG1.-"}
+ ],
+ "checks": [
+  {"says": "with standard parts the cutoff is {f_real} Hz, within 6 % of what was asked", "expect": "abs(f_real/hertz - 1) < 0.06"},
+  {
+   "says": "is 3 dB down at the cutoff and 20 dB down ten times higher",
+   "frequency": {"source": "SG1", "show": ["OUT"], "low": "=f_real/100", "high": "=f_real*100"},
+   "expect": "abs(at(f_real, 'OUT') + 3.01) < 0.1 and abs(at(10*f_real, 'OUT') + 20.04) < 0.15"
+  }
+ ],
+ "source": [{"for": "cutoff and slope", "where": "Horowitz and Hill, The Art of Electronics, 3rd edition, chapter 1"}]
+}

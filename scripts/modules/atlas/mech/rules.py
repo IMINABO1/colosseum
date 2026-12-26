@@ -7,6 +7,7 @@ import math
 import numpy as np
 
 from ..rules import WARNING, found, rule
+from . import stack  # noqa: F401
 from .model import MATERIALS, _aabb, _mat, _touch, material, material_name
 from .part import THREADS
 
@@ -86,7 +87,8 @@ def _nut_on(m, j) -> bool:
 def mismatch(ctx):
     """The two sides of a joint must match: hole and shaft size, thread, and position."""
     m = ctx.model
-    for jid, why in m.joint_errors.items():
+    m.meshes  # noqa: B018  finds the gears that don't meet
+    for jid, why in {**m.joint_errors, **m.mesh_errors}.items():
         yield found(f"{jid}: {why}", "Pick connectors that exist on both parts.", joints=[jid])
     for j in m.joints.values():
         if j.type == "fastener":
@@ -194,6 +196,9 @@ def sweep(ctx):
         if lim and not lim[0] <= j.value <= lim[1]:
             yield found(f"{j.id} is posed at {j.value:g}{unit}, outside its limits {lim[0]:g} to {lim[1]:g}{unit}.", "Change its position or its limits.",
                         severity=WARNING, title="Posed outside its limits", measured=j.value, joints=[j.id])
+        if j.id in m.meshes:        # it goes round with the joint it follows
+            continue
+        lim = _limits(m, j)
         hits = _collisions(m, j, carried, rest, lim, still)
         if not hits:
             continue
@@ -211,6 +216,8 @@ class _Still:
         self.mesh = {k: c.mesh.transform(_mat(c.loc)) for k, c in m.components.items() if c.placed}
         self.box = {k: mesh.bounding_box() for k, mesh in self.mesh.items()}
         self.points = {k: mesh.to_mesh().vert_properties[:, :3] for k, mesh in self.mesh.items()}
+        self.middles = np.array([(p.max(0) + p.min(0)) / 2 for p in self.points.values()])
+        self.reach = np.array([np.linalg.norm(np.ptp(p, 0)) / 2 for p in self.points.values()])
         self.area = {k: mesh.surface_area() for k, mesh in self.mesh.items()}
         self._between: dict = {}
 
@@ -243,17 +250,21 @@ def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str]]
     Two parts a distance g apart can't meet before one of them has moved g, so each step can be that long and nothing
     thin is jumped over. Parts already in contact are followed in steps of half a millimetre."""
     place, axis = m.motion(j, carried)
+    train = _Train(m, j, carried, still) if len(m.spread({j.id: j.value})) > 1 else None
     origin, along = axis[:, 3], axis[:, 2]
     turn = j.type == "revolute"
     along_axis = {k: ((p - origin) @ along) for k, p in still.points.items()}
     radius = {k: float(np.linalg.norm((p - origin) - np.outer(along_axis[k], along), axis=1).max()) for k, p in still.points.items()}
     span = {k: (float(s.min()), float(s.max())) for k, s in along_axis.items()}
     fixed = [k for k in still.mesh if k not in carried]
+    from_axis = still.middles - origin
+    from_axis = np.linalg.norm(from_axis - np.outer(from_axis @ along, along), axis=1) - still.reach
+    clear = dict(zip(still.points, from_axis.tolist()))     # nothing of a part is nearer to the axis than this
     moved: dict = {}
 
     def at(a, v):
         if (a, v) not in moved:
-            mesh = still.mesh[a].transform(place(v))
+            mesh = still.mesh[a].transform(train(a, v) if train else place(v))
             moved[a, v] = mesh, mesh.bounding_box()
         return moved[a, v]
 
@@ -262,21 +273,23 @@ def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str]]
     for way in (1, -1):
         best = None
         for a in carried:
-            for b in fixed:
+            for b in train.others[a] if train else fixed:
                 if frozenset((a, b)) in rest:
                     continue
-                if turn:
-                    if span[a][0] > span[b][1] or span[b][0] > span[a][1]:
+                if train:
+                    per_mm, end = train.per_mm(a, b), start + way * train.span(a, b)
+                elif turn:
+                    if span[a][0] > span[b][1] or span[b][0] > span[a][1] or clear[b] > radius[a] or clear[a] > radius[b]:
                         continue
                     per_mm, end = math.degrees(1 / max(min(radius[a], radius[b]), .5)), start + way * 360
                 else:
                     per_mm = 1.0
                     end = start + way * max(0.0, (span[b][1] - span[a][0]) if way > 0 else (span[a][1] - span[b][0]))
-                if lim:
-                    end = lim[1] if way > 0 else lim[0]
+                if lim and math.isfinite(lim[way > 0]):
+                    end = lim[way > 0]
                 if best:
                     end = max(end, best[0]) if way < 0 else min(end, best[0])
-                v = _first_touch(still, a, b, at, j.value, start, end, way, per_mm)
+                v = _first_touch(still, a, b, at, j.value, start, end, way, per_mm, bool(train) and b in carried)
                 if v is not None:
                     best = (v, a, b)
         if best and best[0] not in [h[0] for h in out]:
@@ -284,21 +297,70 @@ def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str]]
     return out
 
 
-def _first_touch(still, a, b, at, now, start, end, way, per_mm):
-    solid, v = .1 + 1e-4 * min(still.area[a], still.area[b]), start
+class _Train:
+    """What a joint's gears bring along: each part has a way of its own, and can hit the others."""
+
+    def __init__(self, m, j, carried, still):
+        self.m, self.j, self.carried, self.poses = m, j, carried, {}
+        values = m.spread({j.id: j.value})
+        self.back = {k: m.components[k].loc.inverse() for k in carried}
+        by = {k: [x for x in values if k in m.moved_by(m.joints[x], alone=True)] for k in carried}
+        mated = {frozenset(x.parts) for x in m.meshes.values()}
+        self.others = {a: [b for b in still.mesh if (b not in carried or a < b and by[a] != by[b]) and frozenset((a, b)) not in mated] for a in carried}
+        ahead = m.spread({j.id: j.value + 1})
+        rate = {x: abs(ahead[x] - values[x]) for x in values}
+        wide = float(np.linalg.norm(np.max([p.max(0) for p in still.points.values()], 0) - np.min([p.min(0) for p in still.points.values()], 0)))
+        self.far = {k: max(((360 if m.joints[x].type == "revolute" else wide) / rate[x] for x in by[k]), default=0) for k in carried}
+        # An arc is longer than the straight line, so a small step gives how fast the farthest point goes.
+        self.pace = {k: sum(rate[x] * (math.radians(wide) if m.joints[x].type == "revolute" else 1) for x in by[k]) if len(by[k]) > 1 else
+                     float(np.linalg.norm(still.points[k] @ (T := self(k, j.value + .01))[:, :3].T + T[:, 3] - still.points[k], axis=1).max()) / .01 * 1.001 for k in carried}
+
+    def __call__(self, k, v) -> np.ndarray:
+        if v not in self.poses:
+            there = self.m.posed({self.j.id: v})
+            self.poses = {v: {k: _mat(there[k] * self.back[k]) for k in self.carried}}
+        return self.poses[v][k]
+
+    def span(self, a, b) -> float:
+        """How far the joint has to go before the two have been everywhere."""
+        return max(self.far[a], self.far.get(b, 0))
+
+    def per_mm(self, a, b) -> float:
+        return 1 / max(self.pace[a] + self.pace.get(b, 0), 1e-6)
+
+
+def _limits(m, j) -> list[float] | None:
+    """How far a joint can go, also counting the limits of the joints geared to it."""
+    lim = list(j.data["limits"]) if j.data.get("limits") else [-math.inf, math.inf]
+    here, there = m.spread({j.id: j.value}), m.spread({j.id: j.value + 1})
+    for k in here:
+        if k != j.id and (on := m.joints[k].data.get("limits")):
+            ends = sorted(j.value + (x - m.joints[k].value) / (there[k] - here[k]) for x in on)
+            lim = [max(lim[0], ends[0]), min(lim[1], ends[1])]
+    return lim if lim != [-math.inf, math.inf] else None
+
+
+def _first_touch(still, a, b, at, now, start, end, way, per_mm, moves=False):
+    solid, v, most = .1 + 1e-4 * min(still.area[a], still.area[b]), start, math.inf
     while True:
         left = (end - v) * way
         if v == now:
             shared, gap = still.between(a, b)
         else:
             mesh, box = at(a, v)
-            shared = _shared(mesh, box, still.mesh[b], still.box[b])
-            gap = _distance(mesh, box, still.mesh[b], still.box[b]) if shared <= solid and left > 1e-9 else 0.0
+            other, its = at(b, v) if moves else (still.mesh[b], still.box[b])
+            shared = _shared(mesh, box, other, its)
+            if shared > solid or left <= 1e-9 or most <= .5:        # it is closer than the shortest step, so how close doesn't matter
+                gap = 0.0
+            else:
+                gap = _distance(mesh, box, other, its)
         if shared > solid:
             return v
         if left <= 1e-9 or gap * per_mm > left + 1e-6:      # there, or too far apart to meet on the way
             return None
-        v += way * max(gap, .5) * per_mm
+        step = max(gap, .5)
+        most = (most if most <= .5 else gap) + step
+        v += way * step * per_mm
         if (v - end) * way > 0:
             v = end
 

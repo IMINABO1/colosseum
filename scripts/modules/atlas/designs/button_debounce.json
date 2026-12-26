@@ -1,0 +1,64 @@
+{
+ "format": 1,
+ "name": "button_debounce",
+ "title": "Push button without bounce",
+ "kind": "circuit",
+ "does": ["debounce a button", "read a push button cleanly with a microcontroller", "stop a switch from counting twice", "button with pull-up resistor"],
+ "about": "The contacts of a button jump open and closed for a few milliseconds. The capacitor is charged and emptied slowly enough that those jumps don't reach the pin. The pin reads low while the button is pressed. Use an input with hysteresis, as nearly every microcontroller has.",
+ "avoid": "keys that must react within a millisecond. If the program can spare a timer, debouncing in code needs only the pull-up.",
+ "params": {
+  "bounce_ms": {"value": 5, "least": 1, "most": 20, "unit": "ms", "what": "how long the contacts jump; most settle within 5 ms"},
+  "vcc": {"value": 5, "least": 1.8, "most": 5, "unit": "V", "what": "the supply of the pin; used for the check"}
+ },
+ "let": {"r_up": "=10000", "r_series": "=10000", "farads": "=e12(2.5*bounce_ms/1000/r_series)", "tau_down": "=r_series*farads", "tau_up": "=(r_up + r_series)*farads"},
+ "commands": [
+  {"do": "add_symbol", "type": "PUSHBUTTON", "ref": "SW1", "at": [6, -4], "rot": 90},
+  {"do": "add_symbol", "type": "R", "ref": "R1", "at": [6, 10], "rot": 90, "props": {"ohms": "=r_up"}},
+  {"do": "add_symbol", "type": "R", "ref": "R2", "at": [14, 4], "props": {"ohms": "=r_series"}},
+  {"do": "add_symbol", "type": "C", "ref": "C1", "at": [22, -4], "props": {"farads": "=farads"}},
+  {"do": "connect", "a": "R1.2", "b": "SW1.1"},
+  {"do": "connect", "a": "SW1.1", "b": "R2.1"},
+  {"do": "connect", "a": "R2.2", "b": "C1.1"},
+  {"do": "add_label", "net": "VCC", "at": [6, 18], "to": "R1.1", "kind": "power"},
+  {"do": "add_label", "net": "OUT", "at": [28, 4], "to": "R2.2"},
+  {"do": "add_label", "net": "GND", "at": [6, -12], "to": "SW1.2"},
+  {"do": "add_label", "net": "GND", "at": [22, -12], "to": "C1.2"},
+  {"do": "arrange"}
+ ],
+ "ends": {"VCC": "the supply of the microcontroller", "OUT": "an input pin", "GND": "ground"},
+ "bench": [
+  {"do": "add_symbol", "type": "SUPPLY", "ref": "PS1", "at": [-12, 0], "props": {"volts": "=vcc", "amps_max": 1}},
+  {"do": "add_label", "net": "VCC", "at": [-12, 12], "to": "PS1.+", "kind": "power"},
+  {"do": "add_label", "net": "GND", "at": [-12, -12], "to": "PS1.-"}
+ ],
+ "checks": [
+  {"says": "rests at {vcc} V and draws nothing", "expect": "V('OUT') > 0.99*vcc and I('R1') < 1e-6"},
+  {"says": "held down, the pin is at 0 V", "with": [{"do": "set_props", "ref": "SW1", "props": {"closed": true}}], "expect": "V('OUT') < 0.02*vcc"},
+  {
+   "says": "a press that jumps for {bounce_ms} ms arrives as one clean fall: the pin passes 0.3 of the supply only after the jumping is over, and stays below it",
+   "simulate": {
+    "seconds": "=12*tau_down",
+    "start": "settled",
+    "drive": {
+     "SW1": [
+      [0, "open"],
+      ["=tau_down", "closed"],
+      ["=tau_down + bounce_ms/5000", "open"],
+      ["=tau_down + bounce_ms/2500", "closed"],
+      ["=tau_down + bounce_ms*3/5000", "open"],
+      ["=tau_down + bounce_ms/1250", "closed"],
+      ["=tau_down + bounce_ms/1000*0.9", "open"],
+      ["=tau_down + bounce_ms/1000", "closed"]
+     ]
+    }
+   },
+   "expect": "first('V(OUT)', 0.3*vcc) > tau_down + bounce_ms/1000 and highest('V(OUT)', 4*tau_down, 12*tau_down) < 0.3*vcc"
+  },
+  {
+   "says": "rises after release with the time constant (R1 + R2) × C",
+   "simulate": {"seconds": "=6*tau_up", "drive": {"SW1": [[0, "open"]]}},
+   "expect": "abs(first('V(OUT)', 0.632*vcc) - tau_up) < 0.05*tau_up"
+  }
+ ],
+ "source": [{"for": "how long switches bounce, and the RC with hysteresis", "where": "Jack Ganssle, A Guide to Debouncing"}]
+}

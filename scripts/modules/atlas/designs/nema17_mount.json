@@ -1,0 +1,108 @@
+{
+ "format": 1,
+ "name": "nema17_mount",
+ "title": "Mount for a NEMA 17 stepper motor",
+ "kind": "structure",
+ "does": ["hold a motor", "mount a NEMA 17 stepper motor on a plate", "motor bracket"],
+ "about": "The motor goes in from behind, its round step sits in the 22.6 mm hole and centres it, and four M3 screws hold its face. The two side walls take the pull of a belt. A stepper motor gets up to 80 °C hot: use ABS or nylon if it works hard, because PLA goes soft at 60 °C.",
+ "avoid": "other sizes: NEMA 14 has its screws 26 mm apart and NEMA 23 has them 47.1 mm apart.",
+ "params": {
+  "axis_h": {"value": 28, "least": 27.5, "most": 60, "unit": "mm", "what": "how high the motor's axis is above the plate it stands on"},
+  "t": {"value": 5, "least": 4, "most": 8, "unit": "mm", "what": "thickness of the face and foot"},
+  "depth": {"value": 45, "least": 35, "most": 60, "unit": "mm"},
+  "belt_n": {"value": 40, "least": 1, "most": 100, "unit": "N", "what": "sideways pull on the shaft; used for the check"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"rib": "=4", "wide": "=43.5 + 2*rib"},
+ "needs": [{"expect": "axis_h - 21.2 >= t + 0.3", "else": "the motor would hit the foot; put the axis higher"}],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "mount",
+   "title": "NEMA 17 mount",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "foot", "type": "box", "size": ["=wide", "=depth", "=t"], "at": [0, "=depth/2", 0]},
+    {"id": "face", "type": "box", "size": ["=wide", "=t", "=axis_h + 22"], "at": [0, "=t/2", 0]},
+    {
+     "id": "side",
+     "type": "sketch",
+     "plane": "YZ",
+     "shapes": [{"polygon": [["=t/2", "=t/2"], ["=depth", "=t/2"], ["=depth", "=t + 2"], ["=t", "=axis_h + 22"], ["=t/2", "=axis_h + 22"]]}]
+    },
+    {"id": "ribs", "type": "extrude", "sketch": "side", "distance": "=wide", "both": true},
+    {"id": "room", "type": "box", "size": ["=wide - 2*rib", "=depth", "=axis_h + 30"], "at": [0, "=t + depth/2", "=t"], "op": "cut"},
+    {"id": "pilot", "type": "hole", "face": "<Y", "at": [[0, "=axis_h"]], "size": 22.6},
+    {
+     "id": "motor",
+     "type": "hole",
+     "face": "<Y",
+     "at": [[15.5, "=axis_h + 15.5"], [15.5, "=axis_h - 15.5"], [-15.5, "=axis_h + 15.5"], [-15.5, "=axis_h - 15.5"]],
+     "size": "M3",
+     "kind": "clearance"
+    },
+    {
+     "id": "foot_hole",
+     "type": "hole",
+     "face": "<Z",
+     "at": [[14, "=-(depth - 8)"], [-14, "=-(depth - 8)"], [14, "=-(t + 8)"], [-14, "=-(t + 8)"]],
+     "size": "M4",
+     "kind": "clearance"
+    }
+   ]
+  },
+  {"do": "add_component", "part": "mount", "id": "mount", "ground": true}
+ ],
+ "ends": {"mount.motor.1": "the motor's face, with an M3 screw (motor.2 to motor.4 too)", "mount.foot_hole.1": "what it stands on, with an M4 screw (foot_hole.2 to .4 too)"},
+ "bench": [
+  {
+   "do": "add_part",
+   "name": "motor",
+   "title": "NEMA 17 motor, for the check",
+   "material": "steel",
+   "process": "machined",
+   "features": [
+    {"id": "body", "type": "box", "size": [42.3, 42.3, 40], "at": [0, 0, 0]},
+    {"id": "step", "type": "cylinder", "d": 22, "h": 2, "at": [0, 0, 40]},
+    {"id": "shaft", "type": "cylinder", "d": 5, "h": 22, "at": [0, 0, 42]},
+    {
+     "id": "m",
+     "type": "hole",
+     "face": {"dir": ">Z", "near": [18, 0, 40]},
+     "at": [[15.5, 15.5], [15.5, -15.5], [-15.5, 15.5], [-15.5, -15.5]],
+     "size": "M3",
+     "kind": "tapped",
+     "depth": 5
+    },
+    {"id": "front", "type": "connector", "name": "front", "origin": [0, 0, 40], "z": [0, 0, 1]}
+   ]
+  },
+  {"do": "add_component", "part": "motor", "id": "motor"},
+  {"do": "add_feature", "part": "mount", "feature": {"id": "behind", "type": "connector", "name": "behind", "origin": [0, "=t", "=axis_h"], "z": [0, 1, 0]}},
+  {"do": "add_joint", "a": "mount.behind", "b": "motor.front", "type": "rigid"},
+  {"do": "add_screw", "hole": "mount.motor.1"},
+  {"do": "add_screw", "hole": "mount.motor.2"},
+  {"do": "add_screw", "hole": "mount.motor.3"},
+  {"do": "add_screw", "hole": "mount.motor.4"}
+ ],
+ "checks": [
+  {"says": "a 42.3 mm motor fits in with room on every side", "expect": "axis_h - 21.15 - t > 0.3 and wide - 2*rib - 42.3 > 1"},
+  {
+   "says": "standing on its four foot holes, the face moves less than 0.5 mm when a belt pulls with {belt_n} N, with four times the strength it needs",
+   "load": {
+    "on": "mount",
+    "held": [
+     {"box": [["=14 - 5", "=depth - 8 - 5", 0], ["=14 + 5", "=depth - 8 + 5", "=t"]]},
+     {"box": [["=14 - 5", "=t + 8 - 5", 0], ["=14 + 5", "=t + 8 + 5", "=t"]]},
+     {"box": [["=-14 - 5", "=depth - 8 - 5", 0], ["=-14 + 5", "=depth - 8 + 5", "=t"]]},
+     {"box": [["=-14 - 5", "=t + 8 - 5", 0], ["=-14 + 5", "=t + 8 + 5", "=t"]]}
+    ],
+    "push": [{"box": [[-20, 0, "=axis_h - 20"], [20, "=t", "=axis_h + 20"]], "force": ["=belt_n", 0, 0]}]
+   },
+   "expect": "bends() < 0.5 and margin() > 4"
+  }
+ ],
+ "tried": [{"axis_h": 60, "depth": 60, "belt_n": 100}],
+ "source": [{"for": "31 mm between screws, 22 mm step, 42.3 mm wide", "where": "NEMA ICS 16, motion control motors, size 17 face"}]
+}

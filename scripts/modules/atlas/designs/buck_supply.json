@@ -1,0 +1,58 @@
+{
+ "format": 1,
+ "name": "buck_supply",
+ "title": "Step-down supply with a converter module",
+ "kind": "circuit",
+ "does": ["step 12 V down to 5 V", "make a lower voltage from a higher one without heat", "power a board or USB device from a battery or adapter", "voltage regulator, efficient"],
+ "about": "An LM2596 type module switches the input on and off quickly and smooths it, so little is lost as heat. The capacitors carry the current pulses; keep them close to the module. Turn the module's screw to the wanted voltage before anything is connected to it.",
+ "avoid": "microphones, radios and precise sensors, which pick up its ripple (follow it with ldo_supply), or a load above 2 A.",
+ "params": {
+  "volts": {"value": 5, "least": 1.5, "most": 12, "unit": "V", "what": "output"},
+  "amps": {"value": 1, "least": 0.01, "most": 2, "unit": "A", "what": "the most the load takes; used for the check"},
+  "v_in": {"value": 12, "least": 4.5, "most": 28, "unit": "V", "what": "input; used for the check"}
+ },
+ "needs": [{"expect": "v_in >= volts + 2", "else": "the input must be at least 2 V above the output"}],
+ "commands": [
+  {"do": "add_symbol", "type": "BUCK", "ref": "U1", "at": [16, 0], "props": {"volts": "=volts"}},
+  {"do": "add_symbol", "type": "CP", "ref": "C1", "at": [4, -4], "props": {"farads": "100u", "volts_max": 35}},
+  {"do": "add_symbol", "type": "CP", "ref": "C2", "at": [30, -4], "props": {"farads": "220u", "volts_max": 25}},
+  {"do": "add_symbol", "type": "C", "ref": "C3", "at": [36, -4], "props": {"farads": "100n"}},
+  {"do": "add_label", "net": "IN", "at": [0, 6], "to": "U1.IN+", "kind": "power"},
+  {"do": "connect", "a": "U1.IN+", "b": "C1.+"},
+  {"do": "add_label", "net": "OUT", "at": [40, 6], "to": "U1.OUT+", "kind": "power"},
+  {"do": "connect", "a": "U1.OUT+", "b": "C2.+"},
+  {"do": "connect", "a": "C2.+", "b": "C3.1"},
+  {"do": "add_label", "net": "GND", "at": [4, -12], "to": "C1.-"},
+  {"do": "add_label", "net": "GND", "at": [16, -12], "to": "U1.IN-"},
+  {"do": "add_label", "net": "GND", "at": [24, -12], "to": "U1.OUT-"},
+  {"do": "add_label", "net": "GND", "at": [30, -12], "to": "C2.-"},
+  {"do": "add_label", "net": "GND", "at": [36, -12], "to": "C3.2"},
+  {"do": "arrange"}
+ ],
+ "ends": {"IN": "the higher voltage, 28 V at most", "OUT": "what it powers", "GND": "ground"},
+ "bench": [
+  {"do": "add_symbol", "type": "SUPPLY", "ref": "PS1", "at": [-12, 0], "props": {"volts": "=v_in", "amps_max": 3}},
+  {"do": "add_symbol", "type": "R", "ref": "RL", "at": [48, -4], "props": {"ohms": "=volts/amps", "watts": "=volts*amps*2"}},
+  {"do": "connect", "a": "PS1.+", "b": "U1.IN+"},
+  {"do": "add_label", "net": "GND", "at": [-12, -12], "to": "PS1.-"},
+  {"do": "connect", "a": "U1.OUT+", "b": "RL.1"},
+  {"do": "add_label", "net": "GND", "at": [48, -12], "to": "RL.2"}
+ ],
+ "checks": [
+  {"says": "gives {volts} V within 3 % at {amps} A from {v_in} V", "expect": "abs(V('OUT') - volts) < 0.03*volts"},
+  {"says": "takes less from the input than a linear regulator would: energy is mostly passed on, not burnt", "expect": "I('PS1') < 0.02 + amps*volts/v_in/0.8"},
+  {
+   "says": "is at its voltage 50 ms after switching on and doesn't overshoot by more than 5 %",
+   "simulate": {"seconds": 0.05},
+   "expect": "abs(end('V(OUT)') - volts) < 0.03*volts and highest('V(OUT)') < 1.05*volts"
+  }
+ ],
+ "tried": [{"volts": 12, "v_in": 15}, {"volts": 2, "v_in": 4.5}, {"volts": 3.3, "v_in": 24, "amps": 2}],
+ "source": [
+  {
+   "for": "input and output capacitors, 40 V input limit and dropout",
+   "where": "Texas Instruments, LM2596 datasheet",
+   "url": "https://www.ti.com/lit/ds/symlink/lm2596.pdf"
+  }
+ ]
+}

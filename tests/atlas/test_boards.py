@@ -384,6 +384,17 @@ def test_a_pack_without_a_voltage_limit_is_not_trusted():
         del DEVICES["NO_LIMIT"]
 
 
+def test_an_uno_is_drawn_with_its_pins_where_they_are():
+    from atlas.draw.wiring import module_of
+    from atlas.elec.footprints import footprint
+    d = build(sym("ARDUINO_UNO", "A1"))
+    dev = Circuit(d.data).devices["A1"]
+    real = {p.num: (p.x, p.y) for p in footprint("Arduino_Uno_Shield").pads}
+    drawn = module_of(dev)["pins"]
+    for p in dev.pins:
+        assert max(abs(a - b) for a, b in zip(drawn[p.name], real[p.num])) < .06, (p.name, drawn[p.name], real[p.num])
+
+
 if __name__ == "__main__":
     bad = 0
     for name, fn in list(globals().items()):

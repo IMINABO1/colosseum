@@ -36,6 +36,7 @@ if(WITH_BULLET)
   add_subdirectory(rigidbody)
 endif()
 
+add_subdirectory(atlas_mcu)
 add_subdirectory(atlas_physics)
 
 

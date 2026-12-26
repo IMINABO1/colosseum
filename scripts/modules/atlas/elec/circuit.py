@@ -414,6 +414,11 @@ def rename_symbol(d: Design, ref: str, to: str):
     for table in (d.data["wiring"]["modules"], d.data["pcb"].get("placement", {})):
         if ref in table:
             table[to] = table.pop(ref)
+    from .. import harness
+    from ..mech import wired
+    from . import programs
+    for m in (programs, wired, harness):
+        m.renamed(d.data, ref, to)
 
 
 @command
@@ -426,6 +431,11 @@ def delete_symbol(d: Design, ref: str):
         del c["wires"][wid]
     d.data["wiring"]["modules"].pop(ref, None)
     d.data["pcb"].get("placement", {}).pop(ref, None)
+    from .. import harness
+    from ..mech import wired
+    from . import programs
+    for m in (programs, wired, harness):
+        m.deleted(d.data, ref)
     _tidy(d)
 
 

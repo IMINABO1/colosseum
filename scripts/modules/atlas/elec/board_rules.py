@@ -7,10 +7,11 @@ import re
 from collections import Counter
 
 from ..rules import WARNING, found, rule
-from .board import _boxes, distance, meeting, overlap, width_for
+from .board import LAYERS, _boxes, distance, meeting, width_for
 from .copper_current import track_amps
-from .footprints import footprint
 from .library import fmt
+from .place import ROOM, belongs
+from . import sourcing  # noqa: F401
 
 
 @rule("P01", "Copper too close", "board")
@@ -53,13 +54,13 @@ def clearance(ctx):
 
 @rule("P02", "Track too thin for its current", "board", rise_c=10.0)
 def track_width(ctx):
-    """IPC-2221: a track that carries too much current for its width heats up."""
+    """IPC-2221: a track that carries too much current for its width heats up. On an inner layer, where no air cools it, it must be wider."""
     b = ctx.board
     if not b.exists:
         return
     amps, thin = track_amps(ctx.ckt, ctx.dc, b), {}
     for tid, t in ctx.data["pcb"].get("tracks", {}).items():
-        need = width_for(amps.get(tid, 0), ctx.limit("P02", "rise_c"))
+        need = width_for(amps.get(tid, 0), ctx.limit("P02", "rise_c"), b.copper_mm(t["layer"]), t["layer"] not in LAYERS)
         if t["w"] < need - 1e-3:
             thin.setdefault(t["net"], []).append((need, tid, t["w"]))
         if t["w"] < b.rules["min_track"] - 1e-6:
@@ -67,8 +68,9 @@ def track_width(ctx):
                         title="Track too thin to make", measured=t["w"], limit=b.rules["min_track"], unit="mm", nets=[t["net"]], items=[tid])
     for net, tracks in thin.items():
         need, tid, w = max(tracks)
-        yield found(f"Track {tid} on {net} is {w:g} mm wide and carries {fmt(amps[tid], 'A')}; it needs {need:.2f} mm.",
-                    f"Widen it to {math.ceil(need * 10) / 10:g} mm.", measured=w, limit=round(need, 2), unit="mm", nets=[net], items=[t for _, t, _ in sorted(tracks, reverse=True)])
+        inside = ctx.data["pcb"]["tracks"][tid]["layer"] not in LAYERS
+        yield found(f"Track {tid} on {net} is {w:g} mm wide and carries {fmt(amps[tid], 'A')}; it needs {need:.2f} mm{' inside the board' * inside}.",
+                    f"Widen it to {math.ceil(need * 10) / 10:g} mm{', or move it to the top or bottom' * inside}.", measured=w, limit=round(need, 2), unit="mm", nets=[net], items=[t for _, t, _ in sorted(tracks, reverse=True)])
 
 
 @rule("P03", "Not routed", "board")
@@ -113,18 +115,17 @@ def annular(ctx):
 
 @rule("P06", "Parts overlap on the board", "board")
 def courtyards(ctx):
-    """Two components need the same space."""
+    """Two components need the same space, or the leads of one come through under one on the other side."""
     b = ctx.board
     if not b.exists:
         return
-    refs = [r for r in b.parts if b.parts[r].court != (0, 0, 0, 0)]
-    for x, y in itertools.combinations(refs, 2):
-        if _boxes(b.court(x), b.court(y), -.01) and overlap(b.court_shape(x), b.court_shape(y)):
-            yield found(f"{x} and {y} overlap.", "Move one of them.", symbols=[x, y])
-    for r in refs:
+    for x, y in itertools.combinations(b.parts, 2):
+        if b.clash(x, y):
+            yield found(f"{x} and {y} overlap." if b.side(x) == b.side(y) else f"{x} and {y} are on opposite sides, but the leads of one come through under the other.", "Move one of them.", symbols=[x, y])
+    for r in (r for r in b.parts if b.parts[r].court != (0, 0, 0, 0)):
         c = b.court(r)
         for h in b.holes:
-            (hx, hy), rad = h["at"], h["d"] / 2 + 1.2
+            (hx, hy), rad = h["at"], h["d"] / 2 + ROOM
             if c[0] < hx + rad and c[2] > hx - rad and c[1] < hy + rad and c[3] > hy - rad:
                 yield found(f"{r} sits over the mounting hole at ({hx:g}, {hy:g}), so a screw head won't fit.", "Move it away.", severity=WARNING, symbols=[r], point=[hx, hy])
 
@@ -143,9 +144,6 @@ def unplaced(ctx):
     b = ctx.board
     if not b.exists:
         return
-    for ref, dev in ctx.ckt.devices.items():
-        s = ctx.ckt.symbols[ref]
-        if ref in b.placement or s.get("off_board") or dev.category in ("Module", "Source", "Load"):
-            continue
-        if footprint(b.footprint_name(ref)):
+    for ref in belongs(ctx.ckt):
+        if ref not in b.placement:
             yield found(f"{ref} isn't placed on the board.", "Place it, or mark it off-board.", symbols=[ref])

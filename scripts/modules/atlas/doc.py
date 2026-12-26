@@ -20,6 +20,7 @@ from .expr import ExprError, call_names, names_used, number, resolve_params
 from .versions import Version, Versions
 
 FILE = "design.atlas.json"
+SOLIDS = "solids.json"
 UNDO_KEEP = 200
 
 EMPTY = {
@@ -205,6 +206,8 @@ class Design:
 
     def _save(self, before: dict, author: str, note: str):
         entry = {"rev": before["rev"] + 1, "author": author, "time": time.time(), "note": note, "before": before}
+        if before.get("solids") and before["solids"] == self.data.get("solids"):     # imported solids are big and seldom change
+            entry |= {"before": {k: v for k, v in before.items() if k != "solids"}, "same_solids": True}
         self.data["rev"], self.unkept = entry["rev"], ""
         try:
             log, tree = self._kept(before), self._tree(before)
@@ -257,7 +260,8 @@ class Design:
         return log[number - 1]
 
     def at(self, v: Version) -> dict:
-        return _filled(json.loads(self.versions.files(v)[FILE]))
+        files = self.versions.files(v)
+        return _filled({**json.loads(files[FILE]), **({"solids": json.loads(files[SOLIDS])} if SOLIDS in files else {})})
 
     def restore(self, number: int, author: str = "you") -> str | None:
         """Make the design what it was in a version. That is a new change, so every later version stays and undo works."""
@@ -271,6 +275,22 @@ class Design:
             self.data = old
             self._save(before, author, f"Back to version {number}: {v.title}")
         return v.title
+
+    def replace(self, change, author: str, note: str) -> bool:
+        """Change the whole design at once: change gets what it is now and gives what it should be."""
+        with self._lock():
+            self.reload()
+            before = self.data
+            self.data = _filled({**change(copy.deepcopy(before)), "rev": before["rev"]})
+            try:
+                resolve_params(self.data["params"])
+            except ValueError as e:
+                self.data = before
+                raise CommandError(str(e)) from None
+            if self.data == before:
+                return False
+            self._save(before, author, note)
+        return True
 
     def rename(self, number: int, name: str):
         """Name a version, so it is easy to find. An empty name takes it away."""
@@ -315,7 +335,7 @@ class Design:
                 return None
             e = json.loads(entries[-1].read_text(encoding="utf-8"))
             now = copy.deepcopy(self.data)
-            self.data = _filled(e["before"])
+            self.data = _filled({**e["before"], **({"solids": now["solids"]} if e.get("same_solids") else {})})
             self.data["rev"] = now["rev"]
             entries[-1].with_suffix(".redo").write_text(json.dumps({**e, "after": now}), encoding="utf-8")
             entries[-1].unlink()
@@ -362,7 +382,8 @@ def _text(data: dict) -> str:
 
 def _files(data: dict) -> dict[str, str]:
     """What a version holds. The revision counts changes and isn't part of the design."""
-    return {FILE: _text({k: v for k, v in data.items() if k != "rev"})}
+    solids = {SOLIDS: _text(data["solids"])} if data.get("solids") else {}
+    return {FILE: _text({k: v for k, v in data.items() if k not in ("rev", "solids")}), **solids}
 
 
 def _filled(data: dict) -> dict:

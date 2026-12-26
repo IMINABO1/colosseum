@@ -7,15 +7,18 @@ from .display import Drawing, Flow, fade, mix, rgb
 from .marks import RED, badge
 
 TOP, BOTTOM, HOLE, EDGE, SILK, PAD, VIA = map(rgb, ("#c8342f", "#3f66d6", "#0c0f14", "#d8c84a", "#d9dcc9", "#c9a227", "#b9bcc4"))
-COLOR = {"top": TOP, "bottom": BOTTOM}
+COLOR = {"top": TOP, "bottom": BOTTOM, **dict(zip(("in1", "in2", "in3", "in4"), map(rgb, ("#3f9e5a", "#a35bd0", "#2fa7ad", "#cf7a30"))))}
+UNDER = rgb("#8f9fcf")
 LABELS = 5
 
 
-def draw(board, report=None, layers=("top", "bottom"), selected=(), title="", refs=True) -> Drawing:
+def draw(board, report=None, layers=None, selected=(), title="", refs=True) -> Drawing:
+    """layers: the copper to show, all of it if left out. Parts underneath are drawn as if the board were clear, and only when the bottom is shown."""
     d = Drawing(bg=rgb("#0b0e13"), grid=rgb("#171c24"), unit=2.0)
     if not board.exists:
         d.text(0, 0, "No board yet. Ask for one, or use Board > New board.", 2.0, rgb("#8b94a3"), "c")
         return d
+    layers = [z for z in board.layers if layers is None or z in layers]
     d.poly(board.outline, rgb("#10151d"), None)
     bx0, by0, bx1, by1 = board.bounds
     d.extent = (bx0 - 6, by0 - 6, bx1 + 4, by1 + 5)
@@ -26,40 +29,24 @@ def draw(board, report=None, layers=("top", "bottom"), selected=(), title="", re
             for i0, i1, j0, j1 in _runs(board.pours[layer][1]):
                 d.poly([(x0 + (i0 - .5) * g, y0 + (j0 - .5) * g), (x0 + (i1 + .5) * g, y0 + (j0 - .5) * g), (x0 + (i1 + .5) * g, y0 + (j1 + .5) * g), (x0 + (i0 - .5) * g, y0 + (j1 + .5) * g)],
                        mix(rgb("#10151d"), COLOR[layer], .38))
+    under = [it for it in board.items if it.layers == ("bottom",) and it.kind == "pad"] if "bottom" in layers else []
     for layer in reversed(layers):
+        if layer != "bottom":
+            _pads(d, under)
+            under = []
         for it in board.items:
             if it.kind == "track" and layer in it.layers:
                 sel = f"track:{it.id}" in selected or f"net:{it.net}" in selected
                 d.line(it.pts, mix(COLOR[layer], (1, 1, 1), .45) if sel else fade(COLOR[layer], .92), 2 * it.r)
                 d.hit(f"track:{it.id}", "line", it.pts, 2)
-    for it in board.items:
-        if it.kind == "track" or not set(layers) & set(it.layers):
-            continue
-        if it.kind == "hole":
-            d.circle(*it.center, it.r, HOLE, EDGE, .12)
-            continue
-        c = VIA if it.kind == "via" else PAD if it.drill else COLOR["top"]
-        if len(it.pts) == 1:
-            d.circle(*it.pts[0], it.r, c)
-        else:
-            d.poly(it.outline(), c)
-        cx, cy = it.center
-        if it.drill:
-            d.circle(cx, cy, it.drill / 2, HOLE)
-        b = it.box
-        if it.kind == "pad":
-            d.hit(f"pad:{it.id}", "box", [b[:2], b[2:]], 3)
-            name, w = it.id.split(".")[-1], b[2] - b[0]
-            size = min(.55, w / max(len(name), 1.6) * .95, (b[3] - b[1]) * .42)
-            if size > .2:
-                d.text(cx, cy, name, size, (1, 1, 1, .95), "c")
-        else:
-            d.hit(f"track:{it.id}", "point", [it.center], 3)
+    _pads(d, under)
+    _pads(d, [it for it in board.items if it.kind != "track" and set(layers) & set(it.layers) and (it.layers != ("bottom",) or it.kind != "pad")])
     for h in board.holes:
         d.circle(*h["at"], h["d"] / 2, HOLE, EDGE, .12)
-    for ref, fp in board.parts.items():
-        sel = f"part:{ref}" in selected
-        c = rgb("#ffffff") if sel else SILK
+    shown = [r for r in board.parts if board.side(r) == "bottom" and "bottom" in layers] + [r for r in board.parts if board.side(r) == "top"]
+    for ref in shown:
+        fp, sel = board.parts[ref], f"part:{ref}" in selected
+        c = rgb("#ffffff") if sel else SILK if board.side(ref) == "top" else UNDER
         for s in fp.silk:
             if s[0] == "line":
                 d.line([board.world(ref, *p) for p in s[1]], c, .13)
@@ -84,6 +71,30 @@ def draw(board, report=None, layers=("top", "bottom"), selected=(), title="", re
     if title:
         d.text(bx0, by1 + 2.2, title, 1.4, rgb("#e6e9ee"), "l", "b", bold=True)
     return d
+
+
+def _pads(d, items):
+    for it in items:
+        if it.kind == "hole":
+            d.circle(*it.center, it.r, HOLE, EDGE, .12)
+            continue
+        c = VIA if it.kind == "via" else PAD if it.drill else COLOR[it.layers[0]]
+        if len(it.pts) == 1:
+            d.circle(*it.pts[0], it.r, c)
+        else:
+            d.poly(it.outline(), c)
+        cx, cy = it.center
+        if it.drill:
+            d.circle(cx, cy, it.drill / 2, HOLE)
+        b = it.box
+        if it.kind == "pad":
+            d.hit(f"pad:{it.id}", "box", [b[:2], b[2:]], 3)
+            name, w = it.id.split(".")[-1], b[2] - b[0]
+            size = min(.55, w / max(len(name), 1.6) * .95, (b[3] - b[1]) * .42)
+            if size > .2:
+                d.text(cx, cy, name, size, (1, 1, 1, .95), "c")
+        else:
+            d.hit(f"track:{it.id}", "point", [it.center], 3)
 
 
 def _marks(d, board, findings):

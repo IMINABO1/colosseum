@@ -24,7 +24,8 @@ def board_solid(data: dict) -> Built:
     bodies, places = [], {}
     for ref, fp in b.parts.items():
         p = b.placement[ref]
-        at = Pos(p["at"][0], p["at"][1], t) * Rot(0, 0, p.get("rot", 0))
+        under = b.side(ref) == "bottom"
+        at = Pos(p["at"][0], p["at"][1], 0 if under else t) * Rot(0, 0, p.get("rot", 0)) * (Rot(0, 180, 0) if under else Rot(0, 0, 0))
         first = len(bodies)
         for s in fp.body:
             if s[0] == "box":

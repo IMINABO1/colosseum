@@ -1,0 +1,129 @@
+{
+ "format": 1,
+ "name": "balanced_arm",
+ "title": "Arm with a counterweight",
+ "kind": "mechanism",
+ "does": ["balance an arm so that it stays where it is put", "take the weight off a motor", "counterweight, swing arm, crane"],
+ "about": "The counterweight's mass × its distance equals the load's mass × its distance, with the arm's own weight counted in. Then a motor only has to speed it up, not hold it. The steel disc is worked out from what the arm carries; glue it on or screw it from above.",
+ "avoid": "an arm that has to be quick: the extra mass makes it slower. A spring balances without mass.",
+ "params": {
+  "reach": {"value": 120, "least": 60, "most": 200, "unit": "mm", "what": "from the axle to the load"},
+  "back": {"value": 60, "least": 40, "most": 100, "unit": "mm", "what": "from the axle to the counterweight"},
+  "load_g": {"value": 100, "least": 10, "most": 200, "unit": "g", "what": "at the tip"},
+  "motor_nm": {"value": 0.1, "least": 0.05, "most": 2, "unit": "N·m", "what": "what turns it"},
+  "material": {
+   "value": "PETG",
+   "what": "printed material",
+   "choices": {
+    "PETG": {"E": 1500, "yields": 50, "rho": 1.27},
+    "PLA": {"E": 2300, "yields": 55, "rho": 1.24},
+    "ABS": {"E": 1900, "yields": 40, "rho": 1.04},
+    "nylon": {"E": 1700, "yields": 70, "rho": 1.14}
+   }
+  }
+ },
+ "let": {
+  "bar_g": "=(reach + back + 20)*8*16*rho/1000",
+  "weight_g": "=(load_g*reach + bar_g*(reach - back)/2)/back",
+  "weight_d": "=30",
+  "weight_h": "=weight_g*1000/7.85/(pi*weight_d**2/4)",
+  "axis_h": "=weight_h + 8 + 20 + back*0.35"
+ },
+ "needs": [
+  {"expect": "weight_h <= 80", "else": "the counterweight would be more than 80 mm high; put it further back"},
+  {"expect": "(back - weight_d/2)*cos(20) - (8 + weight_h)*sin(20) > 9", "else": "the counterweight would swing into the stand; put it further back"}
+ ],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "stand",
+   "title": "Stand",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "foot", "type": "box", "size": [70, 44, 6], "at": [0, -13, 0]},
+    {"id": "post", "type": "box", "size": [16, 12, "=axis_h + 9"], "at": [0, -8, 0]},
+    {"id": "axle", "type": "cylinder", "d": 8, "h": "=13", "at": [0, -3, "=axis_h"], "axis": "Y"},
+    {"id": "clip", "type": "hole", "face": ">Y", "at": [[0, "=-axis_h"]], "size": "M3", "kind": "tapped", "depth": 9},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]},
+    {"id": "axis_at", "type": "connector", "name": "axis", "origin": [0, 2.5, "=axis_h"], "z": [0, 1, 0], "kind": "shaft", "d": 8}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "arm",
+   "title": "Arm",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "bar", "type": "box", "size": ["=reach + back + 20", 8, 16], "at": ["=(reach - back)/2", 0, -8]},
+    {"id": "bore", "type": "hole", "face": ">Y", "at": [[0, 0]], "size": 8.3},
+    {"id": "axis_at", "type": "connector", "name": "axis", "origin": [0, 0, 0], "z": [0, 1, 0], "kind": "hole", "d": 8.3},
+    {"id": "tip_at", "type": "connector", "name": "tip", "origin": ["=reach", 0, 8], "z": [0, 0, 1]},
+    {"id": "tail_at", "type": "connector", "name": "tail", "origin": ["=-back", 0, -8], "z": [0, 0, -1]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "weight",
+   "title": "Counterweight",
+   "material": "steel",
+   "process": "machined",
+   "features": [
+    {"id": "disc", "type": "cylinder", "d": "=weight_d", "h": "=weight_h"},
+    {"id": "top_at", "type": "connector", "name": "top", "origin": [0, 0, "=weight_h"], "z": [0, 0, 1]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "cap",
+   "title": "Washer, wide",
+   "material": "steel",
+   "process": "machined",
+   "features": [
+    {"id": "ring", "type": "cylinder", "d": 14, "h": 2, "at": [0, 0, 0], "axis": "Y"},
+    {"id": "h", "type": "hole", "face": ">Y", "at": [[0, 0]], "size": "M3", "kind": "clearance"},
+    {"id": "back_at", "type": "connector", "name": "back", "origin": [0, 0, 0], "z": [0, -1, 0]}
+   ]
+  },
+  {"do": "add_component", "part": "stand", "id": "stand", "ground": true},
+  {"do": "add_component", "part": "arm", "id": "arm"},
+  {"do": "add_component", "part": "weight", "id": "weight"},
+  {"do": "add_component", "part": "cap", "id": "cap"},
+  {"do": "add_joint", "a": "stand.axis", "b": "arm.axis", "type": "revolute", "id": "swing", "flush": true, "limits": [-20, 20], "torque_nm": "=motor_nm"},
+  {"do": "add_joint", "a": "arm.tail", "b": "weight.top", "type": "rigid"},
+  {"do": "add_feature", "part": "stand", "feature": {"id": "end_at", "type": "connector", "name": "end", "origin": [0, 10, "=axis_h"], "z": [0, 1, 0]}},
+  {"do": "add_joint", "a": "stand.end", "b": "cap.back", "type": "rigid"},
+  {"do": "add_bought_part", "name": "screw_M3x10", "library": "screw", "params": {"size": "M3", "length": 10}, "title": "Screw M3 × 10"},
+  {"do": "add_component", "part": "screw_M3x10", "id": "cap_screw"},
+  {"do": "add_fastener", "screw": "cap_screw.seat", "through": ["cap.h.1"], "into": "stand.clip.1", "id": "cap_bolt"}
+ ],
+ "ends": {"stand.under": "what it stands on", "arm.tip": "the load"},
+ "bench": [
+  {
+   "do": "add_part",
+   "name": "load",
+   "title": "Load, for the check",
+   "material": "steel",
+   "process": "machined",
+   "features": [
+    {"id": "block", "type": "box", "size": [16, 8, "=load_g*1000/7.85/128"], "at": [0, 0, 0]},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {"do": "add_component", "part": "load", "id": "load"},
+  {"do": "add_joint", "a": "arm.tip", "b": "load.under", "type": "rigid"}
+ ],
+ "checks": [
+  {
+   "says": "with {load_g} g at the tip and {weight_g} g behind, the weights of the parts as they are drawn balance to within 0.005 N·m",
+   "expect": "abs(mass('load')*reach + mass('arm')*(reach - back)/2 - mass('weight')*back)*9.81e-6 < 0.005"
+  },
+  {
+   "says": "its motor lifts the tip by 15° and holds it",
+   "move": {"seconds": 2, "show": ["swing"], "drive": {"swing": [[0, 0], [1.5, -15]]}},
+   "expect": "abs(end('swing') + 15) < 1"
+  }
+ ],
+ "source": [{"for": "balance of moments", "where": "Budynas and Nisbett, Shigley's Mechanical Engineering Design, chapter 3"}]
+}

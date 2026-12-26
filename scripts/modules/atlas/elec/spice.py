@@ -106,7 +106,7 @@ def _n(v) -> str:
 class Netlist:
     def __init__(self, ckt: Circuit, drive: dict | None = None, seconds: float = 0.0, start: str = "off", ac: str | None = None, celsius: float | None = None):
         self.ckt, self.seconds, self.start, self.ac, self.celsius, self.digital = ckt, seconds, start, ac, ckt.celsius if celsius is None else celsius, False
-        self.sv = Solver(ckt)
+        self.sv = self._solver()
         if not any(e.kind in SOURCES for e in self.sv.els):
             raise CommandError("there is no supply, battery or panel in the circuit, so nothing would happen")
         self.zero = set(self.sv._references())
@@ -132,6 +132,9 @@ class Netlist:
             self.notes.append("Your Arduino code isn't run; its pins do what the design or this simulation sets.")
         if any(e.kind == "MOTOR" for e in self.sv.els):
             self.notes.append(f"Motors are taken to need {MOTOR_SPIN_UP * 1000:g} ms to speed up.")
+
+    def _solver(self) -> Solver:
+        return Solver(self.ckt)
 
     # -- names
 
@@ -833,12 +836,21 @@ def run(net: Netlist, analysis: str, column: str = "", limit: float = PATIENCE) 
 
 def over_time(ckt: Circuit, seconds: float, show=None, start: str = "off", drive: dict | None = None, limit: float = PATIENCE, celsius: float | None = None) -> dict:
     """start: off means everything is switched on at zero; settled means it has been on for a long time."""
-    t, probe = run_time(ckt, seconds, start, drive, limit, celsius)
+    from . import live, programs
+    told = {}
+    if builds := programs.loaded(ckt):
+        seconds = real(seconds, "seconds", over=0)
+        if start not in ("off", "settled"):
+            raise CommandError("start is off or settled")
+        t, probe, (notes, told) = live.run_time(ckt, builds, seconds, start, drive, celsius)
+        probe.net.notes[:0] = notes
+    else:
+        t, probe = run_time(ckt, seconds, start, drive, limit, celsius)
     traces, notes = _traces(probe, show, t, _measure), probe.net.notes
     late = lambda tr: [v for x, v in zip(tr["x"], tr["y"]) if x > t[-1] * .02]
     if traces and all(np.ptp(late(tr)) < max(.002 * abs(tr["max"]), 1e-6) for tr in traces):
         notes = ["The lines are flat because nothing makes these change. Add a signal generator or a clock, or ask the assistant to switch something.", *notes]
-    return {"kind": "time", "seconds": float(seconds), "start": start, "drive": drive or {}, "show": _shown(show), "traces": traces, "over": _over(probe, t), "notes": notes, "signals": _signals(probe, t)}
+    return {"kind": "time", "seconds": float(seconds), "start": start, "drive": drive or {}, "show": _shown(show), "traces": traces, "over": _over(probe, t), "notes": notes, "signals": _signals(probe, t), **({"told": told} if told else {})}
 
 
 def _signals(probe: Probe, t) -> dict:
@@ -901,10 +913,12 @@ def _fingerprint(data: dict, kind: str = "time") -> str:
     c = data["circuit"]
     if kind == "chip":
         return hashlib.sha1(json.dumps([d for d in c["devices"].values() if "chip" in d], sort_keys=True).encode()).hexdigest()[:16]
-    core = {"s": {k: {q: v for q, v in s.items() if q not in ("at", "rot", "mirror")} for k, s in c["symbols"].items()},
+    core = {"s": {k: {q: v for q, v in s.items() if q not in ("at", "rot", "mirror", "sourcing")} for k, s in c["symbols"].items()},
             "w": sorted((w["from"], w["to"], w.get("length_mm"), w.get("awg")) for w in c["wires"].values()), "l": {k: v["net"] for k, v in c["labels"].items()}, "d": c["devices"]}
     if (warm := data.get("surroundings", {}).get("temperature")) is not None:
         core["t"] = warm
+    if data.get("code"):
+        core["c"] = data["code"]
     return hashlib.sha1(json.dumps(core, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 

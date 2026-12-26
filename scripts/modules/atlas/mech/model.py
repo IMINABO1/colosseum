@@ -89,7 +89,8 @@ class Joint:
 def part_built(data: dict, params: dict, name: str) -> Built:
     spec = data["parts"][name]
     key = json.dumps([spec, params, data["pcb"] if spec.get("library") == "pcb" else None,
-                      {r: [s["type"], s.get("props")] for r, s in data["circuit"]["symbols"].items()} if spec.get("library") == "pcb" else None],
+                      {r: [s["type"], s.get("props")] for r, s in data["circuit"]["symbols"].items()} if spec.get("library") == "pcb" else None,
+                      [f.get("solid") in data.get("solids", {}) for f in spec.get("features", []) if f.get("type") == "step"]],
                      sort_keys=True, default=str)
     if key not in _cache:
         try:
@@ -101,7 +102,7 @@ def part_built(data: dict, params: dict, name: str) -> Built:
                 fn = LIBRARY[spec["library"]][0]
                 _cache[key] = fn(**{k: (v if isinstance(v, str) and not v.startswith("=") else number(v, params)) for k, v in spec.get("params", {}).items()})
             else:
-                _cache[key] = build_part(spec, params)
+                _cache[key] = build_part(spec, params, data.get("solids"))
         except FeatureError as e:
             _cache[key] = e
         except (ValueError, KeyError, TypeError) as e:
@@ -129,6 +130,7 @@ class Model:
         self.joints: dict[str, Joint] = {}
         self.part_errors: dict[str, FeatureError] = {}
         self.joint_errors: dict[str, str] = {}
+        self.mesh_errors: dict[str, str] = {}
         self.order: list | None = None      # how it comes apart, once that is worked out
         self._build()
 
@@ -193,8 +195,8 @@ class Model:
         todo = list(self.joints.values())
         progress = True
         while progress:
-            progress = False
-            for j in list(todo):
+            progress, later = False, []
+            for j in todo:
                 if j.type == "fastener":
                     (sc, scon), (host, hcon) = j.ends[0], j.ends[1]
                     A, B, acon, bcon = self.components[host], self.components[sc], hcon, scon
@@ -202,6 +204,7 @@ class Model:
                     (ac, acon), (bc, bcon) = j.ends
                     A, B = self.components[ac], self.components[bc]
                 if A.placed == B.placed:
+                    later.append(j)
                     continue
                 T = self.transform(j, (override or {}).get(j.id))
                 if A.placed:
@@ -214,13 +217,44 @@ class Model:
                     A.placed, A.via = True, j.id
                     A.__dict__.pop("shape", None)
                 else:
+                    later.append(j)
                     continue
-                todo.remove(j)
                 progress = True
+            todo = later
         self.floating = [c.id for c in self.components.values() if not c.placed]
 
-    def posed(self, values: dict[str, float]) -> dict[str, Location]:
-        """Component locations with some joints moved, without disturbing this model."""
+    @cached_property
+    def meshes(self) -> dict:
+        """The joints that gears tie to another one. What can't be is in mesh_errors."""
+        from .meshed import mesh
+        out, self.mesh_errors = {}, {}
+        for j in self.joints.values():
+            if a := j.data.get("geared"):
+                try:
+                    if a not in self.joints:
+                        raise ValueError(f"{j.id} follows {a}, which isn't there any more")
+                    out[j.id] = mesh(self, a, j.id)
+                except ValueError as e:
+                    self.mesh_errors[j.id] = str(e)
+        return out
+
+    def spread(self, values: dict[str, float]) -> dict[str, float]:
+        """These joint values, with those that gears bring along."""
+        if not any(j.data.get("geared") for j in self.joints.values()):
+            return values
+        out, going = dict(values), True
+        while going:
+            going = False
+            for x in self.meshes.values():
+                for near, far, ratio in ((x.a, x.b, x.ratio), (x.b, x.a, 1 / x.ratio)):
+                    if near in out and far not in out:
+                        out[far] = self.joints[far].value + ratio * (out[near] - self.joints[near].value)
+                        going = True
+        return out
+
+    def posed(self, values: dict[str, float], alone=False) -> dict[str, Location]:
+        """Component locations with some joints moved, without disturbing this model. alone: as if no gears turned each other."""
+        values = values if alone else self.spread(values)
         keep = {k: (c.loc, c.placed, c.via) for k, c in self.components.items()}
         try:
             for k, c in self.components.items():
@@ -240,9 +274,30 @@ class Model:
             raise ValueError(f"no component matches {pattern!r}")
         return hit
 
-    def moved_by(self, j: Joint) -> list[str]:
-        a, b = self.posed({j.id: j.value}), self.posed({j.id: j.value + 1})
-        return [k for k, c in self.components.items() if c.placed and np.abs(_mat(a[k]) - _mat(b[k])).max() > 1e-6]
+    def moved_by(self, j: Joint, alone=False) -> list[str]:
+        """Everything that was placed by way of this joint, and of those that gears tie to it."""
+        movers = {k for k in ({j.id} if alone else self.spread({j.id: j.value})) if self.joints[k].type in ("revolute", "planar", "slider", "cylindrical")}
+        ways = self._ways
+        return [k for k, c in self.components.items() if c.placed and not movers.isdisjoint(ways[k])]
+
+    @property
+    def _ways(self) -> dict[str, frozenset]:
+        """The joints between the ground and each component."""
+        via = {k: c.via for k, c in self.components.items()}
+        if (kept := self.__dict__.get("_kept_ways")) and kept[0] == via:
+            return kept[1]
+        out: dict = {}
+        for k in via:
+            chain = []
+            while k and k not in out:
+                chain.append(k)
+                ends = [e[0] for e in self.joints[via[k]].ends[:2]] if via[k] in self.joints else []
+                k = next((e for e in ends if e != k), None)
+            for c in reversed(chain):
+                out[c] = out.get(k, frozenset()) | ({via[c]} if via[c] in self.joints else set())
+                k = c
+        self.__dict__["_kept_ways"] = via, out
+        return out
 
     def motion(self, j: Joint, carried: list[str]):
         """A function from a joint value to the 3×4 matrix that takes what it carries from where it is now to there, and the axis."""
@@ -327,52 +382,64 @@ class Model:
         inside = -local.position.Z
         return max(0.0, min(inside, into.depth or inside)), into.depth or 0.0
 
-    def jacobian(self):
-        moving = [c.id for c in self.components.values() if not self.data["assembly"]["components"][c.id].get("ground")]
-        col = {c: 6 * i for i, c in enumerate(moving)}
-        rows, owner = [], []
-
-        def constrain(jid, comp_a, comp_b, frame_: Location, free: str):
-            P = frame_.position
-            R = _mat(frame_)[:, :3]
-            for kind in ("t", "r"):
-                for k, ax in enumerate("xyz"):
-                    if kind + ax in free.split():
-                        continue
-                    u = R[:, k]
-                    row = np.zeros(6 * len(moving))
-                    for comp, sign in ((comp_b, 1), (comp_a, -1)):
-                        if comp in col:
-                            c = col[comp]
-                            if kind == "t":
-                                row[c:c + 3] = sign * u
-                                row[c + 3:c + 6] = sign * np.cross([P.X, P.Y, P.Z], u) / 50
-                            else:
-                                row[c + 3:c + 6] = sign * u
-                    rows.append(row)
-                    owner.append(jid)
-
-        for j in self.joints.values():
-            if j.type == "fastener":
-                (sc, scon), rest = j.ends[0], j.ends[1:]
-                for comp, con in rest:
-                    constrain(j.id, comp, sc, self.components[sc].world(scon), "")
-            else:
-                constrain(j.id, j.ends[0][0], j.ends[1][0], self.components[j.ends[0][0]].world(j.ends[0][1]), FREEDOM[j.type])
-        return moving, np.array(rows, dtype=float).reshape(len(rows), 6 * len(moving)), owner
-
     def freedom(self) -> dict:
         """Degrees of freedom left in the whole assembly, and which components can move."""
-        moving, J, _ = self.jacobian()
-        if not moving:
-            return {"dof": 0, "moving": {}}
-        if not len(J):
-            return {"dof": 6 * len(moving), "moving": {c: 6 for c in moving}}
-        _, s, vt = np.linalg.svd(J)
-        rank = int((s > 1e-6).sum())
-        null = vt[rank:]
-        per = {c: int(np.linalg.matrix_rank(null[:, 6 * i:6 * i + 6], tol=1e-6)) for i, c in enumerate(moving)} if len(null) else {}
-        return {"dof": 6 * len(moving) - rank, "moving": {c: n for c, n in per.items() if n}}
+        moving = [c.id for c in self.components.values() if not self.data["assembly"]["components"][c.id].get("ground")]
+        root = {c: c for c in moving} | {"": ""}        # "" is the ground
+
+        def top(c):
+            c = c if c in root else ""
+            while root[c] != c:
+                root[c] = c = root[root[c]]
+            return c
+
+        def tie(a, b):
+            a, b = top(a), top(b)
+            root[b if a == "" else a] = a if a == "" else b
+        # Parts that are held rigidly move as one body, and bodies that no joint connects can be worked out apart. Neither changes the answer.
+        loose = []
+        for j in self.joints.values():
+            if j.type in ("rigid", "fastener"):
+                for e in j.ends[1:]:
+                    tie(j.ends[0][0], e[0])
+            else:
+                loose.append(j)
+        body = {c: top(c) for c in moving}
+        bodies = [b for b in dict.fromkeys(body.values()) if b]
+        for j in loose:
+            a, b = (top(e[0]) for e in j.ends)
+            if a and b:
+                tie(a, b)
+        groups: dict = {}
+        for b in bodies:
+            groups.setdefault(top(b), []).append(b)
+        rows: dict = {g: [] for g in groups}
+        for j in loose:
+            a, b = (body.get(e[0], "") for e in j.ends)
+            if a == b:
+                continue
+            at = _mat(self.components[j.ends[0][0]].world(j.ends[0][1]))
+            group = groups[top(a or b)]
+            for kind in ("t", "r"):
+                for k, ax in enumerate("xyz"):
+                    if kind + ax in FREEDOM[j.type].split():
+                        continue
+                    u, row = at[:, k], np.zeros(6 * len(group))
+                    for c, sign in ((b, 1), (a, -1)):
+                        if c:
+                            n = 6 * group.index(c)
+                            row[n:n + 6] = np.concatenate([u, np.cross(at[:, 3], u) / 50] if kind == "t" else [np.zeros(3), u]) * sign
+                    rows[top(a or b)].append(row)
+        dof, free = 0, {}
+        for g, group in groups.items():
+            null = np.eye(6 * len(group))
+            if rows[g]:
+                _, s, vt = np.linalg.svd(np.array(rows[g]))
+                null = vt[int((s > 1e-6).sum()):]
+            dof += len(null)
+            for n, b in enumerate(group):
+                free[b] = int(np.linalg.matrix_rank(null[:, 6 * n:6 * n + 6], tol=1e-6)) if len(null) else 0
+        return {"dof": dof, "moving": {c: free[b] for c, b in body.items() if free.get(b)}}
 
     def removal_order(self) -> list[tuple[str, tuple[float, float, float]]]:
         """Takes the assembly apart one piece at a time along a clear straight path. Anything left can't be assembled."""
@@ -383,6 +450,8 @@ class Model:
         screws = {j.ends[0][0]: j for j in self.joints.values() if j.type == "fastener"}
         order = []
         axes = [(0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
+        names, B = list(left), np.array([boxes[k] for k in left])
+        there, row = np.ones(len(names), bool), {k: i for i, k in enumerate(names)}
         blocked = {}        # what stopped a part from leaving that way: no use trying again until it has gone
         progress = True
         while progress and len(left) > 1:
@@ -407,34 +476,35 @@ class Model:
                 for d in dirs:
                     if blocked.get((k, d)) in left:
                         continue
-                    blocked[k, d] = self._in_the_way(k, d, left, meshes, boxes, screws)
+                    blocked[k, d] = self._in_the_way(k, d, names, B, there, row[k], meshes, screws)
                     if blocked[k, d] is None:
                         order.append((k, tuple(float(x) for x in d)))
                         del left[k]
+                        there[row[k]] = False
                         progress = True
                         break
         self.stuck = [k for k in left if k not in ground] if len(left) > 1 else []
         return order
 
-    def _in_the_way(self, k, d, left, meshes, boxes, screws) -> str | None:
-        """The first part it would hit on its way out in this direction."""
+    def _in_the_way(self, k, d, names, boxes, there, at, meshes, screws) -> str | None:
+        """The first part it would hit on its way out in this direction. there: which of the names are still in place."""
         d = np.array(d, float)
-        b = boxes[k]
-        others = [o for o in left if o != k]
-        far = max((max(boxes[o][3:][i] for o in others) - b[i]) if d[i] > 0 else (b[i + 3] - min(boxes[o][:3][i] for o in others)) if d[i] < 0 else 0
-                  for i in range(3)) + 1
+        b = boxes[at]
+        others = there.copy()
+        others[at] = False
+        far = float(max(boxes[others, i + 3].max() - b[i] if d[i] > 0 else b[i + 3] - boxes[others, i].min() if d[i] < 0 else 0 for i in range(3))) + 1
         thin = max(1.0, min(b[i + 3] - b[i] for i in range(3)) / 2)
         steps = np.unique(np.concatenate([[.15, .5], np.arange(1, 6, 1.0), np.linspace(6, max(far, 7), int(min(28, max(6, far / thin))))]))
         ok = {screws[k].ends[-1][0]} if k in screws else set()
         end = d * steps[-1]
-        way = [b[i] + min(end[i], 0) for i in range(3)] + [b[i + 3] + max(end[i], 0) for i in range(3)]
-        others = [o for o in others if o not in ok and _touch(way, boxes[o])]
-        for s in steps:
+        way = np.concatenate([b[:3] + np.minimum(end, 0), b[3:] + np.maximum(end, 0)])
+        others = np.flatnonzero(others & (way[:3] < boxes[:, 3:]).all(1) & (boxes[:, :3] < way[3:]).all(1))
+        others = [i for i in others if names[i] not in ok]
+        near = boxes[others]
+        for s in steps if others else ():
             t = d * s
-            nb = [b[0] + t[0], b[1] + t[1], b[2] + t[2], b[3] + t[0], b[4] + t[1], b[5] + t[2]]
-            for o in others:
-                if not _touch(nb, boxes[o]):
-                    continue
+            for i in np.flatnonzero((b[:3] + t < near[:, 3:]).all(1) & (near[:, :3] < b[3:] + t).all(1)):
+                o = names[others[i]]
                 base = self._rest_overlap(k, o, meshes)
                 if (meshes[k].translate(tuple(t)) ^ meshes[o]).volume() > base + max(.05, meshes[k].volume() * 1e-4):
                     return o

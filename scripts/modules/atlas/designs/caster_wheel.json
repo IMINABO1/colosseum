@@ -1,0 +1,97 @@
+{
+ "format": 1,
+ "name": "caster_wheel",
+ "title": "Wheel in a fork",
+ "kind": "mechanism",
+ "does": ["let something roll", "wheel on an axle", "caster, trolley or robot wheel that isn't driven", "pulley or roller"],
+ "about": "The axle is tight in the fork and the wheel turns on it, so the fork doesn't wear. Put a thin washer on both sides of the wheel. A rubber ring round it grips and is quiet. To let it steer by itself, hang the fork on a bolt that is a wheel's radius in front of the axle.",
+ "avoid": "speed or weight above a few kg: put a 625 ball bearing (5 × 16 × 5 mm) in the wheel.",
+ "params": {
+  "d": {"value": 50, "least": 24, "most": 100, "unit": "mm", "what": "wheel diameter"},
+  "w": {"value": 14, "least": 8, "most": 30, "unit": "mm", "what": "wheel width"},
+  "side": {"value": 5, "least": 4, "most": 8, "unit": "mm", "what": "thickness of the fork"},
+  "load_n": {"value": 50, "least": 1, "most": 100, "unit": "N", "what": "weight on it; used for the check"},
+  "material": {
+   "value": "PETG",
+   "what": "printed material",
+   "choices": {
+    "PETG": {"E": 1500, "yields": 50, "rho": 1.27},
+    "PLA": {"E": 2300, "yields": 55, "rho": 1.24},
+    "ABS": {"E": 1900, "yields": 40, "rho": 1.04},
+    "nylon": {"E": 1700, "yields": 70, "rho": 1.14}
+   }
+  }
+ },
+ "let": {
+  "r": "=d/2",
+  "gap_w": "=w + 1.6",
+  "drag_nm": "=0.0005",
+  "wheel_kg": "=pi*(r**2 - 2.7**2)*w*rho*1e-6",
+  "inertia": "=wheel_kg*(r**2 + 2.7**2)/2*1e-6",
+  "stops": "=inertia*30/drag_nm"
+ },
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "fork",
+   "title": "Fork",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "top", "type": "box", "size": ["=2*side + gap_w", "=max(d*0.5, 24)", 5], "at": [0, 0, "=r + 4"]},
+    {"id": "arm_1", "type": "box", "size": ["=side", 14, "=r + 14"], "at": ["=-(gap_w/2 + side/2)", 0, -9]},
+    {"id": "arm_2", "type": "box", "size": ["=side", 14, "=r + 14"], "at": ["=(gap_w/2 + side/2)", 0, -9]},
+    {"id": "bore", "type": "hole", "face": ">X", "at": [[0, 0]], "size": 5.1},
+    {"id": "middle_at", "type": "connector", "name": "middle", "origin": [0, 0, 0], "z": [1, 0, 0], "kind": "hole", "d": 5.1},
+    {"id": "top_at", "type": "connector", "name": "top", "origin": [0, 0, "=r + 9"], "z": [0, 0, 1]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "wheel",
+   "title": "Wheel",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "rim", "type": "cylinder", "d": "=d", "h": "=w", "at": ["=-w/2", 0, 0], "axis": "X"},
+    {"id": "bore", "type": "cylinder", "d": 5.4, "h": "=w", "at": ["=-w/2", 0, 0], "axis": "X", "op": "cut"},
+    {"id": "middle_at", "type": "connector", "name": "middle", "origin": [0, 0, 0], "z": [1, 0, 0], "kind": "hole", "d": 5.4}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "axle",
+   "title": "Axle",
+   "material": "steel",
+   "process": "machined",
+   "features": [
+    {"id": "bar", "type": "cylinder", "d": 5, "h": "=2*side + gap_w", "at": ["=-side - gap_w/2", 0, 0], "axis": "X"},
+    {"id": "middle_at", "type": "connector", "name": "middle", "origin": [0, 0, 0], "z": [1, 0, 0], "kind": "shaft", "d": 5}
+   ]
+  },
+  {"do": "add_component", "part": "fork", "id": "fork", "ground": true},
+  {"do": "add_component", "part": "axle", "id": "axle"},
+  {"do": "add_component", "part": "wheel", "id": "wheel"},
+  {"do": "add_joint", "a": "fork.middle", "b": "axle.middle", "type": "rigid", "flush": true},
+  {"do": "add_joint", "a": "axle.middle", "b": "wheel.middle", "type": "revolute", "id": "spin", "flush": true, "friction": "=drag_nm"}
+ ],
+ "ends": {"fork.top": "what rolls"},
+ "checks": [
+  {
+   "says": "set spinning at 30 rad/s it runs on for {stops} s, as its inertia and 0.5 N·mm of drag say",
+   "move": {"seconds": "=stops*1.5", "show": ["spin(wheel)"], "throw": {"wheel": {"spin": [30, 0, 0]}}, "damage": false},
+   "with": [{"do": "set_surroundings", "floor": false}],
+   "expect": "abs(first('spin(wheel)', 1) - stops*29/30) < 0.1*stops"
+  },
+  {
+   "says": "carries {load_n} N on one side of the fork alone with at least twice the strength it needs",
+   "load": {
+    "on": "fork",
+    "held": [{"box": [["=-side - gap_w/2", -30, "=r + 9"], ["=side + gap_w/2", 30, "=r + 9"]]}],
+    "push": [{"box": [["=gap_w/2", -2.6, -2.6], ["=gap_w/2 + side", 2.6, 2.6]], "force": [0, 0, "=load_n"]}]
+   },
+   "expect": "margin() > 2"
+  }
+ ],
+ "source": [{"for": "time to stop, I ω / T", "where": "any mechanics textbook; I = m (R² + r²) / 2 for a disc with a hole"}]
+}

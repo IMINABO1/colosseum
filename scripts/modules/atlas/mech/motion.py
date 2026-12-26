@@ -20,11 +20,15 @@ from .. import runs
 from ..doc import CommandError, numbers, real
 from ..elec import spice
 from ..elec.library import fmt, in_words
+from ..elec.live import Stuck
+from .coupled import Coupled, wanted
 from .damage import SHAKES, Damage, Hit, Link, Member
 from .engine import FREE, EngineMissing, World
 from .matter import GROWS, ROOM, matter
+from .meshed import Teeth
 from .model import Model, _mat, material, material_name, triangles
 from .part import THREADS
+from .reacts import Look, Rule
 from .surroundings import GRIP, OTHER, Surroundings, fingerprint, surroundings
 
 FILE = "motion.json"
@@ -325,10 +329,26 @@ class Hinge:
     b: int = -1
     in_a: tuple | None = None
     in_b: tuple | None = None
+    rule: Rule | None = None
+    powered: bool = False       # a motor of the circuit turns it
+    stuck: float | None = None  # where it jammed
 
     @property
     def slides(self) -> bool:
         return self.type in ("slider", "cylindrical")
+
+    @property
+    def direction(self) -> int:
+        return 2 if self.slides else 5
+
+    def speed(self, state, R) -> float:
+        """How fast its value changes, in m or rad a second."""
+        p, _, v, w = state
+        axis = (R[self.a] @ self.in_a[0])[:, 2]
+        if not self.slides:
+            return float((w[self.b] - w[self.a]) @ axis)
+        rb = R[self.b] @ self.in_b[1]
+        return float((v[self.b] + np.cross(w[self.b], rb) - v[self.a] - np.cross(w[self.a], p[self.b] + rb - p[self.a])) @ axis)
 
     def read(self, p, R) -> float:
         Ra, Rb = R[self.a] @ self.in_a[0], R[self.b] @ self.in_b[0]
@@ -365,10 +385,21 @@ def _hinges(m: Model, drive) -> list[Hinge]:
         most = j.data.get("torque_nm") if not slides else j.data.get("force_n")
         h = Hinge(j.id, j.type, (local(ca, Ra, pa), local(cb, Rb, pb)), middle, value, most, j.data.get("friction", 0.0), now=value)
         if j.id in drive:
-            h.plan = [(t, v * size) for t, v in drive[j.id]] if drive[j.id] != "loose" else None
-            if drive[j.id] == "loose":
+            plan = drive[j.id]
+            if isinstance(plan, dict):
+                h.rule = Rule(j.id, plan, [k for k, x in m.joints.items() if x.type not in ("rigid", "fastener")], m.components)
+                if h.rule.way == ("torque" if slides else "force"):
+                    raise CommandError(f"{j.id} {'slides, so it takes a force' if slides else 'turns, so it takes a torque'}")
+            elif plan == "loose":
                 h.most = None
+            else:
+                h.plan = [(t, v * size) for t, v in plan]
         out.append(h)
+    # In a train of gears only the joint that is driven has a motor on it; the others would fight it.
+    for one in list(drive):
+        for h in out:
+            if h.id not in drive and h.id in m.spread({one: 0.0}):
+                h.most = None
     return out
 
 
@@ -392,21 +423,23 @@ def _drive(d, joints) -> dict:
     for k, plan in (d or {}).items():
         if k not in joints or joints[k].type in ("rigid", "fastener", "ball"):
             raise CommandError(f"{k} isn't a joint that a motor can move; there is {', '.join(i for i, j in joints.items() if j.type not in ('rigid', 'fastener', 'ball')) or 'none'}")
-        if plan == "loose":
+        if plan == "loose" or isinstance(plan, dict):
             out[k] = plan
             continue
         if not isinstance(plan, (list, tuple)) or not plan:
-            raise CommandError(f"{k} needs a list of [seconds, position], such as [[0, 0], [1, 90]], or \"loose\"")
+            raise CommandError(f"{k} needs a list of [seconds, position], such as [[0, 0], [1, 90]], a formula such as {{\"follow\": \"30 * sin(360 * t)\"}}, or \"loose\"")
         out[k] = sorted(numbers(p, 2, f"each step of {k}") for p in plan)
     return out
 
 
 def simulate(data: dict, params: dict, seconds: float | None = None, show=None, release: bool = False, lift: float = 0, drive: dict | None = None, push: list | None = None, throw: dict | None = None,
-             limit: float = spice.PATIENCE, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, tell=None) -> dict:
+             limit: float = spice.PATIENCE, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, circuit: bool = True, inputs: dict | None = None, tell=None, jam: dict | None = None) -> dict:
     """seconds: how long, or None to go on until everything has settled.
     release: let go of what is grounded, so it stands on the floor. lift: how many mm above the floor or its place it starts, which also lets go.
-    drive: what the motors do, {"elbow": [[0, 0], [1, 90]]} in degrees or mm, or "loose". A joint with a motor and no plan holds where it is.
+    drive: what the motors do, {"elbow": [[0, 0], [1, 90]]} in degrees or mm, a formula (see reacts.py), or "loose". A joint with a motor and no plan holds where it is.
+    circuit: run the circuit and its programs along with it when joints or sensors are tied to it. inputs: what is done to the circuit meanwhile, as in spice.over_time.
     push: [{"on": "lid", "force": [x, y, z] in N, "from": 0, "to": 0.1}]. throw: {"ball": {"speed": [x, y, z] in m/s, "spin": [x, y, z] in rad/s}}.
+    jam: joints that seize for a while, {"elbow": [from, to]} in seconds.
     damage: hard hits bend, crack and break parts and work on the screws. limit: after this many seconds of work the hits are no longer looked into, so that it can still come to rest. drops: how many times in a row, keeping the damage.
     free: rigid joints that only park something where it starts, and hold nothing during this run.
     land: "as it is", or on every one of its "faces", "edges", "corners" or "all" 26 in turn, going round again if there are more drops."""
@@ -420,26 +453,60 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
     if drops > 1 and not lift:
         raise CommandError("give a height to drop it from (lift)")
     m, around = Model(data, params), surroundings(data)
-    if wrong := {**m.part_errors, **m.joint_errors}:
+    m.meshes  # noqa: B018  finds the gears that don't meet
+    if wrong := {**m.part_errors, **m.joint_errors, **m.mesh_errors}:
         raise CommandError(f"fix {in_words(sorted(wrong)[:4])} first, because the model isn't complete")
     if not m.components:
         raise CommandError("there is nothing in the assembly to move")
     release = bool(release or lift)
     drive, free = _drive(drive, m.joints), _parked(free, m.joints)
     asked = dict(release=release, lift=lift * 1000, push=push or [], throw=throw or {}, damage=bool(damage), drops=drops, land=land, free=free)
+    powered = bool(circuit) and wanted(data)
+    if inputs and not powered:
+        raise CommandError("nothing ties the assembly to the circuit, so inputs would do nothing. Use wire_joint or mount_sensor, or atlas_simulate for the circuit alone")
+    if powered and drops > 1:
+        raise CommandError("the circuit can only run along with one drop. Set drops to 1, or circuit to false")
+    if seconds is None and (powered or any(isinstance(p, dict) for p in drive.values())):
+        seconds = 3.0
+    asked.update(circuit=bool(circuit), inputs=inputs or {}, jam=_jams(jam, m.joints))
+    for care in (0, 1, 2) if powered else (0,):
+        try:
+            return _simulate(m, data, around, drive, asked, seconds, limit, tell, show, powered, care)
+        except Stuck as e:
+            why = str(e)
+    raise CommandError(f"ngspice couldn't work the circuit out while the assembly moved. It said: {why[:200]}")
+
+
+def _simulate(m, data, around, drive, asked, seconds, limit, tell, show, powered, care) -> dict:
+    drops = asked["drops"]
     try:
         run = Run(m, data, around, drive, asked, seconds, limit * (1 + .5 * (drops - 1)), tell)
         if all(b.fixed for b in run.bodies):
             raise CommandError("everything is held still, by the ground or by rigid joints. Let go of it (release), or add a joint that moves")
         try:
+            if powered:
+                run.circuit = Coupled(run, asked["inputs"], seconds, care)
             for n in range(drops):
                 if not run.drop(n):
                     break
+            if powered:
+                run.circuit.finish()
             return run.result([show] if isinstance(show, str) else list(show or []))
         finally:
             run.world.close()
+            if run.circuit:
+                run.circuit.close()
     except EngineMissing as e:
         raise CommandError(str(e)) from None
+
+
+def _jams(jam, joints) -> dict[str, tuple[float, float]]:
+    out = {}
+    for id, when in (jam or {}).items():
+        if id not in joints or joints[id].type in ("rigid", "fastener"):
+            raise CommandError(f"{id} isn't a joint that moves, so it can't jam")
+        out[id] = tuple(numbers(when, 2, "jam"))
+    return out
 
 
 def _parked(free, joints) -> list[str]:
@@ -524,6 +591,7 @@ class Run:
         self.drags = {c: v["physics"]["drag"] for c, v in data["assembly"]["components"].items() if v.get("physics", {}).get("drag") is not None}
         self.magnets = {c: np.array(v["physics"]["magnet"], float) for c, v in data["assembly"]["components"].items() if v.get("physics", {}).get("magnet")}
         self.hinges = _hinges(m, drive)
+        self.teeth = [Teeth(x, {h.id: h for h in self.hinges}) for x in m.meshes.values()]
         self.pushes = [_push(p, self._part, seconds or LONGEST) for p in asked["push"]]
         self.tilt = _tilt(around.floor_tilt)
         ends = np.vstack([x.points @ x.R.T + x.p for x in members])
@@ -533,6 +601,8 @@ class Run:
         self.touches, self.met, self.events, self.rows, self.cracks = {}, set(), [], [], []
         self.shapes, self.touched, self.stopped, self.tired, self.bends, self.bent = {}, set(), "", None, [], {}
         self.began, self.world, self.tell, self.told = time.time(), None, tell, 0.0
+        self.circuit: Coupled | None = None
+        self.touching, self.look, self.faces = [], Look(self), {}
         self.build()
         self.first = self.bodies
 
@@ -593,9 +663,55 @@ class Run:
             (h.a, *h.in_a), (h.b, *h.in_b) = ends
             h.index = w.joint(h.a, h.b, _pose(*h.in_a), _pose(*h.in_b), _ranges(h, self.data))
             self.live.append(h)
+        for x in self.teeth:
+            x.join(w, self._end)
         self.epochs.append({"bodies": [b.name for b in self.bodies], "fixed": [b.fixed for b in self.bodies], "of": dict(self.body_of), "part": {x.id: x.of for x in self.damage.members.values()},
                             "volume": {x.id: x.volume for x in self.damage.members.values()}, "at": {x.id: b.places[x.id] for b in self.bodies for x in b.members}})
         self.state = w.state()
+        self.turned = _turn(self.state[1])
+
+    def effort(self, h: Hinge) -> float:
+        """What the joint's motor and whatever holds it did along its own direction in the last step, in N m or N."""
+        f, turn = self.world.effort(h.index)
+        axis = (self.turned[h.a] @ h.in_a[0])[:, 2]
+        return float(f @ axis if h.slides else (turn - np.cross(self.turned[h.b] @ h.in_b[1], f)) @ axis)
+
+    def sees(self, p: np.ndarray, rays: np.ndarray, but: str) -> float:
+        """How far it is from a point to the nearest surface along any of these rays, past the component it is on."""
+        best = math.inf
+        if self.around.floor:
+            down = rays @ self.tilt[:, 2]
+            high = p @ self.tilt[:, 2] - self.bottom
+            if (down < -1e-6).any() and high > 0:
+                best = float((high / -down[down < -1e-6]).min())
+        for x in self.damage.members.values():
+            if x.of == but:
+                continue
+            i = self.body_of[x.id]
+            Rx, px = self.bodies[i].places[x.id]
+            R = self.turned[i] @ Rx
+            o, d = R.T @ (p - self.state[0][i] - self.turned[i] @ px), rays @ R
+            if self.faces.get(x.id, (None,))[0] is not x.shape:
+                mesh = x.shape.to_mesh()
+                tri = mesh.vert_properties[:, :3].astype(float)[mesh.tri_verts] / 1000
+                self.faces[x.id] = x.shape, tri[:, 0], tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0], x.points.mean(0), np.linalg.norm(x.points - x.points.mean(0), axis=1).max()
+            _, a, e1, e2, middle, wide = self.faces[x.id]
+            along = d @ (middle - o)
+            if not (np.linalg.norm(middle - o - along[:, None] * d, axis=1)[along > -wide] < wide).any():
+                continue
+            for ray in d:
+                h = np.cross(ray, e2)
+                det = np.einsum("ij,ij->i", e1, h)
+                ok = np.abs(det) > 1e-15
+                f = 1 / det[ok]
+                s = o - a[ok]
+                u = f * np.einsum("ij,ij->i", s, h[ok])
+                q = np.cross(s, e1[ok])
+                v, t = f * (q @ ray), f * np.einsum("ij,ij->i", e2[ok], q)
+                hit = t[(u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-6)]
+                if len(hit):
+                    best = min(best, float(hit.min()))
+        return best
 
     def _end(self, c, R, p):
         """A joint's end on the piece of its part that it is still on, in that body's axes."""
@@ -698,7 +814,7 @@ class Run:
         while True:
             n = len(self.bodies)
             p, q, v, w = self.state
-            R = _turn(q)
+            R = self.turned = _turn(q)
             for h in self.live:
                 h.read(p, R)
             over = self._until(begun, last, quiet, slow)
@@ -717,9 +833,22 @@ class Run:
                 dt = 1 / 500        # nothing but falling
             if self.seconds is not None:
                 dt = min(dt, max(begun + self.seconds - self.t, 1e-6))
+            if self.circuit:
+                self.circuit.push(dt)
+            for x in self.teeth:
+                x.push(self.world, p, R)
             for h in self.live:
-                direction = 2 if h.slides else 5
-                if h.plan or h.most is not None:
+                direction = h.direction
+                if (when := self.asked.get("jam", {}).get(h.id)) and when[0] <= self.t - begun < when[1]:
+                    h.stuck = h.now if h.stuck is None else h.stuck
+                    self.world.motor(h.index, direction, 40 * (h.stuck - h.now), 1e6)
+                    continue
+                h.stuck = None
+                if h.powered:
+                    continue
+                if h.rule:
+                    self._react(h, self.t - begun, dt)
+                elif h.plan or h.most is not None:
                     goal, soon = h.target(self.t - begun), h.target(self.t - begun + dt)
                     self.world.motor(h.index, direction, (soon - goal) / dt + 40 * (goal - h.now), 1e6 if h.most is None else max(h.most, 1e-9))
                     h.late = goal - h.now
@@ -732,6 +861,9 @@ class Run:
             self.world.step(f, t, dt)
             who, at, way, much = self.world.contacts()
             now = set(map(tuple, who[:, :2].tolist()))
+            if self.circuit:
+                part = lambda i, k: FLOOR if i == n else self.hull_of[i][k] if 0 <= k < len(self.hull_of[i]) else self.bodies[i].name
+                self.touching = {(part(a, x), part(b, y)) for a, b, x, y in who.tolist()}
             if len(who):
                 a, b = who[:, 0], who[:, 1]
                 closing = -np.einsum("ni,ni->n", v[a] + np.cross(w[a], at - p[a]) - v[b] - np.cross(w[b], at - p[b]), way)
@@ -754,6 +886,9 @@ class Run:
             self.damage.moment()
             self.state = self.world.state()
             self.t += dt
+            if self.circuit:
+                self.turned = _turn(self.state[1])
+                self.circuit.follow(dt)
             steps += 1
             moving = [i for i, b in enumerate(self.bodies) if not b.fixed]
             still = not moving or np.linalg.norm(self.state[2][moving], axis=1).max() < .02 and np.linalg.norm(self.state[3][moving], axis=1).max() < .3
@@ -772,6 +907,19 @@ class Run:
                         raise CommandError(f"that takes too long: {self.t:.2g} of {self.seconds:g} s were done in {2 * self.limit:g} s. Ask for less time")
                     self.stopped = f"Stopped after {self.t:.2g} s, because working it out took more than {2 * self.limit:.0f} s."
                     return False
+
+    def _react(self, h: Hinge, t: float, dt: float):
+        rule, size = h.rule, .001 if h.slides else math.radians(1)
+        v = rule.at(t, self.look)
+        most = 1e6 if h.most is None else max(h.most, 1e-9)
+        if rule.way == "follow":
+            soon = (v - rule.before) / rule.every if rule.before is not None else 0.0
+            self.world.motor(h.index, h.direction, soon * size + 40 * (v * size - h.now), most)
+            h.late = v * size - h.now
+        elif rule.way == "speed":
+            self.world.motor(h.index, h.direction, v * size, most)
+        else:
+            self.world.motor(h.index, h.direction, math.copysign(1e4, v), min(abs(v), most))
 
     def _sofar(self, begun) -> str:
         drops, n = self.asked["drops"], len(self.rows) + 1
@@ -844,7 +992,7 @@ class Run:
     def result(self, show: list[str]) -> dict:
         ts = np.array([r[0] for r in self.log])
         probe = _Probe(self, ts)
-        traces = [_trace(ts, *row) for row in probe.rows(show)]
+        traces = [row if isinstance(row, dict) else _trace(ts, *row) for row in probe.rows(show)]
         count = min(max(FRAMES, int(ts[-1] * 60)), MOST_FRAMES, len(ts))
         pick = np.linspace(0, len(ts) - 1, count).astype(int)
         # Every step we have just after something gives, so it can be watched in slow motion.
@@ -854,9 +1002,13 @@ class Run:
         frames = probe.frames(pick)
         name_pieces(self.shapes, {c["id"] for c in self.cracks if c.get("gone")}, self.m.components)
         over, notes = _story(self, probe)
+        powered = {}
+        if self.circuit:
+            more, said, told = self.circuit.story()
+            over, notes, powered = over + more, notes + said, {"signals": self.circuit.signals(), **({"told": told} if told else {})}
         out = {"kind": "motion", "title": "how it moves", "seconds": float(ts[-1]), "drive": self.drive, "show": show, **self.asked, "x": {"log": False, "low": 0.0, "high": float(ts[-1]), "unit": "s"},
                "traces": traces, "over": over, "notes": notes, "events": self.events, "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "joints": probe.joints(pick), "pieces": self.shapes, "cracks": self.cracks,
-               "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions(), **self._bent_shapes()}
+               "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions(), **self._bent_shapes(), **powered}
         if self.asked["drops"] > 1:
             out["table"] = [["Drop", "Lands on", "What happened"], *([str(i + 1), _landing(r["land"]), _what(r["events"]) or "nothing"] for i, r in enumerate(self.rows))]
         return out
@@ -1058,7 +1210,9 @@ class _Probe:
             moved = sorted((k for k, fixed in zip(e["bodies"], e["fixed"]) if not fixed), key=lambda c: -float(np.linalg.norm(np.ptp(self.part(c)[1], 0))))
             for c in moved[:2]:
                 show += [f"z({c})", f"speed({c})"]
-            show = show[:6]
+            show = show[:4 if self.run.circuit else 6]
+            if self.run.circuit:
+                show += [f"I({m.ref})" for m in self.run.circuit.motors[:2]]
         if len(show) > 8:
             raise CommandError("show at most 8 things at once")
         return [self.named(s) for s in show]
@@ -1070,6 +1224,8 @@ class _Probe:
                 return (text, "m", self.J[:, k]) if h.slides else (text, "°", np.degrees(self.J[:, k]))
         what, _, c = text.rstrip(")").partition("(")
         if what not in UNITS or not c:
+            if self.run.circuit:
+                return self.run.circuit.named(text)
             raise CommandError(f"{text!r} can't be shown; use a joint that moves, or {', '.join(f'{k}(part)' for k in UNITS)}")
         _, p, v, w = self.part(c)
         y = p[:, "xyz".index(what)] if what in "xyz" else self.tilt(c) if what == "tilt" else np.linalg.norm(v if what == "speed" else w, axis=1)
@@ -1201,13 +1357,15 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
                 else:
                     over.append(f"{b} tips over: it leans {lean[-1]:.0f}° at the end.")
     for h in run.live:
-        if (h.plan or h.most is not None) and abs(h.late) > (.002 if h.slides else math.radians(3)):
+        if (h.plan or h.rule or h.most is not None) and not h.powered and abs(h.late) > (.002 if h.slides else math.radians(3)):
             short = fmt(abs(h.late), "m") if h.slides else f"{math.degrees(abs(h.late)):.0f}°"
             who, *_ = run.world.contacts()
             name = lambda i: FLOOR if i == len(run.bodies) else run.bodies[i].name
             against = sorted({name(x) for pair in who[:, :2].tolist() for x in pair if {h.a, h.b} & set(pair) and x not in (h.a, h.b)})
             weak = f"{h.most:g} {'N' if h.slides else 'N·m'} is too weak" if h.most is not None else "something holds it"
             over.append(f"The motor on {h.id} is {short} away from where it should be at the end: {weak}{f', or {in_words(against)} is in the way' if against else ''}.")
+        if h.rule and h.most is None and h.rule.way in ("follow", "speed"):
+            notes.append(f"{h.id} has no motor strength, so it moved as if nothing could stop it. Set {'force_n' if h.slides else 'torque_nm'}.")
         if h.plan and h.most is None:
             notes.append(f"{h.id} has no motor strength, so it moved as if nothing could stop it. Set {'force_n' if h.slides else 'torque_nm'}.")
     hits = sorted((t, *names, s) for names, (t, s) in touches.items() if s > .05 and t > .002 and not any("~" in k for k in names))

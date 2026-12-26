@@ -118,6 +118,14 @@ def test_a_whole_run_and_a_comparison():
     assert "2/2" in table[2] and "0/1" in table[2] and "4/4" in table[4] and "0/2" in table[4], table
 
 
+def test_several_models_are_ranked_by_skill():
+    out = TMP / "rank.json"
+    code, said = cli("--jobs", "delay,crank", "--models", f"{FAKE}Wrong:default,{FAKE}Good:default", "--out", out, "--parallel", 4)
+    rows = said[said.index("model  "):].splitlines()
+    assert code == 1 and rows[1].split()[-9:-4] == ["100%", "-", "100%", "100%", "-"] and "0%" in rows[2] and "Good" in rows[1], said
+    assert cli("--rank", out)[1].splitlines()[1] == rows[1]
+
+
 def test_one_that_never_finishes_is_stopped():
     root, _ = begin(JOBS["delay"])
     slow, t0 = fakes.Slow(root), time.time()

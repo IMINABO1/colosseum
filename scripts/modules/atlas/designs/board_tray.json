@@ -1,0 +1,72 @@
+{
+ "format": 1,
+ "name": "board_tray",
+ "title": "Plate with posts for a circuit board",
+ "kind": "structure",
+ "does": ["hold a circuit board", "mount a PCB on standoffs", "carry a board above a metal plate without touching it"],
+ "about": "Four posts with threads hold the board by its corner holes, so air and solder joints have room below it. The holes go a little into the plate, for one screw length more of thread.",
+ "avoid": "boards with holes nearer than 3 mm to parts or tracks: the posts are wider than the screw heads.",
+ "params": {
+  "hole_x": {"value": 60, "least": 15, "most": 200, "unit": "mm", "what": "between the board's holes, along X"},
+  "hole_y": {"value": 40, "least": 15, "most": 150, "unit": "mm", "what": "between the board's holes, along Y"},
+  "post_h": {"value": 6, "least": 6, "most": 20, "unit": "mm", "what": "room under the board"},
+  "t": {"value": 3, "least": 2, "most": 6, "unit": "mm"},
+  "screw": {"value": "M3", "choices": {"M2.5": {"major": 2.5}, "M3": {"major": 3}}},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"rim": "=6"},
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "tray",
+   "title": "Board tray",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "plate", "type": "box", "size": ["=hole_x + 2*rim", "=hole_y + 2*rim", "=t"], "at": [0, 0, 0], "r": 3},
+    {
+     "id": "post",
+     "type": "boss",
+     "face": ">Z",
+     "at": [["=hole_x/2", "=hole_y/2"], ["=-hole_x/2", "=hole_y/2"], ["=-hole_x/2", "=-hole_y/2"], ["=hole_x/2", "=-hole_y/2"]],
+     "d": "=major + 3.5",
+     "h": "=post_h",
+     "hole": "{screw}",
+     "hole_depth": "=post_h - 0.5 + t/2"
+    }
+   ]
+  },
+  {"do": "add_component", "part": "tray", "id": "tray", "ground": true}
+ ],
+ "ends": {"tray.post.1": "the board's corner hole, with a screw (post.2 to post.4 too)"},
+ "bench": [
+  {
+   "do": "add_part",
+   "name": "board",
+   "title": "Circuit board, for the check",
+   "material": "FR4",
+   "process": "machined",
+   "features": [
+    {"id": "fr4", "type": "box", "size": ["=hole_x + 7", "=hole_y + 7", 1.6], "at": [0, 0, 0]},
+    {
+     "id": "h",
+     "type": "hole",
+     "face": ">Z",
+     "at": [["=hole_x/2", "=hole_y/2"], ["=-hole_x/2", "=hole_y/2"], ["=-hole_x/2", "=-hole_y/2"], ["=hole_x/2", "=-hole_y/2"]],
+     "size": "{screw}",
+     "kind": "clearance"
+    },
+    {"id": "under", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {"do": "add_component", "part": "board", "id": "board"},
+  {"do": "add_feature", "part": "tray", "feature": {"id": "top", "type": "connector", "name": "top", "origin": [0, 0, "=t + post_h"], "z": [0, 0, 1]}},
+  {"do": "add_joint", "a": "tray.top", "b": "board.under", "type": "rigid"},
+  {"do": "add_screw", "hole": "board.h.1"},
+  {"do": "add_screw", "hole": "board.h.2"},
+  {"do": "add_screw", "hole": "board.h.3"},
+  {"do": "add_screw", "hole": "board.h.4"}
+ ],
+ "checks": [{"says": "a board lies on the posts and standard screws hold it", "expect": "gap('board', 'tray') < 0.01"}],
+ "source": [{"for": "one screw diameter of thread or more", "where": "Atlas rule M06"}]
+}

@@ -1,0 +1,52 @@
+{
+ "format": 1,
+ "name": "ldo_supply",
+ "title": "Quiet 3.3 V or 5 V supply with a linear regulator",
+ "kind": "circuit",
+ "does": ["step 5 V down to 3.3 V", "make a clean, quiet supply for sensors", "voltage regulator, simple and cheap"],
+ "about": "An NCP1117 burns off what is too much, so the output has no switching ripple. Its heat is (input − output) × current. The 10 µF at the output is needed for it to be stable, so don't leave it out.",
+ "avoid": "big steps at big currents: 12 V to 3.3 V at 0.3 A is 2.6 W of heat. Use buck_supply there.",
+ "params": {
+  "volts": {"value": "3.3", "what": "output", "choices": {"1.8": {"v": 1.8}, "2.5": {"v": 2.5}, "3.3": {"v": 3.3}, "5": {"v": 5}}},
+  "amps": {"value": 0.2, "least": 0.001, "most": 0.65, "unit": "A", "what": "the most the load takes; used for the check"},
+  "v_in": {"value": 5, "least": 3.2, "most": 15, "unit": "V", "what": "input; used for the check"}
+ },
+ "let": {"heat": "=(v_in - v)*amps + 0.006*v_in"},
+ "needs": [
+  {"expect": "v_in >= v + 1.3", "else": "the input must be at least 1.3 V above the output"},
+  {"expect": "heat <= 0.9", "else": "it would burn more than 0.9 W, too much for this small package; use buck_supply or a lower input"}
+ ],
+ "commands": [
+  {"do": "add_symbol", "type": "LDO", "ref": "U1", "at": [14, 0], "props": {"volts": "{volts}"}},
+  {"do": "add_symbol", "type": "CP", "ref": "C1", "at": [4, -6], "props": {"farads": "10u"}},
+  {"do": "add_symbol", "type": "CP", "ref": "C2", "at": [26, -6], "props": {"farads": "10u"}},
+  {"do": "add_label", "net": "IN", "at": [0, 4], "to": "U1.IN", "kind": "power"},
+  {"do": "connect", "a": "U1.IN", "b": "C1.+"},
+  {"do": "add_label", "net": "OUT", "at": [32, 4], "to": "U1.OUT", "kind": "power"},
+  {"do": "connect", "a": "U1.OUT", "b": "C2.+"},
+  {"do": "add_label", "net": "GND", "at": [4, -12], "to": "C1.-"},
+  {"do": "add_label", "net": "GND", "at": [14, -12], "to": "U1.GND"},
+  {"do": "add_label", "net": "GND", "at": [26, -12], "to": "C2.-"},
+  {"do": "arrange"}
+ ],
+ "ends": {"IN": "the higher voltage, 15 V at most", "OUT": "what it powers", "GND": "ground"},
+ "bench": [
+  {"do": "add_symbol", "type": "SUPPLY", "ref": "PS1", "at": [-12, 0], "props": {"volts": "=v_in"}},
+  {"do": "add_symbol", "type": "R", "ref": "RL", "at": [40, -4], "props": {"ohms": "=v/amps", "watts": "=v*amps*2"}},
+  {"do": "connect", "a": "PS1.+", "b": "U1.IN"},
+  {"do": "add_label", "net": "GND", "at": [-12, -12], "to": "PS1.-"},
+  {"do": "connect", "a": "U1.OUT", "b": "RL.1"},
+  {"do": "add_label", "net": "GND", "at": [40, -12], "to": "RL.2"}
+ ],
+ "checks": [
+  {"says": "gives {v} V within 2 % at {amps} A from {v_in} V", "expect": "abs(V('OUT') - v) < 0.02*v"},
+  {"says": "burns {heat} W, as (input − output) × current + its own current says", "expect": "abs(P('U1') - heat) < 0.05*heat + 0.01"},
+  {
+   "says": "is at its voltage 20 ms after switching on; Atlas's simple model of a regulator peaks above it for some µs, so watch the first moment on a real one",
+   "simulate": {"seconds": 0.02},
+   "expect": "abs(end('V(OUT)') - v) < 0.02*v and highest('V(OUT)') < 1.3*v"
+  }
+ ],
+ "tried": [{"volts": "5", "v_in": 7}, {"amps": 0.65, "v_in": 4.6}, {"volts": "1.8", "v_in": 3.2}, {"volts": "5", "v_in": 15, "amps": 0.05}],
+ "source": [{"for": "dropout, 10 µF for stability, 67 °C/W", "where": "onsemi, NCP1117 datasheet"}]
+}

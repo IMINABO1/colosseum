@@ -1,0 +1,90 @@
+{
+ "format": 1,
+ "name": "tube_clamp",
+ "title": "Clamp for a tube or rod",
+ "kind": "structure",
+ "does": ["hold a tube, pipe or rod", "clamp a round bar", "shaft support, pipe clamp"],
+ "about": "Two halves squeeze the tube when the screws are tightened. The slit between them has to stay open, otherwise they press on each other and not on the tube. Tighten both screws a little at a time.",
+ "avoid": "thin tubes that dent, or as a bearing: use slide_rail or telescoping_tube for something that has to move.",
+ "params": {
+  "tube": {"value": 20, "least": 6, "most": 50, "unit": "mm", "what": "outside of the tube"},
+  "length": {"value": 20, "least": 12, "most": 60, "unit": "mm", "what": "along the tube"},
+  "wall": {"value": 5, "least": 3, "most": 10, "unit": "mm", "what": "over the tube"},
+  "slit": {"value": 1, "least": 0.6, "most": 3, "unit": "mm"},
+  "screw": {"value": "M4", "choices": {"M3": {"major": 3, "head": 5.5}, "M4": {"major": 4, "head": 7}, "M5": {"major": 5, "head": 8.5}}},
+  "pull_n": {"value": 200, "least": 1, "most": 400, "unit": "N", "what": "pull on the upper half; used for the check"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"ear": "=tube/2 + head/2 + 1.5", "wide": "=2*ear + head + 3", "low": "=max(tube/2 + wall, 2.5*major + 2)"},
+ "needs": [{"expect": "length >= head + 4", "else": "the screw heads are wider than the clamp; make it longer"}],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "lower",
+   "title": "Clamp, lower half",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "body", "type": "box", "size": ["=wide", "=length", "=low"], "at": [0, 0, 0], "r": 2},
+    {"id": "bore", "type": "cylinder", "d": "=tube + 0.1", "h": "=length + 2", "at": [0, "=-length/2 - 1", "=low + slit/2"], "axis": "Y", "op": "cut"},
+    {"id": "nut", "type": "hole", "face": ">Z", "at": [["=ear", 0], ["=-ear", 0]], "size": "{screw}", "kind": "tapped", "depth": "=low - 1.6"},
+    {"id": "bolt_down", "type": "connector", "name": "base", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "upper",
+   "title": "Clamp, upper half",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "body", "type": "box", "size": ["=wide", "=length", "=tube/2 + wall"], "at": [0, 0, 0], "r": 2},
+    {"id": "bore", "type": "cylinder", "d": "=tube + 0.1", "h": "=length + 2", "at": [0, "=-length/2 - 1", "=-slit/2"], "axis": "Y", "op": "cut"},
+    {"id": "h", "type": "hole", "face": ">Z", "at": [["=ear", 0], ["=-ear", 0]], "size": "{screw}", "kind": "clearance"},
+    {"id": "under", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {"do": "add_feature", "part": "lower", "feature": {"id": "over", "type": "connector", "name": "over", "origin": [0, 0, "=low"], "z": [0, 0, 1]}},
+  {"do": "add_component", "part": "lower", "id": "lower", "ground": true},
+  {"do": "add_component", "part": "upper", "id": "upper"},
+  {"do": "add_joint", "a": "lower.over", "b": "upper.under", "type": "rigid", "id": "slit", "offset": "=slit"},
+  {"do": "add_screw", "hole": "upper.h.1"},
+  {"do": "add_screw", "hole": "upper.h.2"}
+ ],
+ "ends": {"lower.base": "what the clamp stands on"},
+ "bench": [
+  {
+   "do": "add_part",
+   "name": "tube",
+   "title": "Tube, for the check",
+   "material": "aluminium 6061",
+   "process": "machined",
+   "features": [
+    {"id": "bar", "type": "cylinder", "d": "=tube", "h": "=length + 20", "at": [0, 0, 0], "axis": "Y"},
+    {"id": "mid", "type": "connector", "name": "mid", "origin": [0, "=length/2 + 10", 0], "z": [0, 0, -1]}
+   ]
+  },
+  {"do": "add_feature", "part": "lower", "feature": {"id": "tube_axis", "type": "connector", "name": "axis", "origin": [0, 0, "=low + slit/2"], "z": [0, 0, 1]}},
+  {"do": "add_component", "part": "tube", "id": "tube"},
+  {"do": "add_joint", "a": "lower.axis", "b": "tube.mid", "type": "rigid"}
+ ],
+ "checks": [
+  {
+   "says": "holds a {tube} mm tube with the slit still open by {slit} mm",
+   "expect": "abs(gap('lower', 'upper') - slit) < 0.01 and gap('tube', 'lower') < 0.11 and gap('tube', 'upper') < 0.11"
+  },
+  {
+   "says": "with {pull_n} N pulling the upper half off, it has twice the strength it needs",
+   "load": {
+    "on": "upper",
+    "held": [
+     {"box": [["=ear - head/2", "=-head/2", "=tube/2 + wall"], ["=ear + head/2", "=head/2", "=tube/2 + wall"]]},
+     {"box": [["=-ear - head/2", "=-head/2", "=tube/2 + wall"], ["=-ear + head/2", "=head/2", "=tube/2 + wall"]]}
+    ],
+    "push": [{"box": [["=-tube/4", "=-length/2", 0], ["=tube/4", "=length/2", "=tube/2"]], "force": [0, 0, "=pull_n"]}]
+   },
+   "expect": "margin() > 2"
+  }
+ ],
+ "source": [{"for": "a clamp needs an open slit", "where": "Budynas and Nisbett, Shigley's Mechanical Engineering Design, chapter 8 (screws and joints in tension)"}]
+}

@@ -96,6 +96,14 @@ def render_model(design, path, angle="iso", explode=0.0, only="", hidden=(), wid
             C.append(np.tile(np.array(color[:3], float), (len(f), 1)))
             owner.append(np.full(len(f), j))
             n += len(v)
+    if not explode and not only and design.data["wiring"].get("harness"):
+        from ..harness import tubes
+        for t in tubes(design, m):
+            V.append(t["v"])
+            F.append(t["f"] + n)
+            C.append(np.tile(np.array(t["color"], float), (len(t["f"]), 1)))
+            owner.append(np.full(len(t["f"]), len(comps)))
+            n += len(t["v"])
     V, F, C = np.vstack(V), np.vstack(F), np.vstack(C)
     P = np.stack([V @ right, V @ up, V @ fwd], 1)
     tri = V[F]
@@ -107,9 +115,11 @@ def render_model(design, path, angle="iso", explode=0.0, only="", hidden=(), wid
         owner = np.concatenate(owner)
         named = [j for j, c in enumerate(comps) if c.id in around]
         gone, buried = _in_front(P, F, owner, facing, named)
+        gone = [j for j in gone if j < len(comps)]      # wires stay in sight
         facing &= ~np.isin(owner, gone)
         rest = ~np.isin(owner, named)
-        C[rest] = C[rest] * .4 + .6
+        pale = rest & (owner < len(comps))
+        C[pale] = C[pale] * .4 + .6
         own = P[np.unique(F[~rest]), :2]
         size = float(max(np.ptp(own, 0)))
         box = framed((*own.min(0), *own.max(0)), .3 * size, 0, (*lo, *hi))
@@ -119,19 +129,31 @@ def render_model(design, path, angle="iso", explode=0.0, only="", hidden=(), wid
     X = np.stack([(P[:, 0] - lo[0]) * k + 30, H - 30 - (P[:, 1] - lo[1]) * k, P[:, 2]], 1)
     light = np.array([-.35, -.55, .75])
     shade = .45 + .55 * np.clip(nrm @ (light / np.linalg.norm(light)), 0, 1)
-    depth, img, ids = np.full((H, W), 1e18), np.ones((H, W, 3)), np.full((H, W), -1)
+    depth, img, ids, tri_at = np.full((H, W), 1e18), np.ones((H, W, 3)), np.full((H, W), -1), np.full((H, W), -1)
+    part_of = np.concatenate(owner) if isinstance(owner, list) else owner
     face = np.round(nrm, 2) @ np.array([1, 37, 1009]) + np.round((nrm * tri[:, 0]).sum(1), 1) * 7
     for i, at, z, on in _spans(X, F, np.flatnonzero(facing), H, W):
         hit = on & (z < depth[at])
         depth[at][hit] = z[hit]
         img[at][hit] = np.clip(C[i] * .85 + .12, 0, 1) * shade[i]
+        tri_at[at][hit] = i
         ids[at][hit] = hash(float(round(face[i], 1))) % 100003
+    # A line belongs where two parts meet, a face turns sharply or one lies behind the other, not between the flat pieces of a round face.
     edge = np.zeros((H, W), bool)
+    turned = np.stack([nrm @ right, nrm @ up, nrm @ fwd], 1)
+    row, col = np.mgrid[0:H, 0:W]
+    spots = np.stack([col / k, -row / k, np.where(tri_at >= 0, depth, 0)], 2)
     for ax in (0, 1):
-        d = np.diff(ids, axis=ax) != 0
-        s = [slice(None)] * 2
-        s[ax] = slice(0, -1)
-        edge[tuple(s)] |= d
+        first, second = ([slice(None)] * 2 for _ in range(2))
+        first[ax], second[ax] = slice(0, -1), slice(1, None)
+        first, second = tuple(first), tuple(second)
+        a, b = tri_at[first], tri_at[second]
+        d = (ids[first] != ids[second]) & ((a < 0) != (b < 0))
+        both = (a >= 0) & (b >= 0) & (ids[first] != ids[second])
+        n, o, step = turned[a[both]], turned[b[both]], spots[second][both] - spots[first][both]
+        apart = np.minimum(np.abs((n * step).sum(1)), np.abs((o * step).sum(1))) > 1.5 / k
+        d[both] = apart | ((n * o).sum(1) < .9) | (part_of[a[both]] != part_of[b[both]])
+        edge[first] |= d
     img[edge] *= .25
     Image.fromarray((img * 255).astype(np.uint8)).save(path)
     if not around:

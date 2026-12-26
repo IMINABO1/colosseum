@@ -1,0 +1,168 @@
+{
+ "format": 1,
+ "name": "lever",
+ "title": "Lever on a stand",
+ "kind": "mechanism",
+ "does": ["lift a heavy thing with a small force", "multiply a force", "press or lift by hand, lever, seesaw"],
+ "about": "Force × arm is the same on both sides, so a handle three times as far from the axle as the load needs a third of the force, and moves three times as far.",
+ "avoid": "loads that swing past the axle, where they pull the lever over.",
+ "params": {
+  "short": {"value": 40, "least": 25, "most": 80, "unit": "mm", "what": "axle to load"},
+  "long": {"value": 120, "least": 60, "most": 240, "unit": "mm", "what": "axle to handle"},
+  "high": {"value": 16, "least": 14, "most": 30, "unit": "mm", "what": "height of the bar"},
+  "load_n": {"value": 20, "least": 1, "most": 60, "unit": "N", "what": "used for the check"},
+  "material": {
+   "value": "PETG",
+   "what": "printed material",
+   "choices": {
+    "PETG": {"E": 1500, "yields": 50, "rho": 1.27},
+    "PLA": {"E": 2300, "yields": 55, "rho": 1.24},
+    "ABS": {"E": 1900, "yields": 40, "rho": 1.04},
+    "nylon": {"E": 1700, "yields": 70, "rho": 1.14}
+   }
+  }
+ },
+ "let": {
+  "ratio": "=long/short",
+  "bar_n": "=(long + short + 16)*8*high*rho/1000*9.81/1000",
+  "hand_n": "=(load_n*short - bar_n*(long - short)/2)/long",
+  "axis_h": "=60",
+  "try_n": "=max(1, 1.5*bar_n*(long - short)/short)",
+  "try_hand": "=(try_n*short - bar_n*(long - short)/2)/long"
+ },
+ "needs": [{"expect": "hand_n > 0", "else": "the lever's own weight already lifts that load"}],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "stand",
+   "title": "Stand",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "foot", "type": "box", "size": ["=max(70, long - short)", 44, 6], "at": [0, -13, 0]},
+    {"id": "post", "type": "box", "size": [16, 12, "=axis_h + 9"], "at": [0, -8, 0]},
+    {"id": "axle", "type": "cylinder", "d": 8, "h": "=13", "at": [0, -3, "=axis_h"], "axis": "Y"},
+    {"id": "clip", "type": "hole", "face": ">Y", "at": [[0, "=-axis_h"]], "size": "M3", "kind": "tapped", "depth": 9},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]},
+    {"id": "axis_at", "type": "connector", "name": "axis", "origin": [0, 2.5, "=axis_h"], "z": [0, 1, 0], "kind": "shaft", "d": 8}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "arm",
+   "title": "Lever",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "bar", "type": "box", "size": ["=long + short + 16", 8, "=high"], "at": ["=(short - long)/2", 0, "=-high/2"]},
+    {"id": "bore", "type": "hole", "face": ">Y", "at": [[0, 0]], "size": 8.3},
+    {"id": "axis_at", "type": "connector", "name": "axis", "origin": [0, 0, 0], "z": [0, 1, 0], "kind": "hole", "d": 8.3},
+    {"id": "load_at", "type": "connector", "name": "load", "origin": ["=short", 0, "=high/2"], "z": [0, 0, 1]},
+    {"id": "handle_at", "type": "connector", "name": "handle", "origin": ["=-long", 0, "=high/2"], "z": [0, 0, 1]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "cap",
+   "title": "Washer, wide",
+   "material": "steel",
+   "process": "machined",
+   "features": [
+    {"id": "ring", "type": "cylinder", "d": 14, "h": 2, "at": [0, 0, 0], "axis": "Y"},
+    {"id": "h", "type": "hole", "face": ">Y", "at": [[0, 0]], "size": "M3", "kind": "clearance"},
+    {"id": "back_at", "type": "connector", "name": "back", "origin": [0, 0, 0], "z": [0, -1, 0]}
+   ]
+  },
+  {"do": "add_component", "part": "stand", "id": "stand", "ground": true},
+  {"do": "add_component", "part": "arm", "id": "arm"},
+  {"do": "add_component", "part": "cap", "id": "cap"},
+  {"do": "add_joint", "a": "stand.axis", "b": "arm.axis", "type": "revolute", "id": "tilt", "flush": true, "limits": [-12, 12]},
+  {"do": "add_feature", "part": "stand", "feature": {"id": "end_at", "type": "connector", "name": "end", "origin": [0, 10, "=axis_h"], "z": [0, 1, 0]}},
+  {"do": "add_joint", "a": "stand.end", "b": "cap.back", "type": "rigid"},
+  {"do": "add_bought_part", "name": "screw_M3x10", "library": "screw", "params": {"size": "M3", "length": 10}, "title": "Screw M3 × 10"},
+  {"do": "add_component", "part": "screw_M3x10", "id": "cap_screw"},
+  {"do": "add_fastener", "screw": "cap_screw.seat", "through": ["cap.h.1"], "into": "stand.clip.1", "id": "cap_bolt"}
+ ],
+ "ends": {"stand.under": "what it stands on", "arm.load": "the load", "arm.handle": "the hand, or what pulls it down"},
+ "checks": [
+  {
+   "says": "holds {load_n} N with {hand_n} N at the handle, {ratio} times further out (its own weight helps), with at least twice the strength it needs",
+   "load": {
+    "on": "arm",
+    "held": [{"box": [[-4.2, -4, -4.2], [4.2, 4, 4.2]]}],
+    "push": [
+     {"box": [["=short - 4", -4, "=high/2"], ["=short + 4", 4, "=high/2"]], "force": [0, 0, "=-load_n"]},
+     {"box": [["=-long - 4", -4, "=high/2"], ["=4 - long", 4, "=high/2"]], "force": [0, 0, "=-hand_n"]}
+    ]
+   },
+   "expect": "margin() > 2"
+  },
+  {
+   "says": "with {try_n} N on it, a tenth more than the law of the lever asks for at the handle lifts it",
+   "with": [
+    {
+     "do": "add_part",
+     "name": "load_block",
+     "title": "The load, for the check",
+     "material": "steel",
+     "process": "machined",
+     "features": [
+      {"id": "block", "type": "box", "size": [24, 24, "=try_n/9.81*1e6/7.85/576"], "at": [0, 0, 0]},
+      {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+     ]
+    },
+    {"do": "add_component", "part": "load_block", "id": "load_block"},
+    {"do": "add_joint", "a": "arm.load", "b": "load_block.under", "type": "rigid"},
+    {
+     "do": "add_part",
+     "name": "hand_block",
+     "title": "The hand, for the check",
+     "material": "steel",
+     "process": "machined",
+     "features": [
+      {"id": "block", "type": "box", "size": [24, 24, "=1.1*try_hand/9.81*1e6/7.85/576"], "at": [0, 0, 0]},
+      {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+     ]
+    },
+    {"do": "add_component", "part": "hand_block", "id": "hand_block"},
+    {"do": "add_joint", "a": "arm.handle", "b": "hand_block.under", "type": "rigid"}
+   ],
+   "move": {"seconds": 2, "show": ["tilt"], "damage": false},
+   "expect": "end('tilt') < -10"
+  },
+  {
+   "says": "with {try_n} N on it, a tenth less lets it sink",
+   "with": [
+    {
+     "do": "add_part",
+     "name": "load_block",
+     "title": "The load, for the check",
+     "material": "steel",
+     "process": "machined",
+     "features": [
+      {"id": "block", "type": "box", "size": [24, 24, "=try_n/9.81*1e6/7.85/576"], "at": [0, 0, 0]},
+      {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+     ]
+    },
+    {"do": "add_component", "part": "load_block", "id": "load_block"},
+    {"do": "add_joint", "a": "arm.load", "b": "load_block.under", "type": "rigid"},
+    {
+     "do": "add_part",
+     "name": "hand_block",
+     "title": "The hand, for the check",
+     "material": "steel",
+     "process": "machined",
+     "features": [
+      {"id": "block", "type": "box", "size": [24, 24, "=0.9*try_hand/9.81*1e6/7.85/576"], "at": [0, 0, 0]},
+      {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+     ]
+    },
+    {"do": "add_component", "part": "hand_block", "id": "hand_block"},
+    {"do": "add_joint", "a": "arm.handle", "b": "hand_block.under", "type": "rigid"}
+   ],
+   "move": {"seconds": 2, "show": ["tilt"], "damage": false},
+   "expect": "end('tilt') > 10"
+  }
+ ],
+ "source": [{"for": "law of the lever", "where": "Budynas and Nisbett, Shigley's Mechanical Engineering Design, chapter 3"}]
+}

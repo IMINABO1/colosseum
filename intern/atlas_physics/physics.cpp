@@ -21,15 +21,103 @@ struct Surface {
   double friction, bounce;
 };
 
+/* A joint that is geared to a rotor. The rotor has its own inertia and friction, and turns at the joint's speed after the step.
+ * Working out both in one row is exact; as rows of their own a heavy rotor and its friction would take thousands of rounds to agree. */
+struct Rotor {
+  double softness = 0; /* how much an impulse changes its speed */
+  double rubs = 0;     /* the most its friction can do, as a force or torque */
+};
+
+static btScalar solve_row(btSolverBody &a, btSolverBody &b, const btSolverConstraint &row)
+{
+  static const btSingleConstraintRowSolver usual = btSequentialImpulseConstraintSolver().getActiveConstraintRowSolverGeneric();
+  if (row.m_cfm >= 0) {
+    return usual(a, b, row);
+  }
+  /* m_rhs: how fast the joint went before. m_rhsPenetration: how fast the rotor would go on by itself. */
+  const btScalar soft = -row.m_cfm, yields = 1 / row.m_jacDiagABInv, had = row.m_appliedImpulse, most = row.m_friction;
+  const btScalar now = row.m_rhs + row.m_contactNormal1.dot(a.internalGetDeltaLinearVelocity()) + row.m_relpos1CrossNormal.dot(a.internalGetDeltaAngularVelocity()) +
+                       row.m_contactNormal2.dot(b.internalGetDeltaLinearVelocity()) + row.m_relpos2CrossNormal.dot(b.internalGetDeltaAngularVelocity());
+  const auto slipping = [&](btScalar rub) { return (row.m_rhsPenetration - soft * (had + rub) - now) / (yields + soft); };
+  btScalar change = slipping(most);
+  if (now + yields * change < 0) {
+    change = slipping(-most);
+    if (now + yields * change > 0) {
+      change = -now / yields;
+    }
+  }
+  row.m_appliedImpulse = had + change;
+  a.internalApplyImpulse(row.m_contactNormal1 * a.internalGetInvMass(), row.m_angularComponentA, change);
+  b.internalApplyImpulse(row.m_contactNormal2 * b.internalGetInvMass(), row.m_angularComponentB, change);
+  return change * yields;
+}
+
+class RotorSolver : public btSequentialImpulseConstraintSolver {
+ public:
+  std::map<const btTypedConstraint *, Rotor> rotors;
+
+ private:
+  void convertJoints(btTypedConstraint **constraints, int count, const btContactSolverInfo &info) override
+  {
+    btSequentialImpulseConstraintSolver::convertJoints(constraints, count, info);
+    setConstraintRowSolverGeneric(solve_row); /* Bullet picks its own again at the start of every step */
+    for (int i = 0; i < m_tmpSolverNonContactConstraintPool.size() && !rotors.empty(); i++) {
+      btSolverConstraint &row = m_tmpSolverNonContactConstraintPool[i];
+      auto found = rotors.find(static_cast<const btTypedConstraint *>(row.m_originalContactPoint));
+      if (row.m_cfm > 0 && found != rotors.end()) {
+        const btSolverBody &a = m_tmpSolverBodyPool[row.m_solverBodyIdA], &b = m_tmpSolverBodyPool[row.m_solverBodyIdB];
+        const btScalar before = row.m_contactNormal1.dot(a.m_linearVelocity + a.m_externalForceImpulse) + row.m_relpos1CrossNormal.dot(a.m_angularVelocity + a.m_externalTorqueImpulse) +
+                                row.m_contactNormal2.dot(b.m_linearVelocity + b.m_externalForceImpulse) + row.m_relpos2CrossNormal.dot(b.m_angularVelocity + b.m_externalTorqueImpulse);
+        row.m_rhsPenetration = before + row.m_rhs / row.m_jacDiagABInv;
+        row.m_rhs = before;
+        row.m_cfm = -btScalar(found->second.softness);
+        row.m_friction = btScalar(found->second.rubs * info.m_timeStep);
+      }
+    }
+  }
+};
+
+/* The flanks of two teeth, pressed together: at one place and along one direction the bodies move as fast as each other. */
+class Teeth : public btTypedConstraint {
+ public:
+  btVector3 spot{0, 0, 0}, way{0, 0, 1};
+  btScalar speed = 0;
+
+  Teeth(btRigidBody &a, btRigidBody &b) : btTypedConstraint(GEAR_CONSTRAINT_TYPE, a, b) {}
+
+  void getInfo1(btConstraintInfo1 *info) override
+  {
+    info->m_numConstraintRows = 1;
+    info->nub = 5;
+  }
+
+  void getInfo2(btConstraintInfo2 *info) override
+  {
+    const btVector3 a = (spot - m_rbA.getCenterOfMassPosition()).cross(way), b = way.cross(spot - m_rbB.getCenterOfMassPosition());
+    for (int i = 0; i < 3; i++) {
+      info->m_J1linearAxis[i] = way[i];
+      info->m_J1angularAxis[i] = a[i];
+      info->m_J2linearAxis[i] = -way[i];
+      info->m_J2angularAxis[i] = b[i];
+    }
+    info->m_constraintError[0] = speed;
+  }
+
+  void setParam(int, btScalar, int) override {}
+  btScalar getParam(int, int) const override { return 0; }
+};
+
 struct World {
   btDefaultCollisionConfiguration config;
   btCollisionDispatcher dispatcher{&config};
   btDbvtBroadphase broadphase;
-  btSequentialImpulseConstraintSolver solver;
+  RotorSolver solver;
   btDiscreteDynamicsWorld dynamics{&dispatcher, &broadphase, &solver, &config};
   std::vector<std::unique_ptr<btCollisionShape>> shapes;
   std::vector<std::unique_ptr<btRigidBody>> bodies;
   std::vector<std::unique_ptr<btGeneric6DofSpring2Constraint>> joints;
+  std::vector<std::unique_ptr<btJointFeedback>> efforts;
+  std::vector<std::unique_ptr<Teeth>> teeth;
   std::map<std::pair<int, int>, Surface> pairs;
   std::set<std::pair<int, int>> met;
 };
@@ -78,6 +166,9 @@ API void ap_free(World *w)
   for (auto &j : w->joints) {
     w->dynamics.removeConstraint(j.get());
   }
+  for (auto &t : w->teeth) {
+    w->dynamics.removeConstraint(t.get());
+  }
   for (auto &b : w->bodies) {
     w->dynamics.removeRigidBody(b.get());
   }
@@ -91,7 +182,8 @@ API void ap_pair(World *w, int a, int b, double friction, double bounce)
 
 static int add_body(World *w, btCollisionShape *shape, double mass, const btVector3 &inertia, const btTransform &at)
 {
-  btRigidBody::btRigidBodyConstructionInfo info(mass, nullptr, shape, inertia);
+  /* A body that can't move but has an inertia would still give way to joints. */
+  btRigidBody::btRigidBodyConstructionInfo info(mass, nullptr, shape, mass > 0 ? inertia : btVector3(0, 0, 0));
   info.m_startWorldTransform = at;
   auto body = std::make_unique<btRigidBody>(info);
   body->setCollisionFlags(body->getCollisionFlags() | btCollisionObject::CF_CUSTOM_MATERIAL_CALLBACK);
@@ -133,6 +225,8 @@ API int ap_joint(World *w, int a, int b, const double *in_a, const double *in_b,
     j->setLimit(i, low[i], high[i]);
     j->setParam(BT_CONSTRAINT_STOP_ERP, 0.4, i);
   }
+  w->efforts.push_back(std::make_unique<btJointFeedback>());
+  j->setJointFeedback(w->efforts.back().get());
   w->dynamics.addConstraint(j.get(), !collide);
   w->joints.push_back(std::move(j));
   return int(w->joints.size()) - 1;
@@ -145,6 +239,58 @@ API void ap_motor(World *w, int joint, int direction, double speed, double most)
   j->enableMotor(direction, most > 0);
   j->setTargetVelocity(direction, speed);
   j->setMaxMotorForce(direction, most);
+  j->setParam(BT_CONSTRAINT_CFM, 0, direction);
+  w->solver.rotors.erase(j);
+}
+
+/* The joint is geared to a rotor that would go on at this speed. rubs: the friction in it, and in the joint. */
+API void ap_rotor(World *w, int joint, int direction, double speed, double softness, double rubs)
+{
+  btGeneric6DofSpring2Constraint *j = w->joints[joint].get();
+  j->enableMotor(direction, true);
+  j->setTargetVelocity(direction, speed);
+  j->setMaxMotorForce(direction, BT_LARGE_FLOAT);
+  j->setParam(BT_CONSTRAINT_CFM, softness, direction);
+  w->solver.rotors[j] = {softness, rubs};
+}
+
+/* Two bodies whose teeth mesh. They stop colliding with each other. */
+API int ap_teeth(World *w, int a, int b)
+{
+  w->teeth.push_back(std::make_unique<Teeth>(*w->bodies[a], *w->bodies[b]));
+  w->dynamics.addConstraint(w->teeth.back().get(), true);
+  return int(w->teeth.size()) - 1;
+}
+
+/* Where the teeth touch, which way they push, and how much faster a goes that way than b. */
+API void ap_mesh(World *w, int teeth, const double *spot, const double *way, double speed)
+{
+  Teeth *t = w->teeth[teeth].get();
+  t->spot = btVector3(spot[0], spot[1], spot[2]);
+  t->way = btVector3(way[0], way[1], way[2]);
+  t->speed = speed;
+}
+
+/* How hard the teeth pushed a along that way over the last step, times the step. */
+API double ap_pushed(World *w, int teeth)
+{
+  return w->teeth[teeth]->getAppliedImpulse();
+}
+
+/* The two have come apart, and can hit each other again. */
+API void ap_part(World *w, int teeth)
+{
+  w->dynamics.removeConstraint(w->teeth[teeth].get());
+}
+
+/* The force and the torque about its centre of mass that a joint put on its second body over the last step. */
+API void ap_effort(World *w, int joint, double *out)
+{
+  const btJointFeedback &f = *w->efforts[joint];
+  for (int i = 0; i < 3; i++) {
+    out[i] = f.m_appliedForceBodyB[i];
+    out[i + 3] = f.m_appliedTorqueBodyB[i];
+  }
 }
 
 /* 13 numbers a body: pose, velocity of the centre of mass, turning speed. */

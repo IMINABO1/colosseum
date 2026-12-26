@@ -1,0 +1,134 @@
+{
+ "format": 1,
+ "name": "lead_screw",
+ "title": "Slide driven by a lead screw",
+ "kind": "mechanism",
+ "does": ["turn rotation into sliding", "move something slowly and strongly along a line with a motor", "linear actuator, lead screw axis", "lift or press with a screw"],
+ "about": "The nut can't turn, so it moves by one lead for each turn of the screw. Two steel rods carry the weight and stop it from turning. The screw needs a torque of force × lead ÷ (2π × 0.3), 0.3 being what a dry T8 thread with 8 mm lead passes on or a bit less. Couple a stepper motor (nema17_mount) to the end that sticks out. Keep the screw from sliding along with a collar on both sides of the frame. The end plate comes off, so that the rods, the screw and the carriage go in from there.",
+ "avoid": "fast movement (use a belt), or as a brake: a T8 screw with 8 mm lead can be pushed back by the load.",
+ "params": {
+  "travel": {"value": 100, "least": 30, "most": 240, "unit": "mm", "what": "how far it moves"},
+  "rod": {"value": 8, "least": 6, "most": 10, "unit": "mm", "what": "diameter of the guide rods"},
+  "force_n": {"value": 50, "least": 1, "most": 100, "unit": "N", "what": "what it pushes or lifts, and the weight on the carriage in the check"},
+  "lead": {"value": 8, "least": 2, "most": 8, "unit": "mm", "what": "for each turn of the screw"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"wide": "=64", "apart": "=44", "axis_h": "=24", "torque": "=force_n*lead/1000/(2*pi*0.3)", "span": "=travel + 58", "sag": "=force_n/2*span**3/(48*200000*pi*rod**4/64)"},
+ "needs": [{"expect": "sag < 0.35", "else": "the guide rods would sag more than 0.35 mm; take thicker ones, or a shorter way"}],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "frame",
+   "title": "Frame",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "floor", "type": "box", "size": ["=wide", "=travel + 70", 8], "at": [0, 6, 0]},
+    {"id": "end", "type": "box", "size": ["=wide", 12, "=axis_h + 14"], "at": [0, "=travel/2 + 35", 0]},
+    {"id": "bearing", "type": "hole", "face": ">Y", "at": [[0, "=-axis_h"]], "size": 8.3},
+    {"id": "rods", "type": "hole", "face": ">Y", "at": [["=apart/2", "=-axis_h"], ["=-apart/2", "=-axis_h"]], "size": "=rod + 0.1"},
+    {"id": "m", "type": "hole", "face": "<Y", "at": [[14, 4], [-14, 4]], "size": "M3", "kind": "tapped", "depth": 12},
+    {"id": "under_at", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]},
+    {"id": "front_at", "type": "connector", "name": "front", "origin": [0, "=-(travel/2 + 29)", 0], "z": [0, -1, 0]},
+    {"id": "slide_at", "type": "connector", "name": "slide", "origin": ["=apart/2", "=-(travel/2 + 29)", "=axis_h"], "z": [0, 1, 0]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "end",
+   "title": "End plate",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "plate", "type": "box", "size": ["=wide", 12, "=axis_h + 14"], "at": [0, -6, 0]},
+    {"id": "bearing", "type": "hole", "face": "<Y", "at": [[0, "=axis_h"]], "size": 8.3},
+    {"id": "rods", "type": "hole", "face": "<Y", "at": [["=apart/2", "=axis_h"], ["=-apart/2", "=axis_h"]], "size": "=rod + 0.1"},
+    {"id": "h", "type": "hole", "face": "<Y", "at": [[14, 4], [-14, 4]], "size": "M3", "kind": "clearance"},
+    {"id": "back_at", "type": "connector", "name": "back", "origin": [0, 0, 0], "z": [0, 1, 0]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "rod",
+   "title": "Guide rod",
+   "material": "steel",
+   "process": "machined",
+   "features": [{"id": "bar", "type": "cylinder", "d": "=rod", "h": "=travel + 82", "at": [0, 0, 0], "axis": "Y"}]
+  },
+  {
+   "do": "add_part",
+   "name": "spindle",
+   "title": "Lead screw T8, drawn smooth",
+   "material": "steel",
+   "process": "machined",
+   "features": [
+    {"id": "bar", "type": "cylinder", "d": 8, "h": "=travel + 102", "at": [0, 0, 0], "axis": "Y"},
+    {"id": "collar_at", "type": "connector", "name": "collar", "origin": [0, "=travel + 82", 0], "z": [0, 1, 0], "kind": "shaft", "d": 8}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "carriage",
+   "title": "Carriage",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "block", "type": "box", "size": ["=wide - 4", 38, 26], "at": [0, 0, -13], "r": 2},
+    {"id": "nut_bore", "type": "hole", "face": "<Y", "at": [[0, 0]], "size": 10.4},
+    {"id": "slides", "type": "hole", "face": "<Y", "at": [["=apart/2", 0], ["=-apart/2", 0]], "size": "=rod + 0.3"},
+    {"id": "nut", "type": "hole", "face": "<Y", "at": [[8, 0], [-8, 0], [0, 8], [0, -8]], "size": "M3", "kind": "tapped", "depth": 12},
+    {"id": "top_at", "type": "connector", "name": "top", "origin": [0, 0, 13], "z": [0, 0, 1]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "nut",
+   "title": "Lead screw nut T8",
+   "material": "brass",
+   "process": "machined",
+   "features": [
+    {"id": "flange", "type": "cylinder", "d": 22, "h": 3.5, "at": [0, -3.5, 0], "axis": "Y"},
+    {"id": "body", "type": "cylinder", "d": 10.2, "h": 10, "at": [0, 0, 0], "axis": "Y"},
+    {"id": "bore", "type": "cylinder", "d": 8.4, "h": 13.5, "at": [0, -3.5, 0], "axis": "Y", "op": "cut"},
+    {"id": "h", "type": "hole", "face": "<Y", "at": [[8, 0], [-8, 0], [0, 8], [0, -8]], "size": "M3", "kind": "clearance"},
+    {"id": "seat_at", "type": "connector", "name": "seat", "origin": [0, 0, 0], "z": [0, 1, 0]}
+   ]
+  },
+  {"do": "add_feature", "part": "carriage", "feature": {"id": "nut_face_at", "type": "connector", "name": "nut_face", "origin": [0, -19, 0], "z": [0, -1, 0]}},
+  {"do": "add_component", "part": "frame", "id": "frame", "ground": true},
+  {"do": "add_component", "part": "end", "id": "end"},
+  {"do": "add_joint", "a": "frame.front", "b": "end.back", "type": "rigid"},
+  {"do": "add_screw", "hole": "end.h.1"},
+  {"do": "add_screw", "hole": "end.h.2"},
+  {"do": "add_component", "part": "rod", "id": "rod_1"},
+  {"do": "add_component", "part": "rod", "id": "rod_2"},
+  {"do": "add_component", "part": "spindle", "id": "spindle"},
+  {"do": "add_component", "part": "carriage", "id": "carriage"},
+  {"do": "add_component", "part": "nut", "id": "nut"},
+  {"do": "add_joint", "a": "end.rods.1", "b": "rod_1.bar.bottom", "type": "rigid", "flush": true},
+  {"do": "add_joint", "a": "end.rods.2", "b": "rod_2.bar.bottom", "type": "rigid", "flush": true},
+  {"do": "add_joint", "a": "end.bearing.1", "b": "spindle.bar.bottom", "type": "revolute", "id": "turn", "flush": true},
+  {"do": "add_joint", "a": "frame.slide", "b": "carriage.slides.1", "type": "slider", "id": "slide", "offset": 16, "limits": [0, "=travel"], "force_n": "=force_n"},
+  {"do": "add_joint", "a": "carriage.nut_face", "b": "nut.seat", "type": "rigid"},
+  {"do": "add_screw", "hole": "nut.h.1"},
+  {"do": "add_screw", "hole": "nut.h.2"},
+  {"do": "add_screw", "hole": "nut.h.3"},
+  {"do": "add_screw", "hole": "nut.h.4"}
+ ],
+ "ends": {"frame.under": "what it stands on", "carriage.top": "what it moves", "spindle.collar": "the motor, through a coupling; it has to give {torque} N·m"},
+ "checks": [
+  {
+   "says": "with the screw turning {lead} mm for each turn, the carriage goes all the way without touching anything",
+   "move": {"seconds": 2, "show": ["slide", "turn"], "drive": {"slide": [[0, 0], [1.9, "=travel"]], "turn": [[0, 0], [1.9, "=360*travel/lead"]]}},
+   "expect": "abs(end('slide') - travel) < 1 and abs(end('turn') - 360*travel/lead) < 5"
+  },
+  {
+   "says": "each guide rod sags less than 0.35 mm in its middle under half of {force_n} N, as the beam formula says ({sag} mm if its ends could tilt)",
+   "expect": "sag < 0.35"
+  }
+ ],
+ "source": [
+  {"for": "torque of a power screw", "where": "Budynas and Nisbett, Shigley's Mechanical Engineering Design, chapter 8"},
+  {"for": "a rod on two supports, P L³ / 48 E I", "where": "Young and Budynas, Roark's Formulas for Stress and Strain, table of beams"}
+ ]
+}

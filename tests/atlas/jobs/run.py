@@ -176,7 +176,7 @@ def environment(source: Path | None) -> dict:
         from atlas import env as deps
         from atlas.elec import spice
         from atlas.mech import engine
-        physics = next((f for p in Path(engine.__file__).parents for f in (p / "build" / "bin").glob(f"*/{engine.FILE}")), None)
+        physics = max((f for p in Path(engine.__file__).parents for f in (*(p / "build" / "bin").glob(f"*/{engine.FILE}"), *(p / "build" / "lib").glob(engine.FILE))), key=lambda f: f.stat().st_mtime, default=None)
         env |= {k: str(v) for k, v in (("ATLAS_DEPS", deps.deps_dir()), ("ATLAS_NGSPICE", spice.ngspice()), ("ATLAS_JOBS_PHYSICS", physics)) if v}
     return env
 
@@ -267,11 +267,56 @@ def compare(a: dict, b: dict) -> str:
     return "\n".join([*rows, f"{'all':<10}{cell(a['results'])}   {cell(b['results'])}"])
 
 
+SKILLS = ("cad", "circuits", "space", "code")
+
+
+def ranking(run: dict) -> str:
+    """The models side by side, the best first: what each got right of every kind of job, how long it took and what it cost."""
+    from jobs import JOBS
+    of: dict[str, list] = {}
+    for r in run["results"]:
+        of.setdefault(f"{r['provider']}:{r['model']}", []).append(r)
+
+    def share(rs) -> float | None:
+        ran = [r["passed"] for r in rs if r["passed"] is not None]
+        return sum(ran) / len(ran) if ran else None
+
+    def line(who, rs):
+        ran, costs = [r for r in rs if r["passed"] is not None], [r["cost_usd"] for r in rs if r.get("cost_usd") is not None]
+        by = [share([r for r in rs if r["job"] in JOBS and JOBS[r["job"]].skill == s]) for s in SKILLS]
+        known = [b for b in by if b is not None]
+        return (sum(known) / len(known) if known else -1, f"{who[-30:]:<30}" + "".join(f"{'-' if b is None else f'{b:.0%}':>10}" for b in (sum(known) / len(known) if known else None, *by)) +
+                (f"{sum(r.get('seconds', 0) for r in ran) / len(ran):>8.0f} s" if ran else f"{rs[0]['ended']:>10}") + (f"{sum(costs) / len(costs):>9.2f}" if costs else f"{'-':>9}") + f"{len(ran):>7}")
+    names = {f"{r['provider']}:{r['model']}": r.get("model_name") for r in run["results"]}
+    rows = sorted((line(f"{names[k] or k}" if list(names.values()).count(names[k]) == 1 else k, rs) for k, rs in of.items()), key=lambda r: -r[0])
+    return "\n".join([f"{'model':<30}{'overall':>10}" + "".join(f"{s:>10}" for s in SKILLS) + f"{'time':>10}{'$/job':>9}{'runs':>7}", *(r for _, r in rows)])
+
+
+async def _models() -> list[str]:
+    from atlas.agent import providers
+    out = []
+    for p in providers.PROVIDERS:
+        if p.id not in ("claude", "codex"):
+            continue
+        a = p(Path(tempfile.gettempdir()))
+        try:
+            st = await asyncio.wait_for(a.status(), GRACE)
+            out += [f"{p.id}:{m['id']}  {m['name']}" for m in st.get("models", [])] if st.get("available") else [f"{p.id}: {st.get('reason')}"]
+        finally:
+            if rpc := getattr(a, "rpc", None):
+                await _quietly(rpc.close(), 5)
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--jobs", default="", help="names with commas between; all of them if left out")
     ap.add_argument("--provider", default="claude", help="claude or codex")
     ap.add_argument("--model", default="default")
+    ap.add_argument("--models", default="", help="several to rank, such as claude:opus,claude:sonnet,codex:default")
+    ap.add_argument("--list-models", action="store_true", help="the models your sign-ins offer; it runs no job")
+    ap.add_argument("--skill", default="", choices=["", *SKILLS], help="only the jobs of one kind")
+    ap.add_argument("--rank", type=Path, metavar="JSON", help="show the table of an earlier run of several models")
     ap.add_argument("--label", default="", help="what to call this run")
     ap.add_argument("--out", type=Path, help="where the results go, a .json file")
     ap.add_argument("--repeat", type=int, default=1)
@@ -290,33 +335,43 @@ def main(argv=None) -> int:
     if str(MODULES) not in sys.path:
         sys.path.insert(0, str(MODULES))
     from jobs import JOBS
-    names = [n.strip() for n in o.jobs.split(",") if n.strip()] or list(JOBS)
+    if o.list_models:
+        print("\n".join(asyncio.run(_models())))
+        return 0
+    if o.rank:
+        print(ranking(json.loads(o.rank.read_text(encoding="utf-8"))))
+        return 0
+    names = [n.strip() for n in o.jobs.split(",") if n.strip()] or [n for n, j in JOBS.items() if o.skill in ("", j.skill)]
     if wrong := [n for n in names if n not in JOBS]:
         ap.error(f"there is no job {', '.join(wrong)}; there is {', '.join(JOBS)}")
-    if o.provider not in ("claude", "codex") and ":" not in o.provider:
-        ap.error("provider is claude or codex")
+    who = [m.strip().rsplit(":", 1) for m in o.models.split(",") if m.strip()] or [[o.provider, o.model]]
+    if any(len(w) != 2 or w[0] not in ("claude", "codex") and ":" not in w[0] for w in who):
+        ap.error("the provider is claude or codex" + (", and a model is written claude:opus" if o.models else ""))
     source = o.source.resolve() if o.source else None
     if source and not (source / "atlas" / "agent" / "providers.py").is_file():
         ap.error(f"{source} doesn't hold a copy of the atlas package")
     label = o.label or time.strftime("%Y-%m-%d_%H-%M")
     file = (o.out or Path(tempfile.gettempdir()) / "atlas_jobs" / f"{label}.json").resolve()
     file.parent.mkdir(parents=True, exist_ok=True)
-    run = {"label": label, "provider": o.provider, "model": o.model, "source": str(source or MODULES), "started": time.strftime("%Y-%m-%d %H:%M:%S"), "results": []}
+    run = {"label": label, "provider": ", ".join(dict.fromkeys(p for p, _ in who)), "model": ", ".join(m for _, m in who), "source": str(source or MODULES), "started": time.strftime("%Y-%m-%d %H:%M:%S"), "results": []}
     saving = threading.Lock()
 
-    def one(name):
+    def one(what):
+        name, (provider, model) = what
         try:
-            r = {**run_job(JOBS[name], o.provider, o.model, source, o.limit), "label": label}
+            r = {**run_job(JOBS[name], provider, model, source, o.limit), "label": label}
         except Exception:
-            r = {"job": name, "provider": o.provider, "model": o.model, "label": label, "passed": None, "checks": [], "ended": "error", "errors": [traceback.format_exc()[-1500:]]}
+            r = {"job": name, "provider": provider, "model": model, "label": label, "passed": None, "checks": [], "ended": "error", "errors": [traceback.format_exc()[-1500:]]}
         with saving:
             run["results"].append(r)
             file.write_text(json.dumps(run, indent=1, ensure_ascii=False), encoding="utf-8")
             show(r)
 
     with ThreadPoolExecutor(max(1, o.parallel)) as pool:
-        list(pool.map(one, names * max(1, o.repeat)))
+        list(pool.map(one, [(n, w) for _ in range(max(1, o.repeat)) for n in names for w in who]))
     ran = [r for r in run["results"] if r["passed"] is not None]
+    if len(who) > 1:
+        print(ranking(run))
     print(f"{sum(r['passed'] for r in ran)} of {len(ran)} passed. Results: {file}")
     return 0 if ran and all(r["passed"] for r in ran) else 1
 

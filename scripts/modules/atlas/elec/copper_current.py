@@ -7,7 +7,7 @@ from collections import defaultdict
 
 import numpy as np
 
-OHM_PER_SQUARE = 1.72e-5 / .035
+OHM_MM = 1.72e-5
 MAX_CASES = 16
 
 
@@ -130,6 +130,7 @@ def _net_tracks(board, net, cases):
                 for piece in np.unique(pieces[s][near]):
                     if piece:
                         join(("pour", layer, int(piece)), node)
+    ohm_per_square = {z: OHM_MM / board.copper_mm(z) for z in board.layers}
     links = []
     for i, at in stops.items():
         at.sort(key=lambda x: x[0])
@@ -138,7 +139,7 @@ def _net_tracks(board, net, cases):
             if (t1 - t0) * length < 1e-6:
                 join(n0, n1)
             else:
-                links.append((n0, n1, (t1 - t0) * length / (2 * items[i].r) * OHM_PER_SQUARE, items[i].id))
+                links.append((n0, n1, (t1 - t0) * length / (2 * items[i].r) * ohm_per_square[items[i].layers[0]], items[i].id))
     links = [(find(a), find(b), ohm, tid) for a, b, ohm, tid in links if find(a) != find(b)]
     out: dict[str, float] = defaultdict(float)
     for nodes in _islands(links):

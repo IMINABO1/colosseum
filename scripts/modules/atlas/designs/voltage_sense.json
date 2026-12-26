@@ -1,0 +1,45 @@
+{
+ "format": 1,
+ "name": "voltage_sense",
+ "title": "Measure a higher voltage with an analog pin",
+ "kind": "circuit",
+ "does": ["read a battery voltage with an Arduino", "measure 12 V or 24 V with an analog input", "voltage divider for an ADC pin", "scale a voltage down for a microcontroller"],
+ "about": "Two resistors share the voltage in the ratio of their values. The lower one stays at or under 10 kΩ, because an ATmega's converter wants a source below that. The capacitor holds the voltage still while it is read and takes away noise. In the program: volts = reading × v_ref / 1023 × (R1 + R2) / R2.",
+ "avoid": "powering anything: the voltage drops as soon as current is taken. It also draws a little all the time, which counts on a small battery.",
+ "params": {
+  "v_max": {"value": 15, "least": 6, "most": 60, "unit": "V", "what": "the highest voltage that can come in"},
+  "v_pin": {"value": 5, "least": 1, "most": 5, "unit": "V", "what": "the most the pin may see"}
+ },
+ "let": {"r_bottom": "=10000", "r_top": "=e24(1.06*r_bottom*(v_max/v_pin - 1))", "v_out": "=v_max*r_bottom/(r_top + r_bottom)", "tau": "=1e-7*r_top*r_bottom/(r_top + r_bottom)"},
+ "needs": [
+  {"expect": "v_max > 1.15*v_pin", "else": "the voltage is hardly above what the pin takes, so no divider is needed; use a series resistor"},
+  {"expect": "v_out <= v_pin", "else": "the nearest standard resistors would put too much on the pin; give a slightly higher v_max"}
+ ],
+ "commands": [
+  {"do": "add_symbol", "type": "R", "ref": "R1", "at": [6, 6], "rot": 90, "props": {"ohms": "=r_top"}},
+  {"do": "add_symbol", "type": "R", "ref": "R2", "at": [6, -6], "rot": 90, "props": {"ohms": "=r_bottom"}},
+  {"do": "add_symbol", "type": "C", "ref": "C1", "at": [14, -6], "props": {"farads": "100n"}},
+  {"do": "connect", "a": "R1.2", "b": "R2.1"},
+  {"do": "add_label", "net": "IN", "at": [0, 12], "to": "R1.1"},
+  {"do": "add_label", "net": "OUT", "at": [20, 0], "to": "R2.1"},
+  {"do": "connect", "a": "R2.1", "b": "C1.1"},
+  {"do": "add_label", "net": "GND", "at": [6, -14], "to": "R2.2"},
+  {"do": "add_label", "net": "GND", "at": [14, -14], "to": "C1.2"},
+  {"do": "arrange"}
+ ],
+ "ends": {"IN": "the voltage to measure", "OUT": "an analog pin", "GND": "ground, shared with the board"},
+ "bench": [
+  {"do": "add_symbol", "type": "SUPPLY", "ref": "PS1", "at": [-12, 0], "props": {"volts": "=v_max", "amps_max": 2}},
+  {"do": "connect", "a": "PS1.+", "b": "R1.1"},
+  {"do": "add_label", "net": "GND", "at": [-12, -14], "to": "PS1.-"}
+ ],
+ "checks": [
+  {"says": "{v_max} V becomes {v_out} V at the pin, which is under {v_pin} V", "expect": "abs(V('OUT') - v_out) < 0.005*v_out and V('OUT') <= v_pin"},
+  {"says": "uses most of the pin's range, so the reading is fine enough", "expect": "V('OUT') > 0.85*v_pin"},
+  {"says": "settles with a time constant of R1‖R2 × C", "simulate": {"seconds": "=8*tau"}, "expect": "abs(first('V(OUT)', 0.632*v_out) - tau) < 0.05*tau"}
+ ],
+ "source": [
+  {"for": "divider and its source resistance", "where": "Horowitz and Hill, The Art of Electronics, 3rd edition, chapter 1"},
+  {"for": "source below 10 kΩ for the converter", "where": "Microchip, ATmega328P datasheet, chapter on the analog-to-digital converter"}
+ ]
+}

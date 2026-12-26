@@ -11,7 +11,7 @@ from bpy.props import BoolProperty, EnumProperty, StringProperty
 from .. import importers
 from ..doc import CommandError
 from ..draw.display import Drawing, fade, rgb
-from ..elec.board import LAYERS, Copper
+from ..elec.board import Copper
 from ..elec.library import fmt, value_text
 from . import gpu2d, loom
 from .gpu2d import View
@@ -734,6 +734,26 @@ class ATLAS_OT_rotate(In2D, bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ATLAS_OT_other_side(In2D, bpy.types.Operator):
+    """Put the selected parts on the other side of the board"""
+    bl_idname, bl_label = "atlas.other_side", "Other side"
+
+    @classmethod
+    def poll(cls, context):
+        return view_of(context) == "board" and S.design is not None
+
+    def execute(self, context):
+        placed, out = S.data["pcb"]["placement"], []
+        for t in S.selected:
+            key = t.partition(":")[2]
+            if t.startswith("part:") and key in placed:
+                p = placed[key]
+                out.append({"do": "place_part", "ref": key, "at": p["at"], "rot": p.get("rot", 0), "side": "top" if p.get("side") == "bottom" else "bottom"})
+        if out:
+            S.do(*out, note="other side of the board")
+        return {"FINISHED"}
+
+
 class ATLAS_OT_arrange(bpy.types.Operator):
     """Tidy the selected parts, or the whole schematic when nothing is selected. No connection changes. Drag a box to select an area"""
     bl_idname, bl_label = "atlas.arrange", "Arrange"
@@ -844,7 +864,7 @@ class ATLAS_OT_track(In2D, bpy.types.Operator):
     def _finish(self):
         b, new = S.ctx.board, []
         for c in self.cmds:
-            new += self._copper(c["pts"], c["layer"]) if c["do"] == "add_track" else [Copper("", self.net, LAYERS, [tuple(c["at"])], b.rules["via"] / 2, "via")]
+            new += self._copper(c["pts"], c["layer"]) if c["do"] == "add_track" else [Copper("", self.net, b.layers, [tuple(c["at"])], b.rules["via"] / 2, "via")]
         hits = b.in_the_way(new)
         if S.do(*self.cmds, note="draw a track") is not None and hits:
             S.say(f"That track touches or crowds {_some(hits)}. Ctrl Z takes it away.", True)
@@ -874,7 +894,8 @@ class ATLAS_OT_track(In2D, bpy.types.Operator):
             self.pts.append(at)
             self._commit()
             self.cmds.append({"do": "add_via", "net": self.net, "at": list(at)})
-            self.layer, self.pts = "bottom" if self.layer == "top" else "top", [at]
+            names = S.ctx.board.layers
+            self.layer, self.pts = names[(names.index(self.layer) + 1) % len(names)], [at]
             self._show(context, event)
         elif event.type == "LEFTMOUSE" and event.value == "PRESS":
             at, pad = self._at(context, event)
@@ -959,7 +980,7 @@ class AtlasChatTree(AtlasTree, bpy.types.NodeTree):
 
 
 CLASSES = (ATLAS_OT_hover, ATLAS_OT_enlarge, ATLAS_OT_view_zoom, ATLAS_OT_view_pan, ATLAS_OT_view_all, ATLAS_OT_select, ATLAS_OT_wire, ATLAS_OT_import_part, ATLAS_OT_import_named, ATLAS_OT_place,
-           ATLAS_OT_add_label, ATLAS_OT_rotate, ATLAS_OT_arrange, ATLAS_OT_mirror, ATLAS_OT_delete, ATLAS_OT_track, ATLAS_OT_autoroute, ATLAS_OT_undo, AtlasSchematicTree,
+           ATLAS_OT_add_label, ATLAS_OT_rotate, ATLAS_OT_other_side, ATLAS_OT_arrange, ATLAS_OT_mirror, ATLAS_OT_delete, ATLAS_OT_track, ATLAS_OT_autoroute, ATLAS_OT_undo, AtlasSchematicTree,
            AtlasWiringTree, AtlasBoardTree, AtlasScopeTree, AtlasChatTree)
 _keys: list = []
 _handler = None
@@ -999,6 +1020,7 @@ def register():
     key("atlas.add_device", "A", mods=("shift",))
     key("atlas.add_label", "L")
     key("atlas.rotate", "R")
+    key("atlas.other_side", "B")
     key("atlas.mirror", "M")
     key("atlas.delete", "X")
     key("atlas.delete", "DEL")

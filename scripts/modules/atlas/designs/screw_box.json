@@ -1,0 +1,103 @@
+{
+ "format": 1,
+ "name": "screw_box",
+ "title": "Box with a screwed lid",
+ "kind": "structure",
+ "does": ["enclosure for electronics", "box with a lid", "case, housing, project box"],
+ "about": "The corners are solid enough for M3 threads cut into the plastic, and stiffen the box. For a lid that comes off often, use brass inserts. Add board_tray's posts inside, and cable_entry for the cables.",
+ "avoid": "water: there is no seal. The bare lid lets in splashes and dust.",
+ "params": {
+  "in_x": {"value": 80, "least": 30, "most": 200, "unit": "mm", "what": "inside length"},
+  "in_y": {"value": 60, "least": 30, "most": 200, "unit": "mm", "what": "inside width"},
+  "in_z": {"value": 30, "least": 15, "most": 120, "unit": "mm", "what": "inside height"},
+  "wall": {"value": 2.4, "least": 1.6, "most": 5, "unit": "mm"},
+  "lid_t": {"value": 3, "least": 2, "most": 6, "unit": "mm"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"post": "=8"},
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "base",
+   "title": "Box",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "body", "type": "box", "size": ["=in_x + 2*wall", "=in_y + 2*wall", "=in_z + wall"], "at": [0, 0, 0], "r": 3},
+    {"id": "hollow", "type": "box", "size": ["=in_x", "=in_y", "=in_z + 1"], "at": [0, 0, "=wall"], "op": "cut"},
+    {"id": "corner_1", "type": "box", "size": ["=post + 0.5", "=post + 0.5", "=in_z"], "at": ["=(in_x/2 - post/2 + 0.25)", "=(in_y/2 - post/2 + 0.25)", "=wall"]},
+    {"id": "corner_2", "type": "box", "size": ["=post + 0.5", "=post + 0.5", "=in_z"], "at": ["=-(in_x/2 - post/2 + 0.25)", "=(in_y/2 - post/2 + 0.25)", "=wall"]},
+    {"id": "corner_3", "type": "box", "size": ["=post + 0.5", "=post + 0.5", "=in_z"], "at": ["=-(in_x/2 - post/2 + 0.25)", "=-(in_y/2 - post/2 + 0.25)", "=wall"]},
+    {"id": "corner_4", "type": "box", "size": ["=post + 0.5", "=post + 0.5", "=in_z"], "at": ["=(in_x/2 - post/2 + 0.25)", "=-(in_y/2 - post/2 + 0.25)", "=wall"]},
+    {
+     "id": "post",
+     "type": "hole",
+     "face": ">Z",
+     "at": [
+      ["=(in_x/2 - post/2)", "=(in_y/2 - post/2)"],
+      ["=-(in_x/2 - post/2)", "=(in_y/2 - post/2)"],
+      ["=-(in_x/2 - post/2)", "=-(in_y/2 - post/2)"],
+      ["=(in_x/2 - post/2)", "=-(in_y/2 - post/2)"]
+     ],
+     "size": "M3",
+     "kind": "tapped",
+     "depth": 12
+    },
+    {"id": "rim", "type": "connector", "name": "rim", "origin": [0, 0, "=in_z + wall"], "z": [0, 0, 1]}
+   ]
+  },
+  {
+   "do": "add_part",
+   "name": "lid",
+   "title": "Lid",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "plate", "type": "box", "size": ["=in_x + 2*wall", "=in_y + 2*wall", "=lid_t"], "at": [0, 0, 0], "r": 3},
+    {
+     "id": "h",
+     "type": "hole",
+     "face": ">Z",
+     "at": [
+      ["=(in_x/2 - post/2)", "=(in_y/2 - post/2)"],
+      ["=-(in_x/2 - post/2)", "=(in_y/2 - post/2)"],
+      ["=-(in_x/2 - post/2)", "=-(in_y/2 - post/2)"],
+      ["=(in_x/2 - post/2)", "=-(in_y/2 - post/2)"]
+     ],
+     "size": "M3",
+     "kind": "clearance"
+    },
+    {"id": "under", "type": "connector", "name": "under", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {"do": "add_component", "part": "base", "id": "base", "ground": true},
+  {"do": "add_component", "part": "lid", "id": "lid"},
+  {"do": "add_joint", "a": "base.rim", "b": "lid.under", "type": "rigid", "id": "on"},
+  {"do": "add_screw", "hole": "lid.h.1"},
+  {"do": "add_screw", "hole": "lid.h.2"},
+  {"do": "add_screw", "hole": "lid.h.3"},
+  {"do": "add_screw", "hole": "lid.h.4"}
+ ],
+ "ends": {"base.rim": "closed by the lid; what goes in can be joined to it"},
+ "checks": [
+  {"says": "the lid closes on the rim", "expect": "gap('lid', 'base') < 0.01"},
+  {
+   "says": "pressing a thumb (30 N) on the middle of the lid bends it less than 1.5 mm, with twice the strength it needs",
+   "load": {
+    "on": "lid",
+    "held": [
+     {"box": [["=-in_x/2 - wall", "=-in_y/2 - wall", 0], ["=in_x/2 + wall", "=-in_y/2", 0]], "only": "z"},
+     {"box": [["=-in_x/2 - wall", "=in_y/2", 0], ["=in_x/2 + wall", "=in_y/2 + wall", 0]], "only": "z"},
+     {"box": [["=-in_x/2 - wall", "=-in_y/2 - wall", 0], ["=-in_x/2", "=in_y/2 + wall", 0]], "only": "z"},
+     {"box": [["=in_x/2", "=-in_y/2 - wall", 0], ["=in_x/2 + wall", "=in_y/2 + wall", 0]], "only": "z"},
+     {"box": [["=-in_x/2 - wall", "=-in_y/2 - wall", 0], ["=-in_x/2", "=-in_y/2", 0]]}
+    ],
+    "push": [{"box": [[-8, -8, "=lid_t"], [8, 8, "=lid_t"]], "force": [0, 0, -30]}],
+    "bricks": 20000
+   },
+   "expect": "bends() < 1.5 and margin() > 2"
+  }
+ ],
+ "tried": [{"in_x": 200, "in_y": 120, "in_z": 60, "lid_t": 5}],
+ "source": [{"for": "thread length and wall", "where": "Atlas rules M06 and M07"}]
+}

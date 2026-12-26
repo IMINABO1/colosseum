@@ -1,0 +1,86 @@
+{
+ "format": 1,
+ "name": "l_bracket",
+ "title": "Angle bracket with a rib",
+ "kind": "structure",
+ "does": ["hold a shelf, panel or sensor on a wall", "join two plates at a right angle", "corner bracket, angle bracket"],
+ "about": "The rib turns the corner from the weakest place into a small triangle, so the bracket is many times as stiff as a bent plate. Print it lying on its side, so the layers don't lie across the corner.",
+ "avoid": "a load that pulls sideways, along the wall. Use two brackets apart from each other there.",
+ "params": {
+  "width": {"value": 40, "least": 30, "most": 100, "unit": "mm"},
+  "depth": {"value": 40, "least": 25, "most": 60, "unit": "mm", "what": "how far it sticks out"},
+  "height": {"value": 40, "least": 25, "most": 80, "unit": "mm"},
+  "t": {"value": 4, "least": 3, "most": 8, "unit": "mm", "what": "thickness of the plates and the rib"},
+  "screw": {"value": "M4", "choices": {"M3": {"major": 3, "head": 5.5}, "M4": {"major": 4, "head": 7}, "M5": {"major": 5, "head": 8.5}}},
+  "load_n": {"value": 50, "least": 1, "most": 100, "unit": "N", "what": "weight on the outer edge; used for the check"},
+  "material": {"value": "PETG", "what": "printed material", "choices": ["PETG", "PLA", "ABS", "nylon"]}
+ },
+ "let": {"edge": "=head/2 + 2.5"},
+ "needs": [
+  {"expect": "width >= 2*edge + head + t + 1", "else": "the screw heads would hit the rib; make it wider or the screws smaller"},
+  {
+   "expect": "min(depth, height)*0.4 >= head/2 + 2 and min(depth, height)*0.6 >= t + head/2 + 1",
+   "else": "the screw heads don't fit between the plates and the edge; make it larger"
+  }
+ ],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "bracket",
+   "title": "Angle bracket",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "foot", "type": "box", "size": ["=width", "=depth", "=t"], "at": [0, "=depth/2", 0]},
+    {"id": "back", "type": "box", "size": ["=width", "=t", "=height"], "at": [0, "=t/2", 0]},
+    {
+     "id": "web",
+     "type": "sketch",
+     "plane": "YZ",
+     "shapes": [{"polygon": [["=t/2", "=t/2"], ["=depth - 1", "=t/2"], ["=depth - 1", "=t"], ["=t", "=height - 1"], ["=t/2", "=height - 1"]]}]
+    },
+    {"id": "rib", "type": "extrude", "sketch": "web", "distance": "=t", "both": true},
+    {
+     "id": "foot_hole",
+     "type": "hole",
+     "face": "<Z",
+     "at": [["=width/2 - edge", "=-depth*0.6"], ["=edge - width/2", "=-depth*0.6"]],
+     "size": "{screw}",
+     "kind": "clearance"
+    },
+    {
+     "id": "back_hole",
+     "type": "hole",
+     "face": "<Y",
+     "at": [["=width/2 - edge", "=height*0.6"], ["=edge - width/2", "=height*0.6"]],
+     "size": "{screw}",
+     "kind": "clearance"
+    }
+   ]
+  },
+  {"do": "add_component", "part": "bracket", "id": "bracket", "ground": true}
+ ],
+ "ends": {
+  "bracket.back_hole.1": "the wall, with a screw",
+  "bracket.back_hole.2": "the wall, with a screw",
+  "bracket.foot_hole.1": "what it holds",
+  "bracket.foot_hole.2": "what it holds"
+ },
+ "checks": [
+  {
+   "says": "screwed to a wall by its two holes, it carries {load_n} N on its outer edge with at least twice the strength it needs, and gives way less than 1 mm",
+   "load": {
+    "on": "bracket",
+    "held": [
+     {"box": [["=width/2 - edge - head/2", 0, "=height*0.6 - head/2"], ["=width/2 - edge + head/2", "=t", "=height*0.6 + head/2"]]},
+     {"box": [["=edge - width/2 - head/2", 0, "=height*0.6 - head/2"], ["=edge - width/2 + head/2", "=t", "=height*0.6 + head/2"]]},
+     {"box": [["=-width/2", 0, 0], ["=width/2", 0, 2]], "only": "y"}
+    ],
+    "push": [{"box": [["=-width/2", "=depth - 3", 0], ["=width/2", "=depth", "=t"]], "force": [0, 0, "=-load_n"]}]
+   },
+   "expect": "margin() > 2 and bends() < 1"
+  }
+ ],
+ "tried": [{"width": 60, "depth": 60, "height": 80, "t": 6, "load_n": 100}],
+ "source": [{"for": "a rib instead of a thicker plate", "where": "Budynas and Nisbett, Shigley's Mechanical Engineering Design, chapter 3 (bending stress)"}]
+}

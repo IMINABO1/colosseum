@@ -1,0 +1,76 @@
+{
+ "format": 1,
+ "name": "snap_hook",
+ "title": "Snap-fit hook",
+ "kind": "structure",
+ "does": ["snap a lid on without screws", "snap fit, clip, latch", "join two printed parts by clicking them together"],
+ "about": "The arm bends aside while its nose slides past an edge, then springs back behind it. Bending it by the undercut stretches the root by 1.5 × thickness × undercut ÷ length²; that has to stay under 60 % of what the material takes, for a hook that is opened again and again. Use two or more, facing each other. Print the arm lying down, not standing up. Join the foot to your part, or draw the arm into it.",
+ "avoid": "holding a load all the time (plastic creeps and lets go) and PLA that is opened often.",
+ "params": {
+  "length": {"value": 18, "least": 8, "most": 50, "unit": "mm", "what": "from the foot to the nose"},
+  "thick": {"value": 2, "least": 1.2, "most": 4, "unit": "mm", "what": "of the arm, in the direction it bends"},
+  "width": {"value": 8, "least": 4, "most": 30, "unit": "mm"},
+  "under": {"value": 1.5, "least": 0.5, "most": 4, "unit": "mm", "what": "how far the nose catches"},
+  "material": {
+   "value": "PETG",
+   "what": "printed material",
+   "choices": {
+    "PETG": {"E": 1500, "yields": 50, "rho": 1.27},
+    "PLA": {"E": 2300, "yields": 55, "rho": 1.24},
+    "ABS": {"E": 1900, "yields": 40, "rho": 1.04},
+    "nylon": {"E": 1700, "yields": 70, "rho": 1.14}
+   }
+  }
+ },
+ "let": {"strain": "=1.5*thick*under/length**2", "allowed": "=0.6*yields/E", "push_n": "=width*thick**2*E*strain/(6*length)"},
+ "needs": [{"expect": "strain <= allowed", "else": "the arm would be stretched too far at its root; make it longer or thinner, or catch less"}],
+ "commands": [
+  {
+   "do": "add_part",
+   "name": "hook",
+   "title": "Snap-fit hook",
+   "material": "{material}",
+   "process": "3D print",
+   "features": [
+    {"id": "foot", "type": "box", "size": ["=thick + 8", "=width + 6", 3], "at": [0, 0, 0]},
+    {"id": "arm", "type": "box", "size": ["=thick", "=width", "=length + 2.5*under + 0.5"], "at": [0, 0, 3]},
+    {
+     "id": "nose",
+     "type": "sketch",
+     "plane": "XZ",
+     "shapes": [
+      {
+       "polygon": [
+        ["=thick/2 - 0.5", "=3 + length"],
+        ["=thick/2 + under", "=3 + length"],
+        ["=thick/2 + under", "=3.5 + length"],
+        ["=thick/2", "=3.5 + length + 2.5*under"],
+        ["=thick/2 - 0.5", "=3.5 + length + 2.5*under"]
+       ]
+      }
+     ]
+    },
+    {"id": "tooth", "type": "extrude", "sketch": "nose", "distance": "=width", "both": true},
+    {"id": "grip", "type": "connector", "name": "grip", "origin": ["=thick/2 + under/2", 0, "=3 + length"], "z": [0, 0, -1]},
+    {"id": "seat", "type": "connector", "name": "seat", "origin": [0, 0, 0], "z": [0, 0, -1]}
+   ]
+  },
+  {"do": "add_component", "part": "hook", "id": "hook", "ground": true}
+ ],
+ "ends": {"hook.grip": "the edge it catches; the opening there is as wide as the hook plus 0.3 mm", "hook.seat": "your part"},
+ "checks": [
+  {"says": "opening it stretches the root by {strain}, no more than 60 % of what the material takes ({allowed})", "expect": "strain <= allowed"},
+  {
+   "says": "pushed aside with {push_n} N, as the beam formula says, its nose moves by the undercut within 15 %",
+   "load": {
+    "on": "hook",
+    "held": [{"box": [["=-thick/2 - 4", "=-width/2 - 3", 0], ["=thick/2 + 4", "=width/2 + 3", 3]]}],
+    "push": [{"box": [["=-thick/2", "=-width/2", "=3 + length"], ["=thick/2", "=width/2", "=3 + length"]], "force": ["=-push_n", 0, 0]}],
+    "bricks": 9000
+   },
+   "expect": "gives() > 0.85*under and gives() < 1.15*under"
+  }
+ ],
+ "tried": [{"length": 30, "under": 3}, {"length": 12, "thick": 1.2, "under": 1, "material": "nylon"}],
+ "source": [{"for": "strain and force of a cantilever snap", "where": "Bayer MaterialScience, Snap-Fit Joints for Plastics, a design guide"}]
+}
