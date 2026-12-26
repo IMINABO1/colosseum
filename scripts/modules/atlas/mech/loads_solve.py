@@ -331,7 +331,8 @@ def loose(body: Body, held: Held) -> list[tuple[list[str], np.ndarray]]:
         mine = np.flatnonzero(group == g)
         mid = body.x[mine].mean(0)
         rows = [np.concatenate([w, np.cross((body.x[k] - mid) / long, w)]) for k in of.get(int(g), []) for w, _ in held.ways[k]]
-        _, s, vt = np.linalg.svd(np.array(rows).reshape(-1, 6) if rows else np.zeros((1, 6)))
+        # six empty rows give all six directions even with few supports, without the huge square matrix that many would bring
+        _, s, vt = np.linalg.svd(np.vstack([np.zeros((6, 6)), *rows]), full_matrices=False)
         rank = int((s > 1e-4 * max(s.max(), 1e-12)).sum()) if rows else 0
         if rank < 6:
             out.append((sorted({body.pieces[k].id for k in np.unique(body.node_of[mine])}), vt[rank:]))

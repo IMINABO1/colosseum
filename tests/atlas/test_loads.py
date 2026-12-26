@@ -3,6 +3,7 @@ import math
 import sys
 import tempfile
 import time
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -381,3 +382,21 @@ if __name__ == "__main__":
                 bad += 1
                 print("FAIL", name, type(e).__name__, str(e)[:300])
     sys.exit(bool(bad))
+
+
+def test_what_can_still_move_is_found_with_few_supports_and_with_very_many():
+    from types import SimpleNamespace as Some
+    x = np.random.default_rng(3).random((10, 3))
+    body = Some(of=np.arange(10)[None], bonds=[], n=10, x=x, pieces=[Some(id="bar")], node_of=np.zeros(10, int))
+
+    def ways(held):
+        found = loads.fe.loose(body, Some(ways=held))
+        return len(found[0][1]) if found else 0
+    up, all_three = [(np.eye(3)[2], 0)], [(w, 0) for w in np.eye(3)]
+    assert ways({}) == 6 and ways({0: up}) == 5 and ways({0: all_three}) == 3
+    assert ways({k: up for k in range(10)}) == 3
+    tracemalloc.start()
+    assert ways({k: all_three * 200 for k in range(10)}) == 0
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert most < 50e6, most
