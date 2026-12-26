@@ -639,6 +639,13 @@ def _pixel(area):
     return sp.region_3d.view_distance * 36 / sp.lens / max(region.width, region.height)
 
 
+def see_far(area):
+    sp = area.spaces.active
+    if want := view.reach(sp.region_3d.view_distance, sp.clip_start, sp.clip_end):
+        sp.clip_start, sp.clip_end = want
+        area.tag_redraw()
+
+
 def zoom(area, factor):
     """Scale about the middle of what is visible, left of the side panel."""
     rv = area.spaces.active.region_3d

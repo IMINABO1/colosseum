@@ -36,6 +36,8 @@ def tick():
                 kind = view_of_area(a)
                 if S.design and (kind or a.type == "VIEW_3D"):
                     panels.settle(a)
+                if a.type == "VIEW_3D":
+                    edit3d.see_far(a)
                 bad = a.type == "VIEW_3D" and S.report and bool(scene.marked())
                 if kind in ("schematic", "wiring") and S.design and (S.opts.show_flow or S.report.errors) or kind == "board" and S.report and S.report.errors or bad:
                     a.tag_redraw()

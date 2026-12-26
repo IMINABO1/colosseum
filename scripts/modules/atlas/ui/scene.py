@@ -765,7 +765,7 @@ def draw_view():
     with gpu.matrix.push_pop_projection():
         proj = gpu.matrix.get_projection_matrix().copy()
         # Pull lines a hair towards the eye, so the faces they border don't hide them.
-        proj[2][3] -= 2e-3 if rv.is_perspective else .0015 * rv.view_distance * abs(proj[2][2])
+        proj[2][3] -= .02 * bpy.context.space_data.clip_start if rv.is_perspective else .0015 * rv.view_distance * abs(proj[2][2])
         gpu.matrix.load_projection_matrix(proj)
         if st == "wire":
             gpu.state.depth_test_set("NONE")

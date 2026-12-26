@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -182,3 +183,14 @@ def save_screen(root, text: str):
 
 def screen(root) -> str:
     return _read(root, SCREEN, "The design isn't open in the app.")
+
+
+NEAR, FAR = .1, 20000.0     # mm that a 3D view sees, until it is so wide that the ground would be cut off
+
+
+def reach(distance: float, near: float, far: float) -> tuple[float, float] | None:
+    """How near and far a 3D view this wide should see, if that isn't what it sees now. Limits that the person set by hand, so not a doubling of ours, stay.
+    Both grow together, or surfaces close to each other would flicker."""
+    now, want = far / FAR, 2.0 ** max(math.ceil(math.log2(max(distance, 1e-6) * 40 / FAR)), 0)
+    ours = now > .999 and abs(math.log2(now) - round(math.log2(now))) < 1e-3 and math.isclose(near, NEAR * now, rel_tol=1e-3)
+    return (NEAR * want, FAR * want) if ours and not math.isclose(want, now, rel_tol=1e-3) else None
