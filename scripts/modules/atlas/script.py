@@ -865,7 +865,7 @@ class _Check:
             pairs = now.get("friction", {})
             self.at(("surroundings",), surroundings.set_surroundings, d, reset=True, **{k: v for k, v in now.items() if k != "friction"})
             if pairs:
-                d.data["surroundings"]["friction"] = {k: self.at(("surroundings", "friction", k), real, v, k, least=0) for k, v in pairs.items()}
+                d.data["surroundings"]["friction"] = {k: self.at(("surroundings", "friction", k), _grips, v, k) for k, v in pairs.items()}
         for ref in self.changed("wiring", "modules"):
             self.replay(("wiring", "modules"), ref, place_module, ref, **d.data["wiring"]["modules"][ref])
         if (h := d.data["wiring"].get("harness")) and h != self.old["wiring"].get("harness"):
@@ -873,6 +873,13 @@ class _Check:
                 h["set"] = {}
                 self.at(("wiring", "harness", "set"), set_harness, d, **s)
             self.at(("wiring", "harness"), Harness, d)
+
+
+def _grips(v, what):
+    """The friction between two materials: while they slide, or that and at rest."""
+    if isinstance(v, list):
+        return [real(x, what, least=0, most=5) for x in numbers(v, 2, what)]
+    return real(v, what, least=0, most=5)
 
 
 def checked(old: dict, new: dict, root=None) -> dict:

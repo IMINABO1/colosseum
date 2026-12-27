@@ -23,7 +23,7 @@ from ..elec.library import fmt, in_words
 from ..elec.live import Stuck
 from .coupled import Coupled, wanted
 from .damage import SHAKES, Damage, Hit, Link, Member
-from .engine import FREE, EngineMissing, World
+from .engine import CREEPS, FREE, EngineMissing, World
 from .matter import GROWS, ROOM, matter
 from .meshed import Teeth
 from .model import Model, _mat, material, material_name, triangles
@@ -309,6 +309,9 @@ class Forces:
         return force / (1 + self.dt * slowing)[:, None], torque / (1 + self.dt * turning)[:, None]
 
 
+TURNS = .1      # rad/s, around which the friction of a joint that turns falls from its value at rest
+
+
 # ---- joints
 
 @dataclass
@@ -321,6 +324,7 @@ class Hinge:
     start: float
     most: float | None
     rubs: float
+    sticks: float = 0.0         # the friction until it moves, if that is more
     plan: list | None = None
     now: float = 0.0
     index: int = -1
@@ -349,6 +353,12 @@ class Hinge:
             return float((w[self.b] - w[self.a]) @ axis)
         rb = R[self.b] @ self.in_b[1]
         return float((v[self.b] + np.cross(w[self.b], rb) - v[self.a] - np.cross(w[self.a], p[self.b] + rb - p[self.a])) @ axis)
+
+    def rub(self, state, R) -> float:
+        """The most its friction holds back now, in N or N m."""
+        if self.sticks <= self.rubs:
+            return self.rubs
+        return self.rubs + (self.sticks - self.rubs) * math.exp(-(self.speed(state, R) / (CREEPS if self.slides else TURNS)) ** 2)
 
     def read(self, p, R) -> float:
         Ra, Rb = R[self.a] @ self.in_a[0], R[self.b] @ self.in_b[0]
@@ -383,7 +393,7 @@ def _hinges(m: Model, drive) -> list[Hinge]:
         Rb, pb = B[:, :3] @ flip, B[:, 3] / 1000
         local = lambda c, R, p: (c, _mat(m.components[c].loc)[:, :3].T @ R, _mat(m.components[c].loc)[:, :3].T @ (p - _mat(m.components[c].loc)[:, 3] / 1000))
         most = j.data.get("torque_nm") if not slides else j.data.get("force_n")
-        h = Hinge(j.id, j.type, (local(ca, Ra, pa), local(cb, Rb, pb)), middle, value, most, j.data.get("friction", 0.0), now=value)
+        h = Hinge(j.id, j.type, (local(ca, Ra, pa), local(cb, Rb, pb)), middle, value, most, j.data.get("friction", 0.0), j.data.get("rest_friction", 0.0), now=value)
         if j.id in drive:
             plan = drive[j.id]
             if isinstance(plan, dict):
@@ -585,7 +595,7 @@ class Run:
         self.ground_face = faces[FLOOR]
         members = _members(m, data, faces, asked["release"], around.temperature, bool(drive))
         self.home = {x.id: (x.R.copy(), x.p.copy()) for x in members}
-        self.damage = Damage(members, _links(m, around.temperature, asked["free"]), lambda a, b: around.grip(a.matter.name, b.matter.name))
+        self.damage = Damage(members, _links(m, around.temperature, asked["free"]), lambda a, b: around.rest(a.matter.name, b.matter.name))
         self.squeezed = [replace(k) for k in self.damage.links]
         self.floor = matter(around.floor_material, around.temperature)
         self.drags = {c: v["physics"]["drag"] for c, v in data["assembly"]["components"].items() if v.get("physics", {}).get("drag") is not None}
@@ -836,7 +846,7 @@ class Run:
             if self.circuit:
                 self.circuit.push(dt)
             for x in self.teeth:
-                x.push(self.world, p, R)
+                x.push(self.world, p, R, dt)
             for h in self.live:
                 direction = h.direction
                 if (when := self.asked.get("jam", {}).get(h.id)) and when[0] <= self.t - begun < when[1]:
@@ -852,8 +862,8 @@ class Run:
                     goal, soon = h.target(self.t - begun), h.target(self.t - begun + dt)
                     self.world.motor(h.index, direction, (soon - goal) / dt + 40 * (goal - h.now), 1e6 if h.most is None else max(h.most, 1e-9))
                     h.late = goal - h.now
-                elif h.rubs:
-                    self.world.motor(h.index, direction, 0, h.rubs)
+                elif h.rubs or h.sticks:
+                    self.world.motor(h.index, direction, 0, h.rub(self.state, R))
             self.forces.dt = dt
             f, t = self.forces.at_time(self.t - begun, p[:n], q[:n], v[:n], w[:n])
             if self.world.count > n:
@@ -1096,17 +1106,19 @@ def _surfaces(m: Model, data: dict):
     kinds, faces = {}, {}
     for c, comp in [*m.components.items(), (FLOOR, None)]:
         own = data["assembly"]["components"][c].get("physics", {}) if comp else {}
-        key = (material_name(comp.material) or comp.material if comp else surroundings(data).floor_material, own.get("friction"), own.get("bounce"))
+        key = (material_name(comp.material) or comp.material if comp else surroundings(data).floor_material, own.get("friction"), own.get("bounce"), own.get("rest_friction"))
         faces[c] = kinds.setdefault(key, len(kinds))
     return list(kinds), faces
 
 
-def _meet(a, b, around: Surroundings) -> tuple[float, float]:
-    """Friction and bounce where two surfaces touch. A friction set on a component wins over the materials."""
-    (ma, fa, ba), (mb, fb, bb) = a, b
+def _meet(a, b, around: Surroundings) -> tuple[float, float, float]:
+    """Friction while sliding, bounce, and friction at rest where two surfaces touch. A friction set on a component wins over the materials."""
+    (ma, fa, ba, ra), (mb, fb, bb, rb) = a, b
     own = [f for f in (fa, fb) if f is not None]
+    slides = min(own) if own else around.grip(ma, mb)
+    still = [r for f, r in ((fa, ra), (fb, rb)) if r is not None and (f == slides or not own)]
     bounce = lambda name, given: GRIP.get(name, OTHER)[1] if given is None else given
-    return min(own) if own else around.grip(ma, mb), math.sqrt(bounce(ma, ba) * bounce(mb, bb))
+    return slides, math.sqrt(bounce(ma, ba) * bounce(mb, bb)), max(slides, min(still) if still else around.rest(ma, mb, slides if own else None))
 
 
 def _trace(t, name, unit, y) -> dict:
@@ -1382,11 +1394,17 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
     notes.append(f"Around it: {around.words()}.")
     pairs = []
     for a, b in sorted(run.met)[:4]:
-        (ma, fa, _), (mb, fb, _) = a, b = run.surfaces[a], run.surfaces[b]
-        usual = fa is None and fb is None and "|".join(sorted((ma, mb))) not in around.pairs
-        pairs.append(f"{ma} on {mb} {_meet(a, b, around)[0]:.2g}" + " (typical, dry)" * usual)
+        (ma, fa, _, ra), (mb, fb, _, rb) = a, b = run.surfaces[a], run.surfaces[b]
+        usual = fa is fb is ra is rb is None and "|".join(sorted((ma, mb))) not in around.pairs
+        slides, _, rest = _meet(a, b, around)
+        pairs.append(f"{ma} on {mb} {slides:.2g}" + f", and {rest:.2g} until it slips" * (rest > slides) + " (typical, dry)" * usual)
+    for x in run.teeth:
+        if x.play and x.index >= 0:
+            unit = "mm" if x.b.slides else "°"
+            free = x.play / abs(x.pace) / (.001 if x.b.slides else math.radians(1))
+            notes.append(f"The teeth between {x.a.id} and {x.b.id} have {x.play * 1000:.2g} mm of play, so {x.b.id} can move {free:.2g}{'' if unit == '°' else ' '}{unit} by itself.")
     if pairs:
-        notes.append(f"Friction: {', '.join(pairs)}.")
+        notes.append(f"Friction: {'; '.join(pairs)}.")
     return over, notes
 
 

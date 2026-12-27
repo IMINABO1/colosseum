@@ -9,6 +9,9 @@ from pathlib import Path
 import numpy as np
 
 FILE = "atlas_physics" + {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+# m/s, around which friction falls from its value at rest to that of sliding. Published values run from 1 mm/s to a few cm/s, and
+# below 5 mm/s the little jolt when a contact point moves would be enough to set something sliding that should stay.
+CREEPS = .01
 FREE = (1.0, -1.0)      # a range that ends before it starts holds nothing back
 
 
@@ -25,8 +28,8 @@ def _library():
         raise EngineMissing(f"{FILE} isn't there. Build Atlas again with build_atlas.bat.")
     lib, at, i, d = C.CDLL(str(path)), C.c_void_p, C.c_int, C.c_double
     D, N = (np.ctypeslib.ndpointer(t, flags="C") for t in (np.float64, np.int32))
-    for name, back, args in (("new", at, (d, d)), ("free", None, (at,)), ("pair", None, (at, i, i, d, d)), ("body", i, (at, d, D, D, i, N, N, D, d)), ("joint", i, (at, i, i, D, D, D, D, i)),
-                             ("motor", None, (at, i, i, d, d)), ("rotor", None, (at, i, i, d, d, d)), ("teeth", i, (at, i, i)), ("mesh", None, (at, i, D, D, d)), ("pushed", d, (at, i)), ("part", None, (at, i)), ("effort", None, (at, i, D)), ("state", None, (at, D)), ("velocity", None, (at, i, D)), ("step", None, (at, D, d)), ("contacts", i, (at, i, N, D)), ("met", i, (at, i, N))):
+    for name, back, args in (("new", at, (d, d, d)), ("free", None, (at,)), ("pair", None, (at, i, i, d, d, d)), ("body", i, (at, d, D, D, i, N, N, D, d)), ("joint", i, (at, i, i, D, D, D, D, i)),
+                             ("motor", None, (at, i, i, d, d)), ("rotor", None, (at, i, i, d, d, d, d, d, d)), ("teeth", i, (at, i, i)), ("mesh", None, (at, i, D, D, D, i)), ("pushed", d, (at, i)), ("part", None, (at, i)), ("effort", None, (at, i, D)), ("state", None, (at, D)), ("velocity", None, (at, i, D)), ("step", None, (at, D, d)), ("contacts", i, (at, i, N, D)), ("met", i, (at, i, N))):
         if (fn := getattr(lib, f"ap_{name}", None)) is None:
             raise EngineMissing(f"{path} is older than Atlas. Build Atlas again with build_atlas.bat.")
         fn.restype, fn.argtypes = back, args
@@ -42,7 +45,7 @@ class World:
 
     def __init__(self, unit: float):
         self.lib, self.unit, self.count = _library(), unit, 0
-        self.h = self.lib.ap_new(.02 / unit, .02)
+        self.h = self.lib.ap_new(.02 / unit, .02, CREEPS / unit)
         self._who, self._hit = np.zeros(4 * 4096, np.int32), np.zeros(7 * 4096)
 
     def close(self):
@@ -55,8 +58,9 @@ class World:
         p[:3] /= self.unit
         return p
 
-    def pair(self, a: int, b: int, friction: float, bounce: float):
-        self.lib.ap_pair(self.h, a, b, friction, bounce)
+    def pair(self, a: int, b: int, friction: float, bounce: float, rest: float | None = None):
+        """friction: while they slide. rest: until they slip, if that is more."""
+        self.lib.ap_pair(self.h, a, b, friction, bounce, max(friction, rest or 0))
 
     def body(self, mass: float, inertia, pose, hulls: list[np.ndarray], surfaces: list[int]) -> int:
         """mass 0 stays where it is. hulls: the points of each convex piece, about the centre of mass and along the principal axes."""
@@ -79,18 +83,23 @@ class World:
         # Bullet's motors run the other way from the position it measures.
         self.lib.ap_motor(self.h, joint, direction, -speed / self.unit if slides else -speed, most / self.unit if slides else most / self.unit ** 2)
 
-    def rotor(self, joint: int, direction: int, speed: float, inertia: float, rubs: float = 0.0):
-        """The joint is geared to a rotor that would go on at this speed. inertia: what the joint feels of it, in kg m2, or kg along a slide. rubs: the friction in both, in N m or N."""
-        slides = direction < 3
-        self.lib.ap_rotor(self.h, joint, direction, -speed / self.unit if slides else -speed, 1 / (inertia if slides else inertia / self.unit ** 2), rubs / self.unit if slides else rubs / self.unit ** 2)
+    def rotor(self, joint: int, direction: int, speed: float, inertia: float, rubs: float = 0.0, own: float = 0.0, play: tuple[float, float] = (0.0, 0.0)):
+        """The joint is geared to a rotor that would go on at this speed. inertia: what the joint feels of it, in kg m2, or kg along a slide. rubs: the friction in it, own: in the joint, in N m or N.
+        play: how much faster than the rotor the joint may go in the next step, at least and at most, before the teeth between them touch."""
+        fast, push = (self.unit, self.unit) if direction < 3 else (1, self.unit ** 2)
+        self.lib.ap_rotor(self.h, joint, direction, -speed / fast, 1 / (inertia if direction < 3 else inertia / push), rubs / push, own / push, -play[1] / fast, -play[0] / fast)
 
     def teeth(self, a: int, b: int) -> int:
         """Two bodies whose teeth mesh."""
         return self.lib.ap_teeth(self.h, a, b)
 
     def mesh(self, teeth: int, spot, way, speed: float):
-        """Where the teeth touch, which way they push, and how much faster a goes that way than b."""
-        self.lib.ap_mesh(self.h, teeth, _d(spot) / self.unit, _d(way), speed / self.unit)
+        """Teeth without play: where they touch, which way they push, and how much faster a goes that way than b."""
+        self.lib.ap_mesh(self.h, teeth, _d(spot) / self.unit, _d([way, way]), _d([speed, speed]) / self.unit, 0)
+
+    def flanks(self, teeth: int, spot, ways, speeds):
+        """Teeth with play: which way each flank pushes a, forward and back, and how much faster than b a has to go that way at least, and may go at most."""
+        self.lib.ap_mesh(self.h, teeth, _d(spot) / self.unit, _d(ways), _d(speeds) / self.unit, 1)
 
     def pushed(self, teeth: int) -> float:
         """Above 0 when the teeth pushed a along that way in the last step."""

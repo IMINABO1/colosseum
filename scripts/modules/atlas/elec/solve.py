@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import logic
+from . import cells, logic
 from .circuit import Circuit
 from .library import props_of
 
@@ -148,7 +148,9 @@ class Solver:
                 el("R", [args[0], args[1]], ohm=max(r * pos, 1))
                 el("R", [args[1], args[2]], ohm=max(r * (1 - pos), 1))
             elif kind == "V":
-                el("V", args[:2], e=v(2), r=max(v(3), 1e-4))
+                pack = cells.pack(pr)
+                volts, ohm = pack.at(pack.charge) if pack else (v(2), v(3))
+                el("V", args[:2], e=volts, r=max(ohm, 1e-4), **({"pack": pack} if pack else {}))
             elif kind == "USB":
                 if _val(args[2], pr):
                     el("V", args[:2], **{"e": 5.0, "r": 0.2, "i_max": 0.5, **opt})

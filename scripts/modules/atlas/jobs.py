@@ -31,10 +31,13 @@ def _write(f: Path, value: dict):
 
 
 def _read(f: Path) -> dict | None:
-    try:
-        return json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    for _ in range(5):
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except PermissionError:     # Windows locks it for a moment while it is being replaced
+            time.sleep(.01)
+        except (OSError, ValueError):
+            return None
 
 
 def every(root) -> list[dict]:

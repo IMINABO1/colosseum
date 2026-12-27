@@ -1131,13 +1131,14 @@ def _sureness(names, u, r, J, logs, low, high, take, values, notes) -> dict[str,
 def _target(design, name: str) -> tuple[float | None, object]:
     """What a name such as R1.ohms or elbow.friction stands for: its value now, and a function that makes the command to change it."""
     data = design.data
-    if m := re.fullmatch(r"friction\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)", name):
+    if m := re.fullmatch(r"(rest_)?friction\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)", name):
+        from .mech.commands import _material
         from .mech.surroundings import surroundings
-        try:
-            now = surroundings(data).grip(m[1], m[2])
-        except (KeyError, ValueError):
-            now = None
-        return now, lambda v: {"do": "set_friction", "a": m[1], "b": m[2], "value": v}
+        around, a, b = surroundings(data), _material(m[2]), _material(m[3])
+        slides, rest = around.grip(a, b), around.rest(a, b)
+        if m[1]:
+            return rest, lambda v: {"do": "set_friction", "a": a, "b": b, "value": min(slides, v), "rest": v}
+        return slides, lambda v: {"do": "set_friction", "a": a, "b": b, "value": v, "rest": v * rest / slides if slides else v}
     if name in data["params"]:
         return design.params[name], lambda v: {"do": "set_param", "name": name, "value": v}
     of, _, key = name.rpartition(".")
@@ -1156,13 +1157,13 @@ def _target(design, name: str) -> tuple[float | None, object]:
             return number(props[key]), lambda v: {"do": "set_props", "ref": of, "props": {key: v}}
         if of in joints:
             return number(joints[of].get(key)), lambda v: {"do": "set_joint", "id": of, "changes": {key: v}}
-        if of in comps and key in ("friction", "bounce", "drag"):
+        if of in comps and key in ("friction", "rest_friction", "bounce", "drag"):
             return comps[of].get("physics", {}).get(key), lambda v: {"do": "set_physics", "id": of, key: v}
     except CommandError:
         raise
     except ValueError:
         raise CommandError(f"{name} isn't a number now, so it can't be fitted") from None
-    raise CommandError(f"{name!r} isn't a value Atlas can change; use a part's (R1.ohms), a joint's (elbow.friction), a motor's on its joint (elbow.M1.stall_nm), a component's friction, bounce or drag (lid.friction), friction(steel, nylon), or a named dimension")
+    raise CommandError(f"{name!r} isn't a value Atlas can change; use a part's (R1.ohms), a joint's (elbow.friction), a motor's on its joint (elbow.M1.stall_nm), a component's friction, rest_friction, bounce or drag (lid.friction), friction(steel, nylon), rest_friction(steel, nylon), or a named dimension")
 
 
 def _again(data: dict, params: dict, kind: str, ask: dict) -> runs.Reader:

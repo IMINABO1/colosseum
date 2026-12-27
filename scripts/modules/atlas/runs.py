@@ -441,6 +441,11 @@ class Reader:
     def _signal(self, text: str) -> Line:
         if m := re.fullmatch(r"told\s*\(\s*(\w+)\s*,(.+)\)", text):
             return self._told(m[1], m[2].strip().strip("'\""))
+        if m := re.fullmatch(r"charge\s*\(\s*(\w+)\s*\)", text, re.I):
+            kept = (self.more.get("signals") or {}).get("charge", {})
+            if m[1] not in kept:
+                raise CommandError(f"{m[1]} isn't a battery that ran down in run {self.facts['run']}" + (f"; {', '.join(kept)} can be read" if kept else ""))
+            return Line(text, "%", *kept[m[1]])
         m = re.fullmatch(r"([VIP])\s*\((.+)\)", text, re.I)
         what, inside = (m[1].upper(), [s.strip().strip("'\"") for s in m[2].split(",")]) if m else ("V", [text])
         dev = self.ckt.devices.get(inside[0])

@@ -19,6 +19,7 @@ import numpy as np
 
 from .. import runs
 from ..doc import CommandError, Design, command, get, real
+from . import cells
 from .circuit import Circuit
 from .library import fmt, props_of
 from .logic import chip
@@ -115,6 +116,7 @@ class Netlist:
         self.sense: dict[str, str] = {}
         self.limits: list[tuple] = []
         self.notes: list[str] = []
+        self.packs: dict[str, tuple[cells.Pack, str]] = {}       # each battery that runs down, and the point whose volts are the coulombs it has given
         self.fastest = 0.0
         self.k = 0
         self.edge = max(1e-6, seconds * 1e-6)
@@ -314,6 +316,8 @@ class Netlist:
                 self.add("S", *n, c, "0", self.model("contact", "SW(VT=.5 VH=.1 RON=.01 ROFF=1e9)"))
             else:
                 self.add("R", *n, ".01" if e.state == "on" else "1e9")
+        elif k == "V" and p.get("pack") and e.ref not in self.drive and not self.ac:
+            self._battery(e.ref, p, n)
         elif k == "V":
             x = self.inner()
             if p.get("wave") == "am" and e.ref not in self.drive and not self.ac:
@@ -410,6 +414,19 @@ class Netlist:
             self._logic(p, n)
         else:
             raise CommandError(f"{e.ref} can't be simulated over time")
+
+    def _battery(self, ref, p, n):
+        """Its voltage falls and its resistance rises with the charge it has given."""
+        gave, on, x = self.inner(), self.inner(), self.inner()
+        self.packs[ref] = p["pack"], gave
+        self.add("F", "0", gave, f"Vm{n[0]}", "-1")
+        self.add("C", gave, "0", "1")
+        self.lines.append(f".ic V({gave})=0")
+        self.add("V", on, "0", self._source(ref, 1.0))
+        rows = p["pack"].used()
+        curve = lambda i, less=0.0: f"pwl(min(max(V({gave}),{_n(rows[0][0])}),{_n(rows[-1][0])}),{','.join(f'{_n(r[0])},{_n(r[i] - less)}' for r in rows)})"       # beyond its ends ngspice would go on along the last slope
+        self.add("B", x, n[1], f"V=V({on})*{curve(1)}+I(Vm{n[0]})*{curve(2, p['r'])}")
+        self.add("R", x, n[0], _n(p["r"]))
 
     def _transformer(self, p, n):
         """Coupled coils. The ratio is primary turns to each secondary winding's turns."""
@@ -702,9 +719,18 @@ class Probe:
             return self.net.at(ckt.nets[name][0])
         raise CommandError(f"there is no net or pin {name!r}; nets are {', '.join(n for n in ckt.nets if not n.startswith('unconnected'))[:300]}")
 
+    def charge(self, ref: str):
+        """What is left in a battery, in %."""
+        if ref not in self.net.packs:
+            raise CommandError(f"{ref!r} isn't a battery that runs down here" + (f"; {', '.join(self.net.packs)} can be read" if self.net.packs else ""))
+        pack, gave = self.net.packs[ref]
+        return np.maximum(pack.left(self.volts(gave)), 0)
+
     def named(self, text: str) -> tuple[str, str, np.ndarray]:
-        """OUT or U1.OUT, V(a, b), I(R1) or I(U1.VCC), P(R1) for watts. A part with two pins, such as C1, means the voltage across it."""
+        """OUT or U1.OUT, V(a, b), I(R1) or I(U1.VCC), P(R1) for watts, charge(BT1) for what is left in a battery. A part with two pins, such as C1, means the voltage across it."""
         text = text.strip()
+        if m := re.fullmatch(r"charge\s*\((.+)\)", text, re.I):
+            return f"charge({m[1].strip()})", "%", self.charge(m[1].strip())
         m = re.fullmatch(r"([VIP])\((.+)\)", text, re.I)
         what, inside = (m[1].upper(), [s.strip() for s in m[2].split(",")]) if m else ("V", [text])
         dev = self.net.ckt.devices.get(inside[0])
@@ -809,6 +835,17 @@ def _over(probe: Probe, t) -> list[str]:
     return [text for _, text in worst.values()]
 
 
+def batteries(probe: Probe, t) -> tuple[list[str], list[str]]:
+    """What the run did to the batteries: what went too far, and what is good to know."""
+    over, notes = [], []
+    for ref, (pack, gave) in probe.net.packs.items():
+        a, b = cells.story(ref, pack, t, probe.volts(gave))
+        over, notes = over + a, notes + b
+    if probe.net.packs and probe.net.celsius < 10:
+        notes.append("In the cold a battery gives less than this. That isn't counted.")
+    return over, notes
+
+
 def run_time(ckt: Circuit, seconds: float, start="off", drive=None, limit: float = PATIENCE, celsius: float | None = None, step: float = 1e9) -> tuple[np.ndarray, Probe]:
     seconds = real(seconds, "seconds", over=0)
     if start not in ("off", "settled"):
@@ -851,11 +888,12 @@ def over_time(ckt: Circuit, seconds: float, show=None, start: str = "off", drive
         probe.net.notes[:0] = notes
     else:
         t, probe = run_time(ckt, seconds, start, drive, limit, celsius)
-    traces, notes = _traces(probe, show, t, _measure), probe.net.notes
+    flat, spent = batteries(probe, t)
+    traces, notes = _traces(probe, show, t, _measure), [*spent, *probe.net.notes]
     late = lambda tr: [v for x, v in zip(tr["x"], tr["y"]) if x > t[-1] * .02]
     if traces and all(np.ptp(late(tr)) < max(.002 * abs(tr["max"]), 1e-6) for tr in traces):
         notes = ["The lines are flat because nothing makes these change. Add a signal generator or a clock, or ask the assistant to switch something.", *notes]
-    return {"kind": "time", "seconds": float(seconds), "start": start, "drive": drive or {}, "show": _shown(show), "traces": traces, "over": _over(probe, t), "notes": notes, "signals": _signals(probe, t), **({"told": told} if told else {})}
+    return {"kind": "time", "seconds": float(seconds), "start": start, "drive": drive or {}, "show": _shown(show), "traces": traces, "over": [*flat, *_over(probe, t)], "notes": notes, "signals": _signals(probe, t), **({"told": told} if told else {})}
 
 
 def _signals(probe: Probe, t) -> dict:
@@ -869,7 +907,8 @@ def _signals(probe: Probe, t) -> dict:
         from . import live
         more = {"edges": live.edges(probe.net, probe.volts, t)}
     return {**more, "nets": {name: short(probe.volts(probe.net.at(members[0]))) for name, members in probe.net.ckt.nets.items() if not name.startswith("unconnected")},
-            "amps": {pin: short(probe.got[f"i(vm{n})"]) for pin, n in probe.net.sense.items() if ".*" not in pin}}
+            "amps": {pin: short(probe.got[f"i(vm{n})"]) for pin, n in probe.net.sense.items() if ".*" not in pin},
+            **({"charge": {ref: short(probe.charge(ref)) for ref in probe.net.packs}} if probe.net.packs else {})}
 
 
 def _shown(show) -> list[str]:

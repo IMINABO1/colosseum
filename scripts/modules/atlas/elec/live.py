@@ -192,7 +192,7 @@ class Pipe:
         net.add("B", "clock", "0", "V=time")
         net.watch("time", "clock")
         (t / "c.cir").write_text(net.text("", care), encoding="ascii", errors="replace")
-        kept = set(net.levels.values()) | {net.at(m[0]) for m in net.ckt.nets.values()} | {n for _, _, how, _ in net.limits if how[0] == "v" for n in how[1:]}
+        kept = set(net.levels.values()) | {net.at(m[0]) for m in net.ckt.nets.values()} | {n for _, _, how, _ in net.limits if how[0] == "v" for n in how[1:]} | {gave for _, gave in net.packs.values()}
         self._ask("source c.cir", "save " + " ".join([*sorted(kept - {"0"}), *(f"vm{s}#branch" for s in net.sense.values())]))
         self.prints = [f"print {what}" for what, _ in net.watched.values()]
 

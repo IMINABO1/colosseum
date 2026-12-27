@@ -12,10 +12,10 @@ from pathlib import Path
 
 from . import goals, runs
 from .doc import CommandError, Design, get, real
-from .elec import programs, spice
+from .elec import cells, programs, spice
 from .elec.circuit import Circuit
 from .elec.firmware import pins_file
-from .elec.library import in_words
+from .elec.library import in_words, props_of
 from .mech import motion, moves, wired
 
 KINDS = ("power", "wires", "motors")
@@ -33,6 +33,8 @@ def _source(ckt, ref) -> tuple[float, float] | None:
     """The volts and ohms of a supply, or None if it isn't one."""
     dev = ckt.devices.get(ref)
     pr = ckt.symbols[ref]["props"] if dev else {}
+    if dev and (pack := cells.pack(props_of(dev, ckt.symbols[ref]))):
+        return pack.at(pack.charge)
     return (float(pr["volts"]), float(pr.get("r_internal", 0))) if dev and any(m[0] == "V" for m in dev.model) and "volts" in pr else None
 
 

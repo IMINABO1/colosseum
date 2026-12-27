@@ -18,8 +18,29 @@ CONE = 7.5              # degrees to each side that a distance sensor hears
 SOFT = math.radians(5)  # how far off a servo has to be to push with all it has
 
 
-class Motor:
+class Play:
+    """The play between a joint and what turns it. off: how far the rotor is ahead of the joint."""
+
+    def _loosen(self, settings, hinge):
+        self.play, self.off, self.free = settings.get("play", 0.) * (.001 if hinge.slides else math.radians(1)), 0.0, 0.0
+
+    def gap(self, dt) -> tuple[float, float]:
+        """How much faster than the rotor the joint may go for the next dt, at least and at most."""
+        return (self.off - self.play / 2) / dt, (self.off + self.play / 2) / dt
+
+    def went(self, dt, speed) -> float:
+        """How fast the rotor went, from how fast the joint did. free: how fast it goes when nothing pushes it."""
+        if not self.play:
+            return speed
+        low, high = self.gap(dt)
+        goes = min(max(self.free, speed - high), speed - low)
+        self.off = min(max(self.off + dt * (goes - speed), -self.play / 2), self.play / 2)
+        return goes
+
+
+class Motor(Play):
     def __init__(self, ckt, ref, hinge, settings):
+        self._loosen(settings, hinge)
         self.ref, self.hinge, self.way = ref, hinge, -1 if settings.get("reverse") else 1
         self.__dict__.update(wired.motor(ckt, ref, settings))
         self.pin = f"{ref}.{next(m for m in ckt.devices[ref].model if m[0] == 'MOTOR')[1]}"
@@ -27,8 +48,9 @@ class Motor:
         self.stuck = 0.0
 
 
-class Servo:
+class Servo(Play):
     def __init__(self, ckt, ref, hinge, settings, celsius):
+        self._loosen(settings, hinge)
         s, slides = settings, hinge.slides
         size = .001 if slides else math.radians(1)
         self.ref, self.hinge, self.ends = ref, hinge, (s["at_1ms"] * size, s["at_2ms"] * size)
@@ -138,12 +160,11 @@ class Coupled:
         for m in self.motors:
             h = m.hinge
             pull = m.push * m.amps * m.way
-            if h not in self.run.live:
-                free = m.speed + dt * pull / m.rotor
-                slow = dt * (m.rubs + m.lost * abs(pull)) / m.rotor
-                m.next = math.copysign(max(abs(free) - slow, 0), free)
-                continue
-            w.rotor(h.index, h.direction, m.speed + dt * pull / m.rotor, m.rotor, m.rubs + m.lost * abs(pull) + h.rubs)
+            free = m.speed + dt * pull / m.rotor
+            slow = dt * (m.rubs + m.lost * abs(pull)) / m.rotor
+            m.free = math.copysign(max(abs(free) - slow, 0), free)
+            if h in self.run.live:
+                w.rotor(h.index, h.direction, free, m.rotor, m.rubs + m.lost * abs(pull), h.rub(self.run.state, self.run.turned), m.gap(dt))
         for s in self.servos:
             h, its = s.hinge, self.live.answers.get(s.ref)
             if h not in self.run.live:
@@ -153,15 +174,19 @@ class Coupled:
             pulse = its.wants(self.t) if its and level > .7 else None
             level = min(level, 1.3)
             strong, fast = s.strong * level, s.fast * level
-            if pulse is None:
-                w.motor(h.index, h.direction, 0, max(.1 * s.strong + h.rubs, 1e-12))      # its gears hold back a little
-                s.share = None
+            rubs = h.rub(self.run.state, self.run.turned)
+            if pulse is None:       # its gears hold back a little
+                if s.play:
+                    w.rotor(h.index, h.direction, 0, max(1e-3 * s.strong * dt / s.fast, 1e-12), .1 * s.strong, rubs, s.gap(dt))
+                else:
+                    w.motor(h.index, h.direction, 0, max(.1 * s.strong + rubs, 1e-12))
+                s.share, s.free = None, 0.0
                 continue
-            off = (s.goal(pulse) - h.now) / (SOFT if not h.slides else .002)
+            off = (s.goal(pulse) - h.now - s.off) / (SOFT if not h.slides else .002)
             s.share = min(max(off, -1), 1)
             # A motor's push falls evenly with its speed, which is a rotor that is pulled along by the field.
-            w.rotor(h.index, h.direction, s.share * fast, strong * dt / fast, h.rubs)
-            s.fast_now = fast
+            s.free, s.fast_now = s.share * fast, fast
+            w.rotor(h.index, h.direction, s.free, strong * dt / fast, 0, rubs, s.gap(dt))
 
     def follow(self, dt: float):
         """After it has moved: the circuit goes on to the same moment."""
@@ -169,13 +194,14 @@ class Coupled:
         for h in run.live:
             h.read(run.state[0], run.turned)
         for m in self.motors:
-            was, m.speed = m.speed, m.hinge.speed(run.state, run.turned) if m.hinge in run.live else m.next
+            was, m.speed = m.speed, m.went(dt, m.hinge.speed(run.state, run.turned)) if m.hinge in run.live else m.free
             live.set(m.ref, m.push * (was + m.speed) / 2 * m.way)
         for s in self.servos:
+            goes = s.went(dt, s.hinge.speed(run.state, run.turned)) if s.hinge in run.live else 0.0
             if s.share is None:
                 s.amps = .006
             elif s.hinge in run.live:
-                slip = abs(s.share - s.hinge.speed(run.state, run.turned) / s.fast_now)
+                slip = abs(s.share - goes / s.fast_now)
                 s.amps = .006 + s.stall * min(slip, 1.5)
             s.most = max(s.most, s.amps)
             live.set(s.ref, s.amps)
@@ -206,8 +232,10 @@ class Coupled:
 
     def story(self) -> tuple[list[str], list[str], dict]:
         from ..elec import spice
-        over, told = spice._over(self.probe, self.took), {}
+        flat, spent = spice.batteries(self.probe, self.took)
+        over = [*flat, *spice._over(self.probe, self.took)]
         notes, told = self.live.story()
+        notes = [*notes, *spent]
         for m in self.motors:
             if m.stuck > .1:
                 over.append(f"{m.ref} couldn't turn {m.hinge.id} for the last {fmt(m.stuck, 's')}, and drew {fmt(abs(m.amps), 'A')}.")

@@ -23,15 +23,18 @@ def variant(base: str, type_: str, title: str, footprint=None, art=None, legs=""
     DEVICES[type_] = d
 
 
-# ---- batteries: volts when fresh, ohms inside, the most amps it should give, and mAh
+# ---- batteries: the volts on the label, ohms inside when full, the most amps it should give, and mAh
 
-for _t, _title, _v, _r, _i, _mah in (
-        ("BATTERY_AA", "AA battery, alkaline", 1.5, .15, 1.0, 2500), ("BATTERY_AAA", "AAA battery, alkaline", 1.5, .25, .5, 1100), ("BATTERY_C", "C battery, alkaline", 1.5, .1, 2.0, 7800),
-        ("BATTERY_D", "D battery, alkaline", 1.5, .08, 3.0, 16000), ("BATTERY_9V", "9 V battery, alkaline", 9.0, 1.7, .5, 550), ("BATTERY_3AA", "3 × AA holder", 4.5, .45, 1.0, 2500),
-        ("BATTERY_4AA", "4 × AA holder", 6.0, .6, 1.0, 2500), ("BATTERY_NIMH_AA", "AA battery, NiMH rechargeable", 1.2, .03, 4.0, 2000), ("BATTERY_CR2032", "CR2032 coin cell", 3.0, 15.0, .015, 220),
-        ("BATTERY_18650", "18650 Li-ion cell", 3.7, .04, 5.0, 2600), ("BATTERY_LIPO_1S", "LiPo battery, 1 cell", 3.7, .06, 2.0, 1000), ("BATTERY_LIPO_2S", "LiPo battery, 2 cells", 7.4, .03, 20.0, 2200),
-        ("BATTERY_LIPO_3S", "LiPo battery, 3 cells", 11.1, .03, 30.0, 2200), ("BATTERY_LEAD_12V", "12 V lead-acid battery", 12.6, .02, 20.0, 7000), ("BATTERY_CAR", "12 V car battery", 12.6, .005, 500.0, 50000)):
-    variant("BATTERY", _t, _title, volts=_v, r_internal=_r, amps_max=_i, capacity_mah=float(_mah))
+for _kind, _rows in {
+        "alkaline": (("BATTERY_AA", "AA battery, alkaline", 1.5, .15, 1.0, 2500), ("BATTERY_AAA", "AAA battery, alkaline", 1.5, .25, .5, 1100), ("BATTERY_C", "C battery, alkaline", 1.5, .1, 2.0, 7800),
+                     ("BATTERY_D", "D battery, alkaline", 1.5, .08, 3.0, 16000), ("BATTERY_9V", "9 V battery, alkaline", 9.0, 1.7, .5, 550), ("BATTERY_3AA", "3 × AA holder", 4.5, .45, 1.0, 2500), ("BATTERY_4AA", "4 × AA holder", 6.0, .6, 1.0, 2500)),
+        "nimh": (("BATTERY_NIMH_AA", "AA battery, NiMH rechargeable", 1.2, .03, 4.0, 2000),),
+        "lithium coin": (("BATTERY_CR2032", "CR2032 coin cell", 3.0, 15.0, .015, 220),),
+        "li-ion": (("BATTERY_18650", "18650 Li-ion cell", 3.7, .04, 5.0, 2600), ("BATTERY_LIPO_1S", "LiPo battery, 1 cell", 3.7, .06, 2.0, 1000), ("BATTERY_LIPO_2S", "LiPo battery, 2 cells", 7.4, .03, 20.0, 2200),
+                   ("BATTERY_LIPO_3S", "LiPo battery, 3 cells", 11.1, .03, 30.0, 2200)),
+        "lead-acid": (("BATTERY_LEAD_12V", "12 V lead-acid battery", 12.6, .02, 20.0, 7000), ("BATTERY_CAR", "12 V car battery", 12.6, .005, 500.0, 50000))}.items():
+    for _t, _title, _v, _r, _i, _mah in _rows:
+        variant("BATTERY", _t, _title, volts=_v, r_internal=_r, amps_max=_i, capacity_mah=float(_mah), chemistry=_kind)
 
 # ---- signal sources
 

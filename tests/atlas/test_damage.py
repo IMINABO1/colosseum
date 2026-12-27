@@ -300,6 +300,7 @@ def test_screws_slip_and_loosen():
     d = box_design()
     d.data["parts"]["lid"]["material"], d.data["parts"]["base"]["material"] = "steel", "aluminium 6061"
     d._one(around(floor_material="steel"), 0)
+    d._one({"do": "set_friction", "a": "steel", "b": "aluminium 6061", "value": .45, "rest": .45}, 0)
     r = simulate(d.data, d.params, lift=1000, land="faces")
     slip = what(r, "slips")
     assert slip and {slip[0]["part"], slip[0]["on"]} == {"base", "lid"}

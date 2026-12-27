@@ -76,7 +76,7 @@ def test_falls_as_fast_as_gravity_says():
 
 def test_a_block_slides_only_on_a_steep_enough_floor():
     for lean, mu in ((15, .3), (25, .3), (35, .5), (20, .5)):
-        d = make(box("b", 40, 40, 15), put("b"), around(medium="vacuum", floor_tilt=[0, lean], floor_material="steel"), {"do": "set_friction", "a": "steel", "b": "steel", "value": mu})
+        d = make(box("b", 40, 40, 15), put("b"), around(medium="vacuum", floor_tilt=[0, lean], floor_material="steel"), {"do": "set_friction", "a": "steel", "b": "steel", "value": mu, "rest": mu})
         d.data["assembly"]["components"]["b"]["rot"] = [0, lean, 0]
         _, t = run(d, .5, "speed(b)")
         a = max(G * (math.sin(math.radians(lean)) - mu * math.cos(math.radians(lean))), 0)

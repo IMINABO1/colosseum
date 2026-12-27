@@ -12,9 +12,9 @@ SENSORS = {"MPU6050": "a motion sensor", "SONAR": "a distance sensor", "SWITCH":
 # What each kind of part needs to know about its joint: {setting: (what it is, smallest, what it is if not given)}. None means it has to be given.
 SETTINGS = {
     "MOTOR": {"rpm": ("the joint's speed with nothing to turn", 0, None), "stall_nm": ("the torque on the joint when it can't turn", 0, "guess"), "mm_s": ("the slide's speed with nothing to push", 0, None),
-              "stall_n": ("the force on the slide when it can't move", 0, "guess"), "spin_up": ("seconds it takes to reach 63% of its speed by itself", 0, .05), "reverse": ("true to swap its direction", None, False)},
+              "stall_n": ("the force on the slide when it can't move", 0, "guess"), "spin_up": ("seconds it takes to reach 63% of its speed by itself", 0, .05), "play": ("how far the joint can move by itself, from the play in its gears", 0, 0.), "reverse": ("true to swap its direction", None, False)},
     "SERVO": {"at_1ms": ("the joint's position for a 1 ms pulse", None, None), "at_2ms": ("its position for a 2 ms pulse", None, None), "s_per_60": ("seconds for 60 degrees, or for 60 mm", 0, .1), "stall_nm": ("its torque", 0, .17),
-              "stall_n": ("its force", 0, 10.), "stall_amps": ("amps it draws when it can't move", 0, .7)},
+              "stall_n": ("its force", 0, 10.), "stall_amps": ("amps it draws when it can't move", 0, .7), "play": ("how far the joint can move by itself while it holds still", 0, 0.)},
     "SWITCH": {"closes_above": ("the position beyond which it closes", None, "one"), "closes_below": ("the position below which it closes", None, "one")},
     "POT": {"from": ("the joint's position at the wiper's end 1", None, None), "to": ("its position at end 3", None, None)},
     "ENCODER": {"per_turn": ("pulses on A for each turn of the joint", 0, None), "per_mm": ("pulses on A for each mm", 0, None), "reverse": ("true to swap its direction", None, False)},
@@ -47,7 +47,7 @@ def _settled(kind: str, slides: bool, given: dict) -> dict:
         raise CommandError(f"there is no setting {', '.join(strange)}; there is {', '.join(f'{k} ({v[0]})' for k, v in know.items())}")
     for k, v in given.items():
         about, least, _ = know[k]
-        out[k] = bool(v) if k == "reverse" else real(v, k, over=least)
+        out[k] = bool(v) if k == "reverse" else real(v, k, least=0) if k == "play" else real(v, k, over=least)
     other = {"MOTOR": ("rpm", "stall_nm") if slides else ("mm_s", "stall_n"), "SERVO": ("stall_nm",) if slides else ("stall_n",), "ENCODER": ("per_turn",) if slides else ("per_mm",)}.get(kind, ())
     if wrong := [k for k in other if k in out]:
         raise CommandError(f"{', '.join(wrong)} is for a joint that {'turns' if slides else 'slides'}")
@@ -64,8 +64,8 @@ def _settled(kind: str, slides: bool, given: dict) -> dict:
 def wire_joint(d: Design, joint: str, part: str, settings: dict):
     """Tie a joint to a part of the circuit, so that atlas_motion runs both together: the current turns the motor, the load on the motor pulls on the supply, and the joint moves the switch or sensor.
     Positions are the joint's, in degrees, or mm for a slide. settings, by the kind of part:
-    a motor: {"rpm": 200, "stall_nm": 0.08}, the joint's speed with no load at the motor's rated volts and its torque when stuck, both after the gearbox; for a slide {"mm_s": 20, "stall_n": 40}. "reverse": true swaps its direction, "spin_up": 0.05 is how slowly it gets going.
-    SERVO: {"at_1ms": 0, "at_2ms": 90, "s_per_60": 0.1, "stall_nm": 0.17, "stall_amps": 0.7}. SWITCH, as an end stop: {"closes_above": 88} or {"closes_below": 2}. POT: {"from": 0, "to": 270}.
+    a motor: {"rpm": 200, "stall_nm": 0.08}, the joint's speed with no load at the motor's rated volts and its torque when stuck, both after the gearbox; for a slide {"mm_s": 20, "stall_n": 40}. "reverse": true swaps its direction, "spin_up": 0.05 is how slowly it gets going. "play": 2 is how far the joint can move by itself, from the play in the gearbox; measure it, or leave it out for none.
+    SERVO: {"at_1ms": 0, "at_2ms": 90, "s_per_60": 0.1, "stall_nm": 0.17, "stall_amps": 0.7}, and "play" too. SWITCH, as an end stop: {"closes_above": 88} or {"closes_below": 2}. POT: {"from": 0, "to": 270}.
     ENCODER: {"per_turn": 360} pulses for each turn of the joint, or {"per_mm": 10}. A joint can have several. A plan in atlas_motion's drive for that joint takes the motor's place."""
     j = get(d.data["assembly"]["joints"], joint, "joint")
     if j["type"] not in TURNS + SLIDES:

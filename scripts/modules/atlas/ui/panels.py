@@ -179,7 +179,7 @@ def refill():
             if j["type"] != "fastener":
                 _joint_rows(add, k, j)
         own = c.get("physics", {})
-        for k, label, u in (("friction", "Friction", ""), ("bounce", "Bounce", ""), ("drag", "Drag coefficient", "")):
+        for k, label, u in (("friction", "Friction", ""), ("rest_friction", "Friction at rest", ""), ("bounce", "Bounce", ""), ("drag", "Drag coefficient", "")):
             add("moves", label, f"physics:{key}", k, own.get(k, ""), u)
         for i in range(3):
             add("moves", f"Magnet {XYZ[str(i)]}", f"physics:{key}", f"magnet.{i}", own.get("magnet", ["", "", ""])[i], "A·m²")
@@ -228,6 +228,7 @@ def _joint_rows(add, k, j):
             add("joint", "Motor torque", f"joint:{k}", "torque_nm", j.get("torque_nm", ""), "N·m")
         if j["type"] != "ball":
             add("joint", "Friction", f"joint:{k}", "friction", j.get("friction", ""), "N" if j["type"] in ("slider", "cylindrical") else "N·m")
+            add("joint", "Friction at rest", f"joint:{k}", "rest_friction", j.get("rest_friction", ""), "N" if j["type"] in ("slider", "cylindrical") else "N·m")
 
 
 def run_edits():
@@ -705,7 +706,7 @@ def show_scope(asked=True):
 
 
 NEEDS = {"time": ("seconds", "start", "show"), "frequency": ("source", "low", "high", "show"), "spectrum": ("hz", "show"), "sweep": ("part", "from_", "to", "show"), "temperature": ("cold", "hot", "show"),
-         "spread": ("percent", "show"), "sensitivity": ("show",), "noise": ("source", "out", "low", "high"), "transfer": ("source", "out"), "poles": ("source", "out"), "truth": ("inputs", "show")}
+         "spread": ("percent", "show"), "sensitivity": ("show",), "noise": ("source", "out", "low", "high"), "transfer": ("source", "out"), "poles": ("source", "out"), "truth": ("inputs", "show"), "life": ("battery", "amps", "show")}
 
 
 class ATLAS_OT_simulate(bpy.types.Operator):
@@ -713,7 +714,7 @@ class ATLAS_OT_simulate(bpy.types.Operator):
     bl_idname, bl_label = "atlas.simulate", "Simulate"
     kind: EnumProperty(name="Show", items=[
         ("time", "Over time", "What happens after switch-on, or while it runs, like an oscilloscope"), ("frequency", "Over frequency", "How much of a signal gets through at each frequency"),
-        ("spectrum", "Spectrum and distortion", "Which frequencies a signal is made of"), ("sweep", "Changing a part", "How the answer moves as one part's value or a supply's volts change"),
+        ("life", "Until the battery is empty", "How long it lasts, and what stops working on the way down"), ("spectrum", "Spectrum and distortion", "Which frequencies a signal is made of"), ("sweep", "Changing a part", "How the answer moves as one part's value or a supply's volts change"),
         ("temperature", "Changing the temperature", "How the answer moves from cold to hot"), ("spread", "Parts that aren't exact", "Many builds with real tolerances, and the worst build there could be"),
         ("sensitivity", "Which parts matter most", "How far the answer moves when each part changes by 1%"), ("noise", "Noise", "The hiss the parts make themselves"),
         ("transfer", "Gain and resistance", "Gain from a source to a point, and the resistance at both ends"), ("poles", "Poles and zeros", "Whether the circuit rings, settles or is unstable"),
@@ -731,6 +732,8 @@ class ATLAS_OT_simulate(bpy.types.Operator):
     hot: FloatProperty(name="To °C", default=80)
     percent: FloatProperty(name="Resistors off by up to %", default=5, min=.01, max=50, description="Capacitors and coils count as 20% off")
     out: StringProperty(name="Read at", description="A net or a pin, such as OUT or U1.OUT")
+    battery: StringProperty(name="Battery", description="Empty takes all of them")
+    amps: StringProperty(name="Average current", description="Such as 120 mA, when you measured or simulated it. Empty takes what the circuit draws all the time")
     inputs: StringProperty(name="Inputs", description="Empty takes the switches, or the gate inputs nothing drives. Or name them: SW1; U1.A")
     show: StringProperty(name="Signals", description="Empty shows what changes most. Or name nets, pins, parts, currents or power: OUT; U1.OUT; C1; I(R1); P(R1)")
 
@@ -788,6 +791,8 @@ class ATLAS_OT_simulate(bpy.types.Operator):
                 kind, ask = "sweep", {"part": "temperature", "low": self.cold, "high": self.hot}
             elif kind == "spread":
                 ask = {"tolerance": {"R": self.percent / 100}}
+            elif kind == "life":
+                ask = {"battery": self.battery.strip() or None, "amps": parse_value(self.amps) if self.amps.strip() else None}
             elif kind == "truth":
                 ask = {"inputs": split(self.inputs)}
             else:

@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import runs
 from .doc import CommandError, Design, check_id, command, get
-from .elec import programs, spice
+from .elec import cells, programs, spice
 from .elec.circuit import Circuit
 from .elec.firmware import pins_file
 from .elec.library import fmt
@@ -160,6 +160,11 @@ class _Names:
             if len(inside) != 2 or not inside[1]:
                 raise CommandError(f"{where}: write told(A1, speed) for the number that A1 prints after the word speed")
             return f"told({self.program(inside[0], where)}, {inside[1]})", ""
+        if what == "charge":
+            packs = cells.packs(self.ckt)
+            if len(inside) != 1 or inside[0] not in packs:
+                raise CommandError(f"{where}: " + (f"write charge({next(iter(packs))}) for what is left in that battery, in %" if packs else "there is no battery that runs down in the circuit"))
+            return f"charge({inside[0]})", "%"
         if what in ("V", "I", "P") or not m:
             points = inside if m else [text]
             if len(points) > (2 if what == "V" else 1):
@@ -287,7 +292,7 @@ def set_code_test(d: Design, name: str, test: str, why: str = ""):
     """Keep a test of what the device does, one step on a line, such as "SW1 = open\\nwait 200 ms\\ncheck A1.D9 = low\\nSW1 = closed\\nwait 50 ms\\ncheck A1.D9 = high\\ncheck A1 printed \\"on\\"".
     The program, the circuit and, with a movement, the parts run together on one clock. atlas_tests runs it, and atlas_check says when it fails or when the design has changed since.
     SW1 = closed, BT1 = 3.3 V or POT1 = 30% sets a switch, supply or potentiometer from then on; what stands before the first wait holds from the start. send A1 "go\\n" puts text on a board's serial port. wait 50 ms lets time pass. # starts a comment.
-    check A1.D9 = high or low (a pin of a board that runs its program); check V(OUT) > 2.5 V, or = 3.3 +- 0.1, of any V(net), V(a, b), I(R1), P(R1) or told(A1, speed), the number last printed after that word;
+    check A1.D9 = high or low (a pin of a board that runs its program); check V(OUT) > 2.5 V, or = 3.3 +- 0.1, of any V(net), V(a, b), I(R1), P(R1), charge(BT1) in % or told(A1, speed), the number last printed after that word;
     check lowest V(5V) > 4.5 V, also highest and average, over the last wait; check hz(A1.D9) = 50 +- 1, duty(A1.D9) in %, pulse(A1.D9) = 1.5 ms +- 20us for how long it is high each time, or rises(A1.D9) = 3, all over the last wait;
     check A1 printed "ready", or not printed, since something was last set or sent.
     The first line can be movement "Drive forward", one saved with atlas_motion under that name. Then x(part), tilt(part), gap(a, b), speed(part) and joints can be checked too.

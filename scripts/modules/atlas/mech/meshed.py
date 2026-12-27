@@ -24,6 +24,7 @@ class Mesh:
     reach: float            # the pitch radius of the gear on a rack
     rack: int               # which of the two is a rack, or -1
     sizes: tuple
+    loose: float            # how much play there is between the teeth, in mm along the pitch line
     pace: float             # how fast b's teeth go along the direction in which they push, in mm for each degree or mm of b
 
 
@@ -92,7 +93,15 @@ def mesh(m, a: str, b: str) -> Mesh:
     if any(abs(abs(p) - t) > .02 * t for p, t in zip((pa, pb), travel) if t != 1.0):
         raise ValueError(f"{a if abs(abs(pa) - travel[0]) > .02 * travel[0] else b} doesn't turn about its gear's own axis")
     exact = x[1].teeth / y[1].teeth if rack < 0 else travel[0] / travel[1]
-    return Mesh(a, b, math.copysign(exact, pa * pb), (x[0], y[0]), (x[3], y[3]), (x[4], y[4]), (x if rack == 0 else y)[5], share, reach, rack, (x[1], y[1]), math.copysign(travel[1], pb))
+    return Mesh(a, b, math.copysign(exact, pa * pb), (x[0], y[0]), (x[3], y[3]), (x[4], y[4]), (x if rack == 0 else y)[5], share, reach, rack, (x[1], y[1]), _loose(best[0], x[1], y[1], rack), math.copysign(travel[1], pb))
+
+
+def _loose(far: float, ga: Gear, gb: Gear, rack: int) -> float:
+    """The play between two gears' teeth: what their own teeth leave, and what the distance between them adds or takes."""
+    inside = ga.internal or gb.internal
+    if rack >= 0:
+        far -= (ga.shift + gb.shift) * ga.module        # a shifted gear's teeth are thicker where the rack's pitch line is
+    return max((ga.backlash + gb.backlash) / 2 + (-2 if inside else 2) * far * math.tan(math.radians(ga.angle)), 0.0)
 
 
 def _fit(x, y, turn, place):
@@ -131,6 +140,7 @@ class Teeth:
         self.of, self.a, self.b = of, hinges[of.a], hinges[of.b]
         size = lambda h: .001 if h.slides else math.radians(1)
         self.ratio, self.pace = of.ratio * size(self.b) / size(self.a), of.pace * .001 / size(self.b)
+        self.play = of.loose / 1000 if of.loose > 1e-4 else 0.0
         self.index, self.ends, self.apart = -1, None, None
 
     def join(self, world, end):
@@ -141,8 +151,8 @@ class Teeth:
         if None not in self.ends and self.ends[0][0] != self.ends[1][0] and self.apart is not False:
             self.index = world.teeth(self.ends[0][0], self.ends[1][0])
 
-    def push(self, world, p, R):
-        """Say where and which way the teeth push now. The flank that carried the load last carries it again."""
+    def push(self, world, p, R, dt):
+        """Say where and which way the teeth push now. Without play, the flank that carried the load last carries it again."""
         if self.index < 0:
             return
         of, (ga, gb) = self.of, self.of.sizes
@@ -170,11 +180,19 @@ class Teeth:
             world.part(self.index)
             self.index, self.apart = -1, False
             return
-        loaded = float(np.sign(world.pushed(self.index)))
-        full = way + loaded * slope * into - around * math.tan(math.radians(lean)) * n
-        late = self.b.now - self.b.start - self.ratio * (self.a.now - self.a.start)
-        size = float(np.linalg.norm(full))
-        world.mesh(self.index, spot, full / size, 40 * late * self.pace / size)
+        flank = lambda side: way + side * slope * into - around * math.tan(math.radians(lean)) * n
+        ahead = (self.b.now - self.b.start - self.ratio * (self.a.now - self.a.start)) * self.pace     # how far b's teeth are past the middle of their gap
+        if not self.play:
+            full = flank(float(np.sign(world.pushed(self.index))))
+            size = float(np.linalg.norm(full))
+            world.mesh(self.index, spot, full / size, 40 * ahead / size)
+            return
+        ways, speeds = np.array([flank(1), flank(-1)]), []
+        size = float(np.linalg.norm(ways[0]))
+        for side in (1, -1):
+            deep = side * ahead - self.play / 2
+            speeds.append(side * deep * (40 if deep > 0 else 1 / dt) / size)
+        world.flanks(self.index, spot, ways / size, speeds)
 
 
 def links(joints: dict) -> dict[str, str]:

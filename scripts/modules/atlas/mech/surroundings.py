@@ -21,9 +21,11 @@ MEDIA = {  # density kg/m³, viscosity Pa·s
 # How hard a dry surface grips once it slides, and how much of its speed it keeps when it bounces. Two materials use the
 # geometric mean of theirs. The metals, acrylic, nylon, wood and rubber fit published tables; PLA, PETG and ABS come from
 # tests of printed samples. Polycarbonate, FR4 and every bounce are estimates.
-GRIP = {"PETG": (.30, .4), "PLA": (.30, .4), "ABS": (.40, .4), "nylon": (.25, .5), "polycarbonate": (.35, .5), "acrylic": (.50, .45), "aluminium 6061": (.45, .4), "steel": (.45, .5), "steel A2": (.45, .5),
-        "titanium": (.38, .5), "brass": (.44, .4), "plywood": (.35, .4), "FR4": (.30, .4), "rubber": (.80, .7)}
-OTHER = (.35, .4)
+# Last, how many times harder it grips until it slips: from the same tables for metals, wood and rubber, and from tests of
+# printed PLA, PETG and ABS on steel (6 to 18%). Nylon, polycarbonate, acrylic, titanium and FR4 are estimates.
+GRIP = {"PETG": (.30, .4, 1.12), "PLA": (.30, .4, 1.12), "ABS": (.40, .4, 1.12), "nylon": (.25, .5, 1.1), "polycarbonate": (.35, .5, 1.15), "acrylic": (.50, .45, 1.15), "aluminium 6061": (.45, .4, 1.3),
+        "steel": (.45, .5, 1.3), "steel A2": (.45, .5, 1.3), "titanium": (.38, .5, 1.2), "brass": (.44, .4, 1.15), "plywood": (.35, .4, 1.4), "FR4": (.30, .4, 1.15), "rubber": (.80, .7, 1.25)}
+OTHER = (.35, .4, 1.15)
 DEFAULT = {"place": "earth", "latitude": 45.0, "wind": [0.0, 0.0, 0.0], "floor": True, "floor_material": "plywood", "floor_tilt": [0.0, 0.0], "friction": {}, "temperature": 20.0}
 
 
@@ -39,12 +41,19 @@ class Surroundings:
     floor: bool
     floor_material: str
     floor_tilt: list[float]
-    pairs: dict[str, float]
+    pairs: dict[str, float | list[float]]     # the friction while two materials slide, or that and the friction at rest
     temperature: float = 20.0
 
     def grip(self, a: str, b: str) -> float:
         known = self.pairs.get(_pair(a, b))
-        return math.sqrt(GRIP.get(a, OTHER)[0] * GRIP.get(b, OTHER)[0]) if known is None else known
+        return math.sqrt(GRIP.get(a, OTHER)[0] * GRIP.get(b, OTHER)[0]) if known is None else known[0] if isinstance(known, list) else known
+
+    def rest(self, a: str, b: str, slides: float | None = None) -> float:
+        """The friction until they slip. slides: what one part has of its own while it slides."""
+        known = self.pairs.get(_pair(a, b))
+        if slides is None and isinstance(known, list):
+            return max(known)
+        return (self.grip(a, b) if slides is None else slides) * math.sqrt(GRIP.get(a, OTHER)[2] * GRIP.get(b, OTHER)[2])
 
     def words(self) -> str:
         wind = math.hypot(*self.wind)
@@ -161,28 +170,30 @@ def edits(data: dict, wanted: dict) -> dict:
 
 
 @command
-def set_friction(d: Design, a: str, b: str, value: float | None):
-    """The coefficient of friction between two materials, such as steel and nylon: 0 is slippery, 1 grips hard. Change it for wet, oiled or rough surfaces. None goes back to the typical dry value."""
+def set_friction(d: Design, a: str, b: str, value: float | None, rest: float | None = None):
+    """The coefficient of friction between two materials while they slide, such as steel and nylon: 0 is slippery, 1 grips hard. Change it for wet, oiled or rough surfaces. None goes back to the typical dry value.
+    rest: the friction until they slip, which is more. Left out, it is as many times more as is typical for these materials when dry, 1.1 for plastics to 1.4 for wood; the same as value for oiled ones or PTFE."""
     key = _pair(_material(a), _material(b))
     pairs = dict(d.data.setdefault("surroundings", {}).get("friction", {}))
     if value is None:
         pairs.pop(key, None)
     else:
-        pairs[key] = real(value, "friction", least=0, most=5)
+        slides = real(value, "friction", least=0, most=5)
+        pairs[key] = slides if rest is None else [slides, max(real(rest, "rest", least=0, most=5), slides)]
     d.data["surroundings"]["friction"] = pairs
 
 
-PHYSICS = {"friction": (0, 5), "bounce": (0, 1), "drag": (0, 5)}
+PHYSICS = {"friction": (0, 5), "rest_friction": (0, 5), "bounce": (0, 1), "drag": (0, 5)}
 
 
 @command
-def set_physics(d: Design, id: str, friction: float | None = None, bounce: float | None = None, drag: float | None = None, magnet: list | None = None, reset: bool = False):
+def set_physics(d: Design, id: str, friction: float | None = None, bounce: float | None = None, drag: float | None = None, magnet: list | None = None, reset: bool = False, rest_friction: float | None = None):
     """How one component behaves when it moves, instead of what its material and shape suggest. Only what you give changes; reset forgets the rest.
-    friction: its grip on anything. bounce: 0 to 1, how much speed it keeps when it hits something. drag: drag coefficient, about 0.47 for a ball, 1.05 for a cube, 0.05 for a streamlined body.
+    friction: its grip on anything while it slides. rest_friction: its grip until it slips; left out, it is as much more as is typical for the materials. bounce: 0 to 1, how much speed it keeps when it hits something. drag: drag coefficient, about 0.47 for a ball, 1.05 for a cube, 0.05 for a streamlined body.
     magnet: its strength and direction [x, y, z] in A·m², in the part's own axes. A 10 x 3 mm N42 disc is about 0.24."""
     c = get(d.data["assembly"]["components"], id, "component")
     p = {} if reset else dict(c.get("physics", {}))
-    for k, v in (("friction", friction), ("bounce", bounce), ("drag", drag)):
+    for k, v in (("friction", friction), ("rest_friction", rest_friction), ("bounce", bounce), ("drag", drag)):
         if v is not None:
             p[k] = real(v, k, least=PHYSICS[k][0], most=PHYSICS[k][1])
     if magnet is not None:

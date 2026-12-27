@@ -82,7 +82,9 @@ def test_a_wheel_is_felt_through_the_teeth():
             J.append(.002 / math.radians(2 * y[-1] / tt[-1] ** 2))
         near(got, .002 / (J[0] + J[1] * ratio ** 2), .01)
         b = t["jb"][1]
-        assert abs(abs(b[-1]) - abs(a[-1]) * ratio) < .02, (a[-1], b[-1])
+        teeth = k.get("teeth", (20, 40))[1]
+        late = math.degrees(.05 / (1.5 * teeth / 2 / math.cos(math.radians(k.get("helix", 0)))))        # half of the 0.1 mm of play
+        assert abs(abs(b[-1]) + late - abs(a[-1]) * ratio) < .005, (a[-1], b[-1])
 
 
 def test_a_rack_goes_straight():

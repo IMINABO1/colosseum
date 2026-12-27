@@ -12,13 +12,14 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from ..doc import CommandError, Design, real
-from . import spice
+from . import cells, spice
 from .circuit import Circuit
 from .library import fmt, props_of
 from .logic import chip, simplify
 from .solve import solve
 
 STEADY, TIME, FREQ = ("steady",), ("min", "max", "mean", "rms", "end", "swing", "hz", "duty"), ("peak_db", "low_cut_hz", "high_cut_hz")
+WORKS = ("LOAD", "MOTOR", "REG")       # parts that stop, or sag, when their supply is too low
 READS = STEADY + TIME + FREQ
 TOLERANCE = {"R": .05, "C": .2, "CP": .2, "L": .2, "POT": .2, "SUPERCAP": .2, "ZENER": .05}
 BOLTZMANN = 1.380649e-23
@@ -381,7 +382,96 @@ def truth(data, inputs=None, show=None, high=None) -> dict:
     return _answer("truth", "every combination of the inputs", show, {"inputs": _list(inputs)}, table=[[*ins, *outs], *rows], notes=[*notes, *remembers])
 
 
-KINDS = {"sweep": sweep, "spread": spread, "sensitivity": sensitivity, "spectrum": spectrum, "noise": noise, "transfer": transfer, "poles": poles, "truth": truth}
+def _working(res) -> dict[str, bool]:
+    """Which parts have the supply they need. A regulator that can only pass on what it gets has not."""
+    out = {}
+    for e in res.elements:
+        if e.kind in WORKS and not (e.kind == "MOTOR" and e.p.get("stall")):
+            out[e.ref] = out.get(e.ref, True) and e.state in ("on", "limit") and e.ref not in res.cycling
+    return out
+
+
+def life(data, battery=None, amps=None, show=None, points=100) -> dict:
+    """How long the batteries last, and what stops working on the way down. amps is the average current when it isn't the steady one, such as from a run with the program."""
+    ckt, points = Circuit(data), int(real(points, "points", least=10, most=1000))
+    packs = cells.packs(ckt)
+    if not packs:
+        raise CommandError("there is no battery here that runs down; give one a capacity_mah and a chemistry")
+    if battery and battery not in packs:
+        raise CommandError(f"{battery!r} isn't a battery that runs down; {', '.join(packs)} would do")
+    if amps is not None:
+        amps = real(amps, "amps", over=0)
+        if not battery and len(packs) > 1:
+            raise CommandError(f"say which battery gives those amps: {', '.join(packs)}")
+        battery = battery or next(iter(packs))
+    left, hours, rows, stopped, notes = {r: p.charge for r, p in packs.items()}, 0.0, [], {}, []
+    ends = {r: [f"{r}.{x}" for x in ckt.devices[r].model[0][1:3]] for r in packs}
+
+    def circuit(left) -> Circuit:
+        out = {**data, "circuit": {**data["circuit"], "symbols": dict(data["circuit"]["symbols"])}}
+        for r, v in left.items():
+            s = out["circuit"]["symbols"][r]
+            out["circuit"]["symbols"][r] = {**s, "props": {**s.get("props", {}), "charge": max(v, 0.0)}}
+        return Circuit(out)
+
+    def now():
+        res = solve(circuit(left))
+        flow = {r: -res.pin_amps.get(ends[r][0], 0.0) for r in packs}
+        return res, flow if amps is None else {**flow, battery: amps}
+
+    def drain(flow, r) -> float:
+        """In % an hour."""
+        return flow[r] / packs[r].mah * 1e5
+
+    def note(res):
+        rows.append((hours, dict(left), {r: res.across(*ends[r]) for r in packs}))
+
+    res, flow = now()
+    note(res)
+    start, needs = flow, [r for r, on in _working(res).items() if on]
+    while min(left.values()) > 0 and not (needs and len(stopped) == len(needs)) and len(rows) < 4 * points:
+        quick = max(packs, key=lambda r: abs(drain(flow, r)))
+        rate = drain(flow, quick)
+        room = min(100 / points, left[quick] if rate > 0 else 100 - left[quick])
+        if abs(flow[quick]) < 1e-9 or room < 1e-9:
+            break
+        was, before, at = left, flow, hours
+        for turn in range(2):       # once with the current now, then with the average of now and then
+            step = room / abs(rate)
+            hours, left = at + step, {r: min(max(was[r] - drain(before, r) * step, 0.0), 100.0) for r in packs}
+            left[quick] = was[quick] - math.copysign(room, rate)
+            res, flow = now()
+            rate = (drain(before, quick) + drain(flow, quick)) / 2 if drain(flow, quick) * rate > 0 else rate
+        note(res)
+        for ref, on in _working(res).items():
+            if ref in needs and not on and ref not in stopped:
+                stopped[ref] = hours
+                notes.append(f"{ref} no longer gets the volts it needs after {cells.lasting(hours)}, with " + " and ".join(f"{left[r]:.0f} % left in {r} ({fmt(rows[-1][2][r], 'V')})" for r in packs) + ".")
+    extra = []
+    if show:
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            extra = list(pool.map(lambda row: [(n, u, float(y[0])) for n, u, y in map(spice.steady(circuit(row[1])).named, _list(show))], rows))
+    dead = [r for r in packs if left[r] <= 1e-6]
+    said = [f"{r} is empty after {cells.lasting(hours)}." for r in dead]
+    if all(abs(i) < 1e-9 for i in start.values()):
+        said = ["Nothing takes any current, so nothing runs down."]
+    elif not dead and not stopped:
+        said = [f"{r} gives {fmt(i, 'A')}." for r, i in start.items() if abs(i) >= 1e-9]
+    if any(dev and any(m[0] == "MCU" for m in dev.model) for dev in ckt.devices.values()) and amps is None:
+        notes.append("Programs aren't run here: every pin does what the design sets. For the real average, simulate the program and give its current as amps.")
+    if hours > 24 * 60:
+        notes.append("Batteries also lose charge by themselves over months. That isn't counted.")
+    if ckt.celsius < 10:
+        notes.append("In the cold a battery gives less than this. That isn't counted.")
+    x = [_r(r[0]) for r in rows]
+    about = lambda y, u: [f"from {fmt(y[0], u)} to {fmt(y[-1], u)}"]
+    line = lambda name, u, y: {"name": name, "unit": u, "x": x, "y": [_r(v) for v in y], "about": about(y, u)}
+    traces = [line(n, u, [e[k][2] for e in extra]) for k, (n, u, _) in enumerate(extra[0])] if extra else [line(f"across {r}", "V", [row[2][r] for row in rows]) for r in list(packs)[:3]]
+    traces += [line(f"charge({r})", "%", [row[1][r] for row in rows]) for r in list(packs)[:8 - len(traces)]]
+    return _answer("life", "as the battery runs down" if len(packs) == 1 else "as the batteries run down", show, {"battery": battery, "amps": amps}, traces, x={"unit": "h", "log": False, "low": 0.0, "high": max(hours, 1e-9)}, notes=[*said, *notes])
+
+
+KINDS = {"life": life, "sweep": sweep, "spread": spread, "sensitivity": sensitivity, "spectrum": spectrum, "noise": noise, "transfer": transfer, "poles": poles, "truth": truth}
 
 
 def run(data: dict, kind: str, **ask) -> dict:

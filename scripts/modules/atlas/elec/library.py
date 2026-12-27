@@ -161,8 +161,8 @@ add("LED", "LED", "D", two_pin("A", "K"), DIODE + ARROWS, "Semiconductor", "colo
     model=[("D", "A", "K", "$vf", "$i_ref", {"i_max": "$amps_max", "v_rev": "$v_reverse_max", "light": 0.001})],
     footprint="LED_0805", module={"kind": "led", "size": (8, 12), "pins": {"A": (2, 0), "K": (6, 0)}})
 add("BATTERY", "Battery", "BT", two_pin("+", "-", ("power_out", "ground"), names=False), BATT, "Source", "volts",
-    props={"volts": 9.0, "r_internal": 0.5, "amps_max": 2.0, "capacity_mah": 550.0},
-    units={"volts": "V", "r_internal": "Ω", "amps_max": "A", "capacity_mah": "mAh"},
+    props={"volts": 9.0, "r_internal": 0.5, "amps_max": 2.0, "capacity_mah": 550.0, "charge": 100.0, "chemistry": "steady"},
+    units={"volts": "V", "r_internal": "Ω", "amps_max": "A", "capacity_mah": "mAh", "charge": "%"},
     model=[("V", "+", "-", "$volts", "$r_internal", {"i_max": "$amps_max"})],
     module={"kind": "battery", "size": (48, 26), "pins": {"+": (48, 18), "-": (48, 8)}})
 add("SUPPLY", "DC supply", "PS", two_pin("+", "-", ("power_out", "ground")),
@@ -376,8 +376,8 @@ ELEMENTS = {"R": (2, 1), "OPEN": (2, 0), "LIMIT": (2, 1), "FUSE": (2, 2), "SW": 
             "PNP": (3, 1), "PMOS": (3, 3), "NJFET": (3, 2), "PJFET": (3, 2), "IGBT": (3, 4), "ZENER": (2, 2), "SCR": (3, 2), "OPTO": (4, 3), "I": (2, 1), "WAVE": (2, 2), "CTRL": (4, 1),
             "RELAY": (5, 2), "TLINE": (4, 2), "NTC": (2, 3), "LDR": (2, 3), "MOV": (2, 1), "COMP": (5, 0), "TIMER": (8, 0), "XFMR": (4, 5), "XFMR_CT": (5, 5), "LOGIC": (2, 3)}
 ANY_SIGN = {"offset", "gain", "celsius"}
-ZERO_OK = {"ohms", "dcr", "r_internal", "iq", "dropout", "sun", "position", "v_min", "amps", "amps_run", "r_top", "r_bottom", "lux", "volts_peak", "mod_depth", "coupling", "head", "foot"}
-AT_MOST_ONE = {"position", "efficiency", "duty", "coupling", "mod_depth"}
+ZERO_OK = {"ohms", "dcr", "r_internal", "iq", "dropout", "sun", "position", "v_min", "amps", "amps_run", "r_top", "r_bottom", "lux", "volts_peak", "mod_depth", "coupling", "head", "foot", "charge"}
+AT_MOST = {"position": 1, "efficiency": 1, "duty": 1, "coupling": 1, "mod_depth": 1, "charge": 100}
 IN_ORDER = [("v_min", "v_max"), ("v_max", "v_abs_max"), ("v_gs_th", "v_gs_on"), ("vmp", "voc"), ("imp", "isc"), ("io_amps_rec", "io_amps_max")]
 PIN_MODES = ("input", "pullup", "high", "low")
 YES_NO = {"true": True, "yes": True, "on": True, "closed": True, "1": True, "false": False, "no": False, "off": False, "open": False, "0": False}
@@ -407,6 +407,8 @@ def read_props(dev: Device, now: dict, changes: dict) -> dict:
                 raise CommandError(f"{k} must be text, not {v!r}")
             if k == "wave" and v not in WAVES:
                 raise CommandError(f"wave can be {', '.join(WAVES)}, not {v!r}")
+            if k == "chemistry" and v not in cells.KINDS:
+                raise CommandError(f"chemistry can be {', '.join(cells.KINDS)}, not {v!r}")
             if k == "bits" and not re.fullmatch(r"[01 ]*[01][01 ]*", v):
                 raise CommandError(f"bits must be 0s and 1s, such as 01101, not {v!r}")
             out[k] = v
@@ -414,7 +416,7 @@ def read_props(dev: Device, now: dict, changes: dict) -> dict:
             out[k] = real(parse_value(v), k)
         else:
             zero = k in ZERO_OK and not (k == "amps" and dev.type == "FUSE")
-            out[k] = real(parse_value(v), k, least=0 if zero else None, over=None if zero else 0, most=1 if k in AT_MOST_ONE else None)
+            out[k] = real(parse_value(v), k, least=0 if zero else None, over=None if zero else 0, most=AT_MOST.get(k))
     full = {**dev.props, **now, **out}
     for low, high in IN_ORDER:
         if low in full and high in full and full[low] > full[high]:
@@ -542,7 +544,7 @@ def fmt(v: float, unit: str = "", digits: int = 3) -> str:
     a = abs(v)
     if a < 1e-15:
         return f"0 {unit}".strip()
-    if unit.startswith("°"):
+    if unit.startswith("°") or unit in ("%", "h"):
         return f"{v:.{digits}g} {unit}"
     for mult, pre in ((1e9, "G"), (1e6, "M"), (1e3, "k"), (1, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")):
         if a >= mult * 0.9995:
@@ -563,6 +565,6 @@ def value_text(dev: Device, sym: dict) -> str:
     return str(p.get("part", ""))
 
 
-from . import boards  # noqa: E402
+from . import boards, cells  # noqa: E402
 
 boards.install()
