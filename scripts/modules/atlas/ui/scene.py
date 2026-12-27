@@ -278,7 +278,7 @@ def crumbs(film: dict | None):
     _drop.update(cracks=[], lines=[], floor=None, at=None, marks=(), rims={}, bent={}, shapes={}, bends={})
     if film is None:
         return
-    _drop["floor"] = film.get("floor")
+    _drop["floor"] = film.get("floor") if not film.get("room") else None        # a scanned room has its own
     _drop["cracks"] = [(c["t"], c["id"], _seam(c)) for c in film.get("cracks", ()) if c.get("at")]
     bent = film.get("bent", {})
     if not film.get("pieces") and not bent:
@@ -570,11 +570,13 @@ follow_selection.on_select = True
 
 
 def _things() -> list:
-    """Every object that is a part or a piece of one."""
-    return [*(ob for ob in collection().objects if "atlas_id" in ob), *getattr(bpy.data.collections.get(CRUMBS), "objects", ())]
+    """Every object that is a part, a piece of one or a thing in the scanned room."""
+    return [*(ob for ob in collection().objects if "atlas_id" in ob), *getattr(bpy.data.collections.get(CRUMBS), "objects", ()), *(ob for ob in bpy.context.scene.objects if "atlas_thing" in ob)]
 
 
 def tag(ob) -> str:
+    if "atlas_thing" in ob:
+        return f"thing:{ob['atlas_thing']}"
     k = ob.get("atlas_id") or ob["atlas_piece"]
     return f"fragment:{k}" if "~" in k else f"component:{k}"
 

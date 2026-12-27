@@ -48,7 +48,8 @@ Work from the ground up, like an engineer:
    Every simulation is kept, yours and theirs. Never read a value off a picture or guess it from the summary: atlas_read gives any number from any kept run, such as the gap between two parts at 3 s, zooms into part of a graph, and compares runs, so you can say what a change did. atlas_runs lists them. When something didn't work, read the run that shows it before you change anything.
    Turn what they asked for into goals (add_goal), such as "end('gap(a, b)') < 0.5" or "highest('V(OUT)') < 5.25", and don't call it done until atlas_goals says they are met by a run of the design as it is now. Simulations may take minutes or hours; that is normal, so never simplify one to save time. If the answer to one is cut off because you stopped waiting, it is still being worked out and will be kept: don't run it again, call atlas_runs with wait until it is there, then atlas_read.
    When they have measured the real thing (an oscilloscope, a logic analyser, an Arduino's log, a phone, a video), load the file with atlas_measured. It lays it over a simulation, says how much of the difference is real, and can find the values that would explain it. Never read such a file yourself, and ask before you change the design to match it.
-   atlas_robot writes the assembly for ROS 2, Gazebo and MuJoCo.
+   When it has to work in a real place, atlas_room brings in a scan of it from a phone. Every movement then runs in that room, against its walls and furniture. Weights and materials there are guesses until the person says otherwise: name them as such in your answer.
+   atlas_robot writes the assembly for ROS 2, Gazebo and MuJoCo, without the scanned room.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
    If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or a bare ATmega328P. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_camera shows what a camera on a part sees.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
@@ -125,7 +126,7 @@ def _undrawn(data: dict) -> dict:
     c = data["circuit"]
     bare = lambda table: {k: {a: [["LOGIC", "made from its Verilog"] if m[0] == "LOGIC" and "\n" in m[-1] else m for m in b] if a == "model" else b for a, b in v.items() if a != "drawn"} for k, v in table.items()}
     pcb = {k: list(v) if k == "footprints" else v for k, v in data["pcb"].items()}
-    data = {k: v for k, v in data.items() if k != "solids"}
+    data = {k: v for k, v in data.items() if k not in ("solids", "room")}      # atlas_room describes the room
     return {**data, "pcb": pcb, "circuit": {**c, "symbols": bare(c["symbols"]), "devices": bare(c["devices"])}}
 
 
@@ -137,7 +138,7 @@ def atlas_get(section: str = "summary", name: str = "") -> str:
         c, notes = d["circuit"], notebook.digest(ROOT)
         return _j({**({"scratch copy": f"{now}: this is not the real design; see atlas_draft"} if (now := drafts.current(ROOT)) else {}), **({"notes": notes} if notes else {}), "name": d["name"], "rev": d["rev"], "params": d["params"], "parts": {k: p.get("library") or [f["type"] for f in p["features"]] for k, p in d["parts"].items()},
                    "components": {k: v["part"] for k, v in d["assembly"]["components"].items()}, "joints": list(d["assembly"]["joints"]), **({"groups": screen.groups(d)} if screen.groups(d) else {}),
-                   "symbols": {k: s["type"] for k, s in c["symbols"].items()}, "wires": len(c["wires"]), "board": bool(d["pcb"].get("outline")), "placed": list(d["pcb"].get("placement", {}))})
+                   "symbols": {k: s["type"] for k, s in c["symbols"].items()}, "wires": len(c["wires"]), "board": bool(d["pcb"].get("outline")), "placed": list(d["pcb"].get("placement", {})), **({"room": f"{room['file']}; see atlas_room"} if (room := design().data.get("room")) else {})})
     if name:
         for t in (d["parts"], d["assembly"]["components"], d["assembly"]["joints"], d["circuit"]["symbols"], d["circuit"]["wires"], screen.groups(d)):
             if name in t:
@@ -157,6 +158,9 @@ def atlas_apply(commands: list[dict], note: str = "") -> str:
     """Change the design. Each command is {"do": name, ...arguments}. They run in order; if one fails nothing changes.
     Returns what each one made, and the rule findings that are open afterwards."""
     d = design()
+    from atlas.mech.room import KNOWS
+    # What the assistant says about a thing in a scan is a guess unless it says who knew it.
+    commands = [{"guess": True, **c} if AUTHOR != "you" and c.get("do") == "set_thing" and any(c.get(k) is not None for k in KNOWS) else c for c in commands]
     try:
         out = d.apply(commands, AUTHOR, note)
     except CommandError as e:
@@ -471,6 +475,7 @@ def atlas_motion(seconds: float | None = None, show: list[str] = [], release: bo
     name: what the thing does here, such as "Raise the bridge". Always give one to a movement the design is made for, once it works: the person gets it on the Simulation tab, to run themselves. Leave it out while you're still trying things.
     controls: up to 5 sliders for it, only what they'd want to try, in their words: [{"label": "How far it opens", "of": ["bend_a", "bend_b"]}, {"label": "How long it takes", "of": "time"}]. of is the joints in drive it turns together, or "time", "push", "throw" or "lift". It starts at what you simulated and stops at the joints' limits; most ends the slider sooner.
     show: up to 8 of a joint "elbow", "x(lid)", "y(lid)", "z(lid)", "speed(lid)", "tilt(lid)" or "spin(lid)", and of a circuit that runs along "I(M1)", "V(BATT)", "charge(BT1)", "told(A1, speed)" and so on; empty picks what moves most.
+    With a scanned room (atlas_room) it runs in there, from where place_in_room puts it, and x(chair), speed(chair) or tilt(chair) shows a thing in it that can be pushed.
     Change what is around it with set_surroundings, grip between materials with set_friction, and one part's friction, bounce, drag or magnet with set_physics. Surfaces grip harder until they slip. Gears have the play they are cut for, a motor's own gearbox only what wire_joint gives it, and batteries run down. Say which values are typical ones."""
     from atlas.draw.display import render_png
     from atlas.draw.scope import draw
@@ -485,6 +490,32 @@ def atlas_motion(seconds: float | None = None, show: list[str] = [], release: bo
         n = motion.save(here(), d.data, result, ask)
     render_png(draw(result, d.data["name"]), out, width=1400)
     return [Image(path=str(out)), "\n".join([*spice.words(result), *result["over"], *result["notes"], *programs.told(result), *_broken(result), *_kept(d, n), f"Picture: {out}"])]
+
+
+@tool
+def atlas_room(file: str = "", unit: str = "", up: str = "", smooth: float = 15, look: str = "") -> list:
+    """The real place round the design, from a phone's scan: a room with its floor, walls, furniture and stairs, that movements then run in. Without a file it lists and shows what is in the room now, with the numbers of the things in the picture.
+    file: a scan to bring in, which replaces the one before: .glb, .gltf, .obj, .ply, .stl or a .zip with one of them, a mesh as Polycam, Scaniverse and other scanning apps export it. unit (m, cm, mm, ft, in) and up (x, y, z, -x, -y, -z): only if the size or the way it lies is wrong. smooth: in mm, what lies this close to the floor or a wall is taken for it; less only for a very good scan.
+    look: a thing to see close up. A scan has no weight and no material. So after bringing one in, look at the things and their sizes and colours, name each with set_thing, and give its mass_kg, mass_between, material and why as guesses, first for what the design could touch. Say what the floor is with set_thing("floor", material=...).
+    Things built in or far heavier than the design get moves=False. Then show the person the list and ask them to correct it, above all what the result hangs on: weigh it, or pull it with a scale. What they tell you goes in with guess=False, and your guesses never replace it.
+    Ask for one length they can measure, such as a door, to check the scan's size, and correct it with place_in_room scale. place_in_room also says where the design stands; split_thing and join_things put right what the scan ran together or broke up."""
+    from atlas.draw import room_image
+    from atlas.mech import room
+    d, notes = design(), []
+    if file:
+        with _working("the scan"):
+            notes = room.bring(d, file, AUTHOR, unit, up, smooth)
+        d = design()
+    r = room.Room.of(d.data)
+    if r is None:
+        return ["There is no scanned room in this design. Give a file to bring one in. On an iPhone or Android phone, a free scanning app such as Scaniverse or Polycam makes one; it has to be exported as a mesh, best as GLB."]
+    if look:
+        from atlas.doc import get
+        get(r.things, look, "thing")
+    ends = room.wide(d)
+    out = _picture()
+    room_image.picture(r, out, ends, look)
+    return [Image(path=str(out)), "\n".join([*notes, *room.describe(r), "Left: from above, with places in mm. Middle and right: from two corners. The orange box is the design, its line the way its own x points.", f"Picture: {out}"])]
 
 
 @tool

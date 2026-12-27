@@ -40,16 +40,26 @@ def _ray(context, event):
     return vu.region_2d_to_origin_3d(r, rv, c), vu.region_2d_to_vector_3d(r, rv, c)
 
 
-def _broken_under(context, event) -> str | None:
-    """The piece under the mouse, or the part if it is one that has bent, while a simulation plays."""
+def _hit(context, event):
+    """What the mouse is on. The backs of a scanned room's walls can be seen through, so they don't count."""
     o, d = _ray(context, event)
-    hit, *_, ob, _ = context.scene.ray_cast(context.evaluated_depsgraph_get(), o if context.region_data.is_perspective else o - d * 5000, d)
-    return scene.tag(ob) if hit and "atlas_piece" in ob else None
+    o = o if context.region_data.is_perspective else o - d * 50000
+    for _ in range(40):
+        got = context.scene.ray_cast(context.evaluated_depsgraph_get(), o, d)
+        if not got[0] or "atlas_room" not in got[4] or got[2] @ d < 0:
+            break
+        o = got[1] + d * .01
+    return got
+
+
+def _broken_under(context, event) -> str | None:
+    """The piece or the thing in a scanned room under the mouse, or the part if it is one that has bent, while a simulation plays."""
+    hit, *_, ob, _ = _hit(context, event)
+    return scene.tag(ob) if hit and ("atlas_piece" in ob or "atlas_thing" in ob) else None
 
 
 def face_under(context, event) -> dict | None:
-    o, d = _ray(context, event)
-    hit, loc, _, index, ob, _ = context.scene.ray_cast(context.evaluated_depsgraph_get(), o - d * 5000 if not context.region_data.is_perspective else o, d)
+    hit, loc, _, index, ob, _ = _hit(context, event)
     if not hit or "atlas_id" not in ob:
         return None
     c = scene.model().components.get(ob["atlas_id"])

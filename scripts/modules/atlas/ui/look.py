@@ -12,7 +12,7 @@ from bpy.props import EnumProperty, StringProperty
 from mathutils import Matrix, Vector
 
 from .. import view
-from . import motion, scene
+from . import motion, room, scene
 from .state import S, VIEW_OF, view_of
 
 TAB = {"model": "Model", "schematic": "Schematic", "wiring": "Wiring", "board": "Board"}
@@ -33,6 +33,8 @@ def go(tags: list[str], what: str, then=lambda did: None):
     S.choose(t for t in tags if S.exists(t))
     if pieces := [t[9:] for t in S.selected if t.startswith("fragment:")]:
         return then(motion.visit(pieces[-1]))
+    if things := [t[6:] for t in S.selected if t.startswith("thing:")]:
+        return then(room.visit(things[-1]))
     if area_of(what):
         return then(_arrive(what))
     win.workspace = bpy.data.workspaces[TAB[what]]

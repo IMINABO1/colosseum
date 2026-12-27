@@ -36,7 +36,38 @@ def _scene(m: Model, data: dict, read, t: float | None):
     for name, piece in (read.more.get("pieces") or {}).items() if read else ():
         if name in read.more["frames"] and np.isfinite(T := read._pose(name)[k]).all():
             put(np.array(piece["v"]), np.array(piece["f"]), base(m.components[piece["of"]]), T)
-    return np.vstack(V), np.vstack(F), np.vstack(C), poses
+    both = n        # from this corner on, seen from either side: a scan has only one skin
+    if (r := _room(m, data, read, k)):
+        room, T, moved = r
+        rows = np.arange(len(room.f))
+        for x, own in moved.items():
+            mine = room.things[x].rows
+            put(room.v * 1000, room.f[mine], (0, 0, 0), own)
+            C[-1] = room.colour[mine] / 255
+            rows = np.setdiff1d(rows, mine)
+        put(room.v * 1000, room.f[rows], (0, 0, 0), T)
+        C[-1] = room.colour[rows] / 255
+    return np.vstack(V), np.vstack(F), np.vstack(C), poses, both
+
+
+def _room(m, data, read, k: int):
+    """The scanned room, where it is in mm, and where the things are that have been pushed."""
+    from ..mech.motion import _turn, in_room
+    from ..mech.room import Room
+    if read:
+        film = read.more.get("room")
+        if not film:
+            return None
+        moved = {}
+        for x, rows in film["things"].items():
+            moved[x] = np.eye(4)
+            moved[x][:3, :3], moved[x][:3, 3] = _turn(np.array(rows[k][3:])), rows[k][:3]
+        return Room.of(data), np.array(film["at"]), moved
+    if not (now := in_room(m, data)):
+        return None
+    T = now[1].copy()
+    T[:3, 3] *= 1000
+    return now[0], T, {}
 
 
 def _clipped(P, F, C):
@@ -73,7 +104,7 @@ def picture(design, on: str, at, facing, up=None, angle: float = 60, read=None, 
     if np.linalg.norm(right) < 1e-6:
         raise CommandError("up can't point the same way as facing")
     right /= np.linalg.norm(right)
-    V, F, C, poses = _scene(m, data, read, t)
+    V, F, C, poses, both = _scene(m, data, read, t)
     T = poses[on]
     if not np.isfinite(T).all():
         raise CommandError(f"{on} is in pieces at {t:g} s, so its camera is gone")
@@ -83,12 +114,14 @@ def picture(design, on: str, at, facing, up=None, angle: float = 60, read=None, 
     world = V[F]
     normal = np.cross(world[:, 1] - world[:, 0], world[:, 2] - world[:, 0])
     normal /= np.linalg.norm(normal, axis=1, keepdims=True) + 1e-12
+    away = (F[:, 0] >= both) & (np.einsum("ij,ij->i", normal, world[:, 0] - eye) > 0)
+    normal[away] *= -1
     light = np.array([-.35, -.55, .75])
     shade = .45 + .55 * np.clip(normal @ (light / np.linalg.norm(light)), 0, 1)
     yy, xx = np.mgrid[0:H, 0:W]
     rays = np.stack([(xx + .5 - W / 2) / f, -(yy + .5 - H / 2) / f, np.ones((H, W))], -1) @ axes
     img, depth = np.tile(np.array(SKY), (H, W, 1)), np.zeros((H, W))        # depth is -1 / distance, which is what is even across a flat face
-    ground = read.more.get("floor") if read else None
+    ground = read.more.get("floor") if read and not read.more.get("room") else None
     if ground:
         n = np.array(ground[:3])
         down = rays @ n

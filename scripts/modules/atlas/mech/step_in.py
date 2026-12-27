@@ -359,7 +359,7 @@ def bring(file, data: dict, name: str = "", only: list[str] | str = (), material
                       "features": [{"id": "solid", "type": "step", "solid": key, "file": path.name, "size": [round(v, 3) for v in size], "volume": round(volume, 3)},
                                    {"id": "hole", "type": "holes"}, {"id": "pin", "type": "holes", "of": "pins"}]}
         placed += [(pid, volume, at) for at in places]
-    total = sum(map(len, solids.values())) + sum(len(v) for k, v in data.get("solids", {}).items() if k not in solids)
+    total = sum(map(len, solids.values())) + sum(len(v) for k, v in data.get("solids", {}).items() if k not in solids and not k.startswith("room:"))
     if total > MOST:
         by = sorted(parts, key=lambda p: -len(solids[parts[p]["features"][0]["solid"]]))
         big = ", ".join(f"{p} ({len(solids[parts[p]['features'][0]['solid']]) / 1e6:.1f} MB)" for p in by[:5])

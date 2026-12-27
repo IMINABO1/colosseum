@@ -193,9 +193,9 @@ def delete_part(d: Design, name: str):
 
 
 def _forget_solids(d: Design):
-    """Drop the solids of imported parts that are gone. Undo and the versions still have them."""
+    """Drop the solids of imported parts, and the scan of a room, that are gone. Undo and the versions still have them."""
     if "solids" in d.data:
-        used = {f.get("solid") for p in d.data["parts"].values() for f in p.get("features", [])}
+        used = {f.get("solid") for p in d.data["parts"].values() for f in p.get("features", [])} | {(d.data.get("room") or {}).get("scan")}
         d.data["solids"] = {k: v for k, v in d.data["solids"].items() if k in used}
         if not d.data["solids"]:
             del d.data["solids"]

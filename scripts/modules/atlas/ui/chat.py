@@ -586,7 +586,7 @@ def plain(md: str) -> str:
 
 
 TOOLS = {"atlas_get": "Read the design", "atlas_apply": "Changed the design", "atlas_check": "Checked the rules", "atlas_render": "Looked at a drawing", "atlas_library": "Searched devices", "atlas_import": "Imported a part", "atlas_import_design": "Imported a design",
-         "atlas_commands": "Read the commands", "atlas_guide": "Read the guide", "atlas_solve": "Solved the circuit", "atlas_simulate": "Simulated over time", "atlas_motion": "Simulated how it moves", "atlas_frequency": "Tested the frequencies", "atlas_analyse": "Analysed the circuit", "atlas_measure": "Measured", "atlas_connectors": "Read connectors",
+         "atlas_commands": "Read the commands", "atlas_guide": "Read the guide", "atlas_solve": "Solved the circuit", "atlas_simulate": "Simulated over time", "atlas_motion": "Simulated how it moves", "atlas_room": "Looked at the room", "atlas_frequency": "Tested the frequencies", "atlas_analyse": "Analysed the circuit", "atlas_measure": "Measured", "atlas_connectors": "Read connectors",
          "atlas_undo": "Undid a change", "atlas_history": "Looked through the versions", "atlas_restore": "Went back to a version", "atlas_name_version": "Named a version", "atlas_rules": "Read the rules", "atlas_screen": "Looked at your screen", "atlas_show": "Changed what you see",
          "ToolSearch": "Got its tools ready", "Glob": "Looked for files", "Grep": "Searched the files", "Read": "Read a file", "Write": "Wrote a file", "Edit": "Edited a file",
          "atlas_look": "Moved your view", "Bash": "Ran a command", "PowerShell": "Ran a command", "WebSearch": "Searched the web", "WebFetch": "Read a web page", "compact": "Summed up the older messages",

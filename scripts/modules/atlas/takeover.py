@@ -98,6 +98,8 @@ def changes(a, b, path="") -> list[str]:
                 continue
             if at == "solids":
                 out.append("solids: imported shapes changed")
+            elif at == "room.scan":
+                out.append("room.scan: another scan")
             elif k not in b:
                 out.append(f"{at}: removed")
             elif k not in a:

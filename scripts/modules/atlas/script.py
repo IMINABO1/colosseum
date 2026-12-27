@@ -19,7 +19,7 @@ from .doc import EMPTY, RESERVED, CommandError, Design, check_id, fresh_id, get,
 from .expr import FUNCS
 
 WIDE = 112
-HIDDEN = ("rev", "solids", "code", "imported")      # imported solids are huge, and programs have a window of their own
+HIDDEN = ("rev", "solids", "code", "imported", "room")      # imported solids are huge, and programs and a scanned room have a place of their own
 HEAD = ("#: Change anything here and press Ctrl S. Names without quotes are dimensions, sizes are in mm.",
         "#: A mistake is shown and nothing is saved. Ctrl Z in the model takes a saved change back.")
 SECTIONS = {"dimensions": ("params",), "components": ("assembly", "components"), "joints": ("assembly", "joints"), "groups": ("assembly", "groups"),

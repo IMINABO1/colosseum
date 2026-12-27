@@ -17,8 +17,8 @@ from ..elec.library import fmt, in_words, parse_value
 from ..mech import motion, moves
 from ..mech.commands import _members
 from ..mech.model import MATERIALS
-from ..mech.surroundings import DEFAULT, MEDIA, PLACES, edits, fluid, surroundings
-from . import scene
+from ..mech.surroundings import DEFAULT, MEDIA, PLACES, SURFACES, edits, fluid, surroundings
+from . import room, scene
 from .edit3d import framing
 from .state import S, on_canvas, redraw, view_of, while_shown
 
@@ -280,6 +280,7 @@ def tick():
     if got is None:
         if _play["on"]:
             leave()
+        room.follow(None) if here() and scene.views_of(TAB) else room.leave()
         return
     if not _play["on"]:
         _play.update(on=True, clock=time.time())
@@ -308,6 +309,7 @@ def tick():
     part = (now - at[k]) / (at[n] - at[k]) if at[n] > at[k] else 0.0
     where = {c: _between(f[k], f[n], part) for c, f in got["frames"].items()}
     bends = {b["id"]: b for b in got.get("bends", ()) if b["t"] <= now}
+    room.follow(got, k, n, part)
     if now != _play.get("drawn"):
         _play["drawn"] = now
         for win in bpy.context.window_manager.windows:
@@ -725,7 +727,7 @@ class ATLAS_OT_surroundings(bpy.types.Operator):
     wind: FloatVectorProperty(name="Wind (m/s)", precision=2)
     latitude: FloatProperty(name="Latitude (°)", min=-90, max=90, precision=1, description="Sets the Earth's magnetic field. +Y is north")
     floor: BoolProperty(name="Floor")
-    floor_material: EnumProperty(name="Floor made of", items=_items(MATERIALS))
+    floor_material: EnumProperty(name="Floor made of", items=_items([*SURFACES, *MATERIALS]))
     tilt: FloatVectorProperty(name="Floor leans (°)", size=2, min=-80, max=80, precision=1)
 
     @classmethod
@@ -933,7 +935,7 @@ class ATLAS_PT_fragment(bpy.types.Panel):
         col.operator("atlas.watch", text="Go to it", icon="ZOOM_SELECTED", depress=_play["target"] == k).id = k
 
 
-CLASSES = [ATLAS_OT_scrub, ATLAS_OT_stop, ATLAS_PT_fragment, ATLAS_OT_light, ATLAS_OT_mouse, ATLAS_PT_playback, ATLAS_PT_pieces, ATLAS_OT_play, ATLAS_OT_rewind, ATLAS_OT_watch, ATLAS_OT_speed, ATLAS_MT_speed, ATLAS_OT_run_move, ATLAS_OT_forget_move, ATLAS_OT_move, ATLAS_OT_surroundings]
+CLASSES = [ATLAS_OT_scrub, ATLAS_OT_stop, ATLAS_PT_fragment, ATLAS_OT_light, ATLAS_OT_mouse, ATLAS_PT_playback, ATLAS_PT_pieces, *room.CLASSES, ATLAS_OT_play, ATLAS_OT_rewind, ATLAS_OT_watch, ATLAS_OT_speed, ATLAS_MT_speed, ATLAS_OT_run_move, ATLAS_OT_forget_move, ATLAS_OT_move, ATLAS_OT_surroundings]
 
 
 def register():

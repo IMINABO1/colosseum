@@ -439,6 +439,8 @@ class State:
         if kind in ("sketch", "option", "slider"):
             from .pad import exists
             return exists(kind, key)
+        if kind == "thing":
+            return key in (d.get("room") or {}).get("things", {})
         if kind == "fragment":
             from .motion import film
             return bool(got := film()) and key in got["pieces"]

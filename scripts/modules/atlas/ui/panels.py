@@ -69,6 +69,7 @@ class AtlasSettings(bpy.types.PropertyGroup):
     explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=_explode, description="Pull the assembly apart the way it really comes apart")
     play_speed: FloatProperty(name="Speed", description="1 is real speed, 0.1 is ten times slower, 4 is four times faster", default=1, min=.0005, max=1000, soft_min=.001, soft_max=100, precision=3, step=10)
     play_time: FloatProperty(name="Time", description="Drag to any moment. It pauses there", unit="NONE", precision=4, step=.1, get=motion.get_time, set=motion.set_time)
+    show_room: BoolProperty(name="Show the room", description="Show the scanned room on this tab. Hidden, it is still there for the simulation", default=True, update=motion.touched)
     play_bends: FloatProperty(name="Bends ×", description="Draw lasting bends this many times larger than they are, because most are too small to see", default=1, min=1, max=200, soft_max=50, precision=0, step=100, update=motion.touched)
     fragment_name: StringProperty(name="Name", description="What this piece is called, here and for the assistant", get=motion.get_name, set=motion.set_name)
     play_view: EnumProperty(name="View", items=motion.VIEWS, update=motion.review)
@@ -1110,6 +1111,7 @@ class ATLAS_MT_file(bpy.types.Menu):
         la.operator_context = "INVOKE_DEFAULT"
         la.operator("atlas.open", text="Open…", icon="FILE_FOLDER")
         la.operator("atlas.import_design", text="Import design…", icon="IMPORT")
+        la.operator("atlas.scan", text="Bring in a scanned room…", icon="HOME")
         la.menu("ATLAS_MT_examples", icon="ASSET_MANAGER")
         rec = [r for r in settings().get("recent", []) if Path(r).exists()]
         if rec:

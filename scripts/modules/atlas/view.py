@@ -84,6 +84,8 @@ def name(data, tag: str) -> str:
         part = data["assembly"]["components"][key]["part"]
         its = next((f", in the group {g}" for g, cs in groups(data).items() if key in cs), "")
         return f"component {key} ({data['parts'][part].get('title', part)}{its})"
+    if kind == "thing" and key in (things := (data.get("room") or {}).get("things", {})):
+        return f"{key}, a thing in the scanned room{f' of {kg:g} kg' if (kg := things[key].get('mass_kg')) else ''}"
     if kind == "symbol" and key in c["symbols"]:
         return f"symbol {key} ({c['symbols'][key]['type']})"
     if kind == "wire" and key in c["wires"]:
@@ -109,6 +111,8 @@ def find(data, what: str, view: str, fragments=None) -> str:
     if view == "model":
         if what in data["assembly"]["components"]:
             return f"component:{what}"
+        if what in (data.get("room") or {}).get("things", {}):
+            return f"thing:{what}"
         if what in (fragments or {}):
             return f"fragment:{fragments[what]}"
         if what in c["symbols"]:

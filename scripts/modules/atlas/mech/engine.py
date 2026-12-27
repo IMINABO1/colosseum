@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes as C
+import math
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -29,7 +30,7 @@ def _library():
     lib, at, i, d = C.CDLL(str(path)), C.c_void_p, C.c_int, C.c_double
     D, N = (np.ctypeslib.ndpointer(t, flags="C") for t in (np.float64, np.int32))
     for name, back, args in (("new", at, (d, d, d)), ("free", None, (at,)), ("pair", None, (at, i, i, d, d, d)), ("body", i, (at, d, D, D, i, N, N, D, d)), ("joint", i, (at, i, i, D, D, D, D, i)),
-                             ("motor", None, (at, i, i, d, d)), ("rotor", None, (at, i, i, d, d, d, d, d, d)), ("teeth", i, (at, i, i)), ("mesh", None, (at, i, D, D, D, i)), ("pushed", d, (at, i)), ("part", None, (at, i)), ("effort", None, (at, i, D)), ("state", None, (at, D)), ("velocity", None, (at, i, D)), ("step", None, (at, D, d)), ("contacts", i, (at, i, N, D)), ("met", i, (at, i, N))):
+                             ("ground", at, (i, D, i, N, N, d)), ("ground_free", None, (at,)), ("stand", i, (at, at, D)), ("rays", None, (at, i, i, D, D)), ("motor", None, (at, i, i, d, d)), ("rotor", None, (at, i, i, d, d, d, d, d, d)), ("teeth", i, (at, i, i)), ("mesh", None, (at, i, D, D, D, i)), ("pushed", d, (at, i)), ("part", None, (at, i)), ("effort", None, (at, i, D)), ("state", None, (at, D)), ("velocity", None, (at, i, D)), ("step", None, (at, D, d)), ("contacts", i, (at, i, N, D)), ("met", i, (at, i, N))):
         if (fn := getattr(lib, f"ap_{name}", None)) is None:
             raise EngineMissing(f"{path} is older than Atlas. Build Atlas again with build_atlas.bat.")
         fn.restype, fn.argtypes = back, args
@@ -38,6 +39,19 @@ def _library():
 
 def _d(v):
     return np.ascontiguousarray(v, np.float64)
+
+
+class Ground:
+    """Something fixed made of triangles, in metres, with one surface for each triangle. Worlds with the same unit can share it."""
+
+    def __init__(self, corners: np.ndarray, triangles: np.ndarray, surfaces: np.ndarray, unit: float):
+        self.lib, self.unit = _library(), unit
+        self.h = self.lib.ap_ground(len(corners), _d(corners) / unit, len(triangles), np.ascontiguousarray(triangles, np.int32), np.ascontiguousarray(surfaces, np.int32), .001)
+
+    def close(self):
+        if self.h:
+            self.lib.ap_ground_free(self.h)
+            self.h = None
 
 
 class World:
@@ -68,6 +82,19 @@ class World:
         points = np.vstack(hulls) / self.unit if hulls else np.zeros((1, 3))
         return self.lib.ap_body(self.h, mass, _d(inertia) / self.unit ** 2, self._pose(pose), len(hulls), np.array([len(x) for x in hulls] or [0], np.int32),
                                 np.array(surfaces or [0], np.int32), _d(points), .001)
+
+    def stand(self, ground: Ground, pose) -> int:
+        """Put the ground in. It has to be closed after the world."""
+        self.count += 1
+        return self.lib.ap_stand(self.h, ground.h, self._pose(pose))
+
+    def rays(self, first: int, start, ways: np.ndarray, reach: float) -> np.ndarray:
+        """How far it is along each of these directions to body first or one after it, or infinity past reach."""
+        start = np.asarray(start, float) / self.unit
+        ends = np.hstack([np.tile(start, (len(ways), 1)), start + np.asarray(ways, float) * reach / self.unit])
+        out = np.empty(len(ways))
+        self.lib.ap_rays(self.h, first, len(ways), _d(ends), out)
+        return np.where(out <= 1, out * reach, math.inf)
 
     def joint(self, a: int, b: int, in_a, in_b, ranges: list[tuple[float, float]]) -> int:
         """ranges: how far b may slide along x y z, then turn about them, from a."""

@@ -414,7 +414,7 @@ class Form:
 
 
 FORMS: dict[str, Form] = {}
-MENUS = ("Parts", "Assembly", "Tolerances", "Movement", "Strength", "Circuit", "Simulate the circuit", "Board", "Wires", "Programs and chips", "Rules and goals", "Library", "Notes and copies")
+MENUS = ("Parts", "Assembly", "Tolerances", "Movement", "Scanned room", "Strength", "Circuit", "Simulate the circuit", "Board", "Wires", "Programs and chips", "Rules and goals", "Library", "Notes and copies")
 
 
 def form(menu, do, title, help, /, *on, minor=False, **fields):
@@ -433,6 +433,7 @@ XY, UV = ("X", "Y"), ("Across", "Up")
 AT, TURN = Vec("mm", sums=True), Vec("°", sums=True)
 WAY = Vec("", free=False)
 MATERIAL, PROCESS = Words("material"), Words("process")
+SURFACE = Words("surface")
 COLOUR = Vec("0 to 1", ("Red", "Green", "Blue"))
 OP = Choice({"add": "Add to the part", "cut": "Cut away", "intersect": "Keep only what overlaps"})
 AXIS = Choice({"X": "X", "Y": "Y", "Z": "Z"})
@@ -560,8 +561,8 @@ form("Tolerances", "atlas_stack", "How far can a gap drift?", "As drawn, at wors
 # ---- movement
 
 form("Movement", "set_surroundings", "Surroundings", _NOW + ". The globe button shows what is set now.", place=("Place", Choice({"earth": "Earth", "moon": "Moon", "mars": "Mars", "space": "Space"})), temperature=("Temperature", Num("°C")), gravity=("Gravity", Num("m/s²")), medium=("Around it", Choice({k: k[0].upper() + k[1:] for k in ("air", "vacuum", "water", "seawater", "engine oil", "mars air")})), density=("Density", Num("kg/m³")), viscosity=("Viscosity", Num("Pa·s")),
-     wind=("Wind or current", Vec("m/s")), latitude=("Latitude", Num("°")), magnetic_ut=("Magnetic field", Vec("µT", ("East", "North", "Up"))), floor=("There is a floor", Maybe()), floor_material=("Floor of", MATERIAL), floor_tilt=("Floor leans", Vec("°", XY)), reset=("Start from an ordinary room", Switch()))
-form("Movement", "set_friction", "Friction between two materials", "0 is slippery and 1 grips hard. Leave it empty for the usual dry value.", a=("Material", MATERIAL), b=("On", MATERIAL), value=Field("Sliding", Num(), empty=None), rest=("At rest", Num(), "Until it slips. Empty is as much more as is typical"))
+     wind=("Wind or current", Vec("m/s")), latitude=("Latitude", Num("°")), magnetic_ut=("Magnetic field", Vec("µT", ("East", "North", "Up"))), floor=("There is a floor", Maybe()), floor_material=("Floor of", SURFACE), floor_tilt=("Floor leans", Vec("°", XY)), reset=("Start from an ordinary room", Switch()))
+form("Movement", "set_friction", "Friction between two materials", "0 is slippery and 1 grips hard. Leave it empty for the usual dry value.", a=("Material", SURFACE), b=("On", SURFACE), value=Field("Sliding", Num(), empty=None), rest=("At rest", Num(), "Until it slips. Empty is as much more as is typical"))
 form("Movement", "set_physics", "How one part behaves when it moves", _NOW + ".", "component", id=pick("component", "Part"), friction=("Grip", Num(), "While it slides"), rest_friction=("Grip at rest", Num(), "Until it slips. Empty is as much more as is typical"), bounce=("Bounce", Num(), "0 to 1"), drag=("Drag", Num(), "0.47 for a ball, 1.05 for a cube"), magnet=("Magnet", Vec("A·m²"), "Its strength and direction in the part's own axes"), reset=("Forget the rest", Switch()))
 form("Movement", "wire_joint", "Tie a joint to a motor, servo or switch", "Then the movement and the circuit run together.", "joint", "symbol", joint=pick("joint", "Joint"), part=pick("symbol", "Part of the circuit"), settings=VALUES("wired", "Settings", "A motor takes rpm and stall_nm; a servo at_1ms, at_2ms; both take play; a switch closes_above; a pot from, to; an encoder per_turn"))
 form("Movement", "unwire_joint", "Take a motor or switch off a joint", "", "joint", joint=pick("joint", "Joint"), part=pick("symbol", "Part of the circuit"))
@@ -576,6 +577,17 @@ form("Movement", "atlas_camera", "What would a camera see?", "From a lens fixed 
 form("Movement", "atlas_fragments", "List what broke off", "The pieces of the last movement simulation, with size and mass. Give new names to rename some.", rename=("New names", Table(Words("fragment"), Words(), ("Piece", "New name"))))
 form("Movement", "atlas_robot", "Export for robot simulators", "Files for ROS 2, Gazebo and MuJoCo, in the export folder.", what=picks("component", "Only these"), base=("The rest hangs from", Words("component")), held=("The base", Choice({True: "Stays still", False: "Can move"})), free=picks("joint", "Joints that let go"), geared=("Joints that follow another", Table(Words("joint"), List(), ("Joint", "Follows, times")), "Such as motor_spin, -0.25"),
      name=("Called", Words()), collision=("Shapes for touching", Choice({"pieces": "Pieces, exact", "rough": "Pieces, rough", "hull": "One hull", "none": "None"})))
+
+# ---- scanned room
+
+form("Scanned room", "atlas_room", "Bring in a scanned room", "A scan of a real place from a phone, for the design to move in. Without a file it shows the room that is there.", file=("Scan", Words(file=".glb;.gltf;.obj;.ply;.stl;.zip"), "A mesh from a scanning app, best as GLB"), unit=("Its unit", Choice({"m": "Metres", "cm": "Centimetres", "mm": "Millimetres", "ft": "Feet", "in": "Inches"}), "Only if the size comes out wrong"),
+     up=("Up in the file", Choice({"y": "Y", "z": "Z", "x": "X", "-y": "Y, upside down", "-z": "Z, upside down", "-x": "X, upside down"}), "Only if it lies on its side"), smooth=("As flat as", Num("mm"), "What lies this close to the floor or a wall is taken for it"), look=("Close up of", Words("thing")))
+form("Scanned room", "set_thing", "What a thing weighs and is made of", _NOW + ". A scan has only shape and colour. Once you say what a thing weighs, it can be pushed.", "thing", id=pick("room_part", "Thing"), name=("Call it", Words(), "Such as chair"), mass_kg=("Weight", Num("kg")), material=("Outside of", SURFACE), friction=("Grip", Num(), "While it slides. Empty is as its material"), rest_friction=("Grip at rest", Num(), "Until it slips"), bounce=("Bounce", Num(), "0 to 1"),
+     moves=("Can be pushed", Maybe()), mass_between=("It could weigh", Vec("kg", ("Least", "Most"))), guess=("Only a guess", Switch()), why=("How you know", Words()))
+form("Scanned room", "place_in_room", "Where the design stands", _NOW + ".", at=("At", Vec("mm", XY), "From the corner of the scan, along the walls"), turn=("Turned", Num("°"), "Counterclockwise from above"), on=("On", Words("on_thing"), "The floor, or a thing such as a table"), scale=("Size of the scan", Num("×"), "1.02 when 1020 mm in reality measures 1000 mm in it"))
+form("Scanned room", "split_thing", "Cut a thing in two", "When the scan has run two together, such as a lamp and the table under it.", "thing", id=pick("thing", "Thing"), height=("At this height", Num("mm"), "Above the floor"))
+form("Scanned room", "join_things", "Make one thing of several", "When the scan has one thing in pieces.", "thing", ids=picks("thing", "Things"), name=("Call it", Words()))
+form("Scanned room", "remove_room", "Take the room away", "The design then stands on an ordinary floor again.")
 
 # ---- strength
 
@@ -711,7 +723,7 @@ BUTTONS = {     # tool: the button that does the same
     "atlas_render": "atlas.frame", "atlas_sketch": "atlas.pad", "atlas_look": "atlas.look", "atlas_show": "atlas.hide", "atlas_undo": "atlas.undo", "atlas_history": "atlas.history", "atlas_restore": "atlas.version_restore", "atlas_name_version": "atlas.version_name",
     "atlas_apply": "atlas.form_run", "atlas_start": "atlas.form_run", "atlas_commands": "atlas.find", "atlas_guide": "atlas.find", "atlas_screen": "atlas.chat_picture"}
 THROUGH = {     # a command that only carries what a tool worked out: that tool's form
-    "store_harness": "atlas_harness", "add_step": "atlas_import"}
+    "store_harness": "atlas_harness", "add_step": "atlas_import", "store_room": "atlas_room"}
 INSIDE = {"atlas_insert": "insert_design"}      # a tool that is a command with a check after it
 
 
@@ -721,7 +733,7 @@ def everything():
     """Load all that adds commands, so that none is missed."""
     from . import code_tests, goals, harness, importers, reuse, rules  # noqa: F401
     from .elec import arrange, board, chips, place, programs, sourcing, spice  # noqa: F401
-    from .mech import commands, gears, loads, meshed, stack, surroundings, wired  # noqa: F401
+    from .mech import commands, gears, loads, meshed, room, stack, surroundings, wired  # noqa: F401
     rules.all_rules()
 
 
@@ -733,7 +745,7 @@ def _defaults(f: Form) -> dict:
 TOOL_DEFAULTS = {   # as in agent/server.py, which the window doesn't load; a test keeps them the same
     "atlas_advise": {"area": 100, "span": 200, "wall": 0}, "atlas_drawing": {"paper": "A4", "projection": "first"}, "atlas_measure": {"a": "*"}, "atlas_motion": {"lift": 0, "damage": True, "drops": 1, "land": "as it is", "circuit": True}, "atlas_camera": {"angle": 60, "run": 0},
     "atlas_robot": {"collision": "pieces"}, "atlas_stress": {"kind": "steady", "mesh": "normal", "gap": .05, "modes": 0, "show": "stress", "angle": "iso"}, "atlas_simulate": {"start": "off"}, "atlas_frequency": {"low": 10, "high": 1e6}, "atlas_faults": {"kinds": ["power", "wires", "motors"], "most": 24},
-    "atlas_read": {"run": 0}, "atlas_runs": {"wait": 0}, "atlas_measured": {"run": 0, "align": "best", "rising": True, "offset": 0, "scale": 1, "tries": 120}, "atlas_place": {"tries": 4, "seed": 0}, "atlas_harness": {"angle": "iso"}, "atlas_import": {"height": 0},
+    "atlas_read": {"run": 0}, "atlas_runs": {"wait": 0}, "atlas_measured": {"run": 0, "align": "best", "rising": True, "offset": 0, "scale": 1, "tries": 120}, "atlas_place": {"tries": 4, "seed": 0}, "atlas_harness": {"angle": "iso"}, "atlas_import": {"height": 0}, "atlas_room": {"smooth": 15},
     "atlas_notes": {"kind": "tried", "run": 0}, "atlas_search": {"most": 12}, "atlas_draft": {"action": "list"}, "atlas_tests": {"run": "changed"}}
 NEEDED = {"atlas_advise": ("aim",), "atlas_drawing": ("part",), "atlas_connectors": ("component",), "atlas_stack": ("a", "b"), "atlas_camera": ("on", "at", "facing"), "atlas_simulate": ("seconds",), "atlas_frequency": ("source",), "atlas_analyse": ("kind",), "atlas_faults": ("seconds",), "atlas_read": ("what",), "atlas_save_design": ("name", "does"), "atlas_search": ("search",)}
 
@@ -831,6 +843,11 @@ def _joined(x, depth) -> list[str]:
 
 # ---- what to suggest while typing
 
+def _surfaces() -> list[str]:
+    from .mech.surroundings import SURFACES
+    return list(SURFACES)
+
+
 def suggest(of: str, data: dict, state: dict, more: dict) -> list[str]:
     """Names that fit an input. state is the form so far; more has what only the window knows, such as the connectors of the parts as they are built."""
     c, asm, rules_ = data["circuit"], data["assembly"], data["rules"]
@@ -838,18 +855,19 @@ def suggest(of: str, data: dict, state: dict, more: dict) -> list[str]:
     part = parts.get(state.get("part") or state.get("name") or "", {})
     steps = part.get("features", [])
     words = lambda *w: list(w)
+    things = list((data.get("room") or {}).get("things", {}))
     charges = [f"charge({r})" for r, s in c["symbols"].items() if s["type"].startswith("BATTERY")]
     here = {
         "part": lambda: list(parts), "component": lambda: [*asm.get("groups", {}), *comps], "group": lambda: list(asm.get("groups", {})), "joint": lambda: list(joints), "symbol": lambda: list(c["symbols"]), "wire": lambda: [*c["wires"], *data["wiring"].get("harness", {}).get("bundles", {}), "*"],
         "bundle": lambda: list(data["wiring"].get("harness", {}).get("bundles", {})), "label": lambda: list(c["labels"]), "track": lambda: [*data["pcb"].get("tracks", {}), *data["pcb"].get("vias", {})], "dimension": lambda: list(data["params"]),
         "feature": lambda: [f["id"] for f in steps], "sketch": lambda: [f["id"] for f in steps if f["type"] == "sketch"], "tolerance": lambda: [*(f"={k}" for k in data["params"]), *parts, *(f"{k}.{f['id']}" for k, p in parts.items() for f in p.get("features", [])), *joints],
-        "material": lambda: list(more.get("materials", ())), "process": lambda: words("3D print", "laser cut", "CNC", "machined", "bought", "ISO 2768-f", "ISO 2768-m"), "bought": lambda: words("screw", "nut", "washer", "standoff", "cable_gland", "gland_nut", "arduino_uno", "pcb"), "thread": lambda: words("M2", "M2.5", "M3", "M4", "M5", "M6", "M8"), "edges": lambda: words("all", "|X", "|Y", "|Z", ">Z", "<Z", ">X", "<X", ">Y", "<Y"),
+        "material": lambda: list(more.get("materials", ())), "surface": lambda: [*_surfaces(), *more.get("materials", ())], "thing": lambda: things, "room_part": lambda: [*things, "floor", "walls"], "on_thing": lambda: ["floor", *things], "process": lambda: words("3D print", "laser cut", "CNC", "machined", "bought", "ISO 2768-f", "ISO 2768-m"), "bought": lambda: words("screw", "nut", "washer", "standoff", "cable_gland", "gland_nut", "arduino_uno", "pcb"), "thread": lambda: words("M2", "M2.5", "M3", "M4", "M5", "M6", "M8"), "edges": lambda: words("all", "|X", "|Y", "|Z", ">Z", "<Z", ">X", "<X", ">Y", "<Y"),
         "face": lambda: words(">Z", "<Z", ">X", "<X", ">Y", "<Y"), "place": lambda: [*more.get("connectors", ()), *(f"{k}.{s}" for k in comps for s in (">Z", "<Z", ">X", "<X", ">Y", "<Y"))], "own_connector": lambda: [k.partition(".")[2] for k in more.get("connectors", ()) if k.partition(".")[0] == state.get("component")],
         "colour": lambda: words("red", "black", "yellow", "green", "blue", "white", "orange", "brown", "purple", "grey"), "layer": lambda: ["top", *(f"in{i}" for i in range(1, (data["pcb"].get("layers") or 2) - 1)), "bottom"], "angle": lambda: words("iso", "back", "top", "front", "side", "under"),
         "assert": lambda: [a["id"] for a in rules_["asserts"]] if isinstance(rules_.get("asserts"), list) else list(rules_.get("asserts", {})), "fit": lambda: list(rules_.get("fits", {})), "goal": lambda: list(rules_.get("goals", {})), "code_test": lambda: list(rules_.get("tests", {})), "load_case": lambda: list(rules_.get("load_cases", {})),
         "own_device": lambda: list(c["devices"]), "chip": lambda: list(more.get("chips", ())), "limit": lambda: words("v_min", "v_max", "v_abs_max", "amps", "amps_max", "watts_max"), "code_file": lambda: [k for files in data.get("code", {}).values() if isinstance(files, dict) for k in files] or ["main.ino"],
         "stress_view": lambda: words("stress", "safety", "deflection", "mode 1"), "wired": lambda: words("rpm", "stall_nm", "mm_s", "stall_n", "reverse", "spin_up", "play", "at_1ms", "at_2ms", "s_per_60", "stall_amps", "closes_above", "closes_below", "from", "to", "per_turn", "per_mm"),
-        "signal": lambda: [*more.get("nets", ()), *c["symbols"], *(f"I({r})" for r in c["symbols"]), *charges], "motion": lambda: [*joints, *(f"{q}({k})" for k in comps for q in ("speed", "z", "tilt")), *more.get("nets", ()), *(f"I({r})" for r in c["symbols"]), *charges], "anything": lambda: [*comps, *c["symbols"], *joints]}
+        "signal": lambda: [*more.get("nets", ()), *c["symbols"], *(f"I({r})" for r in c["symbols"]), *charges], "motion": lambda: [*joints, *(f"{q}({k})" for k in [*comps, *things] for q in ("speed", "z", "tilt")), *more.get("nets", ()), *(f"I({r})" for r in c["symbols"]), *charges], "anything": lambda: [*comps, *c["symbols"], *joints]}
     if of == "prop":
         return more["props"](state.get("ref") or state.get("remember") or "") if "props" in more else []
     if of == "pin_name":

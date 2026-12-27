@@ -29,10 +29,12 @@ from .meshed import Teeth
 from .model import Model, _mat, material, material_name, triangles
 from .part import THREADS
 from .reacts import Look, Rule
+from .room import Room, Scene
 from .surroundings import GRIP, OTHER, Surroundings, fingerprint, surroundings
 
 FILE = "motion.json"
-KEPT = ("at", "frames", "pieces", "cracks", "floor", "drops_at", "follow", "captions", "loose", "bends", "bent")
+SKIMS = 45              # degrees from straight down. Sound that meets the floor flatter than this goes on instead of coming back.
+KEPT = ("at", "frames", "pieces", "cracks", "floor", "room", "drops_at", "follow", "captions", "loose", "bends", "bent")
 STORY = ("kind", "over", "notes", "events", "table")      # kept with the frames too, because the next circuit simulation takes the graphs' place
 LONGEST, FRAMES, POINTS = 60.0, 900, 1500
 MOST_FRAMES, MOST_PIECES = 5000, 30
@@ -442,6 +444,18 @@ def _drive(d, joints) -> dict:
     return out
 
 
+def _apart(m: Model) -> list[str]:
+    """Parts that no grounded part holds, and that aren't where their joints would have them."""
+    out = set()
+    for j in m.joints.values():
+        (a, at), (b, bt) = ((m.components[c], con) for c, con in j.ends[:2])
+        if j.type in ("rigid", "revolute", "ball") and not (a.placed or b.placed):
+            now = [_mat(c.loc * c.connector(con).loc)[:3, 3] for c, con in ((a, at), (b, bt))]
+            if abs(np.linalg.norm(now[1] - now[0]) - np.linalg.norm(_mat(m.transform(j))[:3, 3])) > 1:
+                out.add(b.id)
+    return sorted(out)
+
+
 def simulate(data: dict, params: dict, seconds: float | None = None, show=None, release: bool = False, lift: float = 0, drive: dict | None = None, push: list | None = None, throw: dict | None = None,
              limit: float = spice.PATIENCE, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, circuit: bool = True, inputs: dict | None = None, tell=None, jam: dict | None = None) -> dict:
     """seconds: how long, or None to go on until everything has settled.
@@ -468,6 +482,8 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
         raise CommandError(f"fix {in_words(sorted(wrong)[:4])} first, because the model isn't complete")
     if not m.components:
         raise CommandError("there is nothing in the assembly to move")
+    if apart := _apart(m):
+        raise CommandError(f"{in_words(apart[:4])} {'are' if len(apart) > 1 else 'is'} joined to other parts but not in place, because nothing they are joined to is grounded. Ground one of them, such as the chassis, and let go of it for this run (release)")
     release = bool(release or lift)
     drive, free = _drive(drive, m.joints), _parked(free, m.joints)
     asked = dict(release=release, lift=lift * 1000, push=push or [], throw=throw or {}, damage=bool(damage), drops=drops, land=land, free=free)
@@ -504,6 +520,8 @@ def _simulate(m, data, around, drive, asked, seconds, limit, tell, show, powered
             return run.result([show] if isinstance(show, str) else list(show or []))
         finally:
             run.world.close()
+            if run.scene:
+                run.scene.close()
             if run.circuit:
                 run.circuit.close()
     except EngineMissing as e:
@@ -605,8 +623,15 @@ class Run:
         self.pushes = [_push(p, self._part, seconds or LONGEST) for p in asked["push"]]
         self.tilt = _tilt(around.floor_tilt)
         ends = np.vstack([x.points @ x.R.T + x.p for x in members])
-        self.bottom, self.middle = float((ends @ self.tilt[:, 2]).min()), ends.mean(0)
+        room = Room.of(data) if around.floor else None
+        self.foot, self.middle = float((ends @ self.tilt[:, 2]).min()), ends.mean(0)
+        self.bottom = self.foot - (room.stands if room else 0)      # how high the floor is, and foot: what the design stands on
         self.size = float(np.median([np.ptp(np.vstack([x.points @ x.R.T + x.p for x in g]), 0).max() for g in self.damage.groups() if not any(x.held for x in g)] or [np.ptp(ends, 0).max()]))
+        self.scene = Scene(room, foot(ends, self.tilt), self.tilt, self.size / 2, self.surfaces, self.ground_face) if room else None
+        if self.scene:
+            self.scene.clear([h @ x.R.T + x.p + [0, 0, asked["lift"] / 1000] for x in members if not x.held for h in x.hulls], ends)
+        self.foreign = {FLOOR, *(self.scene.names if self.scene else ())}
+        self.own_faces = {faces[k] for k in m.components}
         self.t, self.log, self.epochs, self.starts = 0.0, [], [], [0.0]
         self.touches, self.met, self.events, self.rows, self.cracks = {}, set(), [], [], []
         self.shapes, self.touched, self.stopped, self.tired, self.bends, self.bent = {}, set(), "", None, [], {}
@@ -634,6 +659,8 @@ class Run:
         self.forces = Forces(self.bodies, outer, self.around, magnets, pushes, 1 / 2000, (self.tilt[:, 2], self.bottom) if self.around.floor else None)
         if self.world:
             self.world.close()
+        if was and self.scene:
+            self.scene.now(self.state)
         w = self.world = World(self.size / 2)
         self.hull_of = []
         for i, b in enumerate(self.bodies):
@@ -649,11 +676,14 @@ class Run:
                     who.append(x.id)
             self.hull_of.append(who)
             w.body(0 if b.fixed else self.forces.moved[i], b.inertia, _pose(b.axes, b.centre), hulls, on)
-        if self.around.floor:
+        self.floor_at = self.room_at = -1
+        if self.scene:
+            self.room_at = self.scene.enter(w, len(self.bodies))
+        if self.around.floor and not (self.scene and self.scene.drops):
             wide = 400 * self.size
             slab = np.array([[x, y, z] for x in (-wide, wide) for y in (-wide, wide) for z in (-wide / 4, 0)])
             middle = np.array([*np.mean([b.centre for b in self.bodies], 0)[:2], self.middle[2]])
-            w.body(0, np.ones(3), _pose(self.tilt, middle + self.tilt[:, 2] * (self.bottom - middle @ self.tilt[:, 2])), [slab], [self.ground_face])
+            self.floor_at = w.body(0, np.ones(3), _pose(self.tilt, middle + self.tilt[:, 2] * (self.bottom - middle @ self.tilt[:, 2])), [slab], [self.ground_face])
         for a, sa in enumerate(self.surfaces):
             for b, sb in enumerate(self.surfaces):
                 if a <= b:
@@ -692,8 +722,14 @@ class Run:
         if self.around.floor:
             down = rays @ self.tilt[:, 2]
             high = p @ self.tilt[:, 2] - self.bottom
-            if (down < -1e-6).any() and high > 0:
-                best = float((high / -down[down < -1e-6]).min())
+            if self.scene:
+                far = self.world.rays(len(self.bodies), p, rays, 30.0)
+                floor = np.abs(high + np.where(np.isfinite(far), far, 0) * down) < .001
+            else:
+                far = np.where((down < -1e-6) & (high > 0), high / np.maximum(-down, 1e-6), math.inf)
+                floor = np.ones(len(rays), bool)
+            far[floor & (down > -math.cos(math.radians(SKIMS)))] = math.inf
+            best = float(far.min())
         for x in self.damage.members.values():
             if x.of == but:
                 continue
@@ -722,6 +758,10 @@ class Run:
                 if len(hit):
                     best = min(best, float(hit.min()))
         return best
+
+    def _other(self, i: int, k: int) -> str:
+        """What a body that isn't one of ours is called. k: which of its triangles, for the room."""
+        return self.scene.called(i, k) if self.scene and i != self.floor_at else FLOOR
 
     def _end(self, c, R, p):
         """A joint's end on the piece of its part that it is still on, in that body's axes."""
@@ -773,9 +813,11 @@ class Run:
                 for x in free:
                     x.R, x.p = turn @ x.R, turn @ (x.p - middle) + middle
                 points = np.vstack([x.points @ x.R.T + x.p for x in free])
-            up = self.tilt[:, 2] * (self.bottom - (points @ self.tilt[:, 2]).min()) if n or any(land) else 0
+            up = self.tilt[:, 2] * (self.foot - (points @ self.tilt[:, 2]).min()) if n or any(land) else 0
             for x in free:
                 x.p = x.p + up + [0, 0, lift]
+        if n and self.scene:
+            self.scene.tidy()
         if n or lift or any(land):
             self.build()
         for k, v in self.asked["throw"].items():
@@ -829,17 +871,17 @@ class Run:
                 h.read(p, R)
             over = self._until(begun, last, quiet, slow)
             if not self.log or self.t - self.log[-1][0] >= .001 - 1e-9 or over or self.log[-1][1] != len(self.epochs) - 1:
-                self.log.append((self.t, len(self.epochs) - 1, p[:n].copy(), q[:n].copy(), v[:n].copy(), w[:n].copy(), [h.now for h in self.hinges]))
+                self.log.append((self.t, len(self.epochs) - 1, p[:n].copy(), q[:n].copy(), v[:n].copy(), w[:n].copy(), [h.now for h in self.hinges], self.scene.now(self.state) if self.scene else None))
             if over:
                 return True
             dt = usual
             pace = np.linalg.norm(v[:n], axis=1)
             if pace.max() * dt > .03 * self.size:
                 # So fast that it would sink into what it hits: take small steps when it is about to.
-                high = p[:n] @ self.tilt[:, 2] - self.bottom - self.reach if self.around.floor else np.zeros(n)
+                high = p[:n] @ self.tilt[:, 2] - self.bottom - self.reach if self.around.floor and not self.scene else np.zeros(n)
                 if (high < pace * dt * 2).any() or len(before):
                     dt = max(.03 * self.size / pace.max(), dt / 12)
-            elif self.seconds is None and not self.live and not before and self.around.floor and (p[:n] @ self.tilt[:, 2] - self.bottom - self.reach > pace * .02 + .02 * self.size).all() and n == 1:
+            elif self.seconds is None and not self.live and not before and self.around.floor and not self.scene and (p[:n] @ self.tilt[:, 2] - self.bottom - self.reach > pace * .02 + .02 * self.size).all() and n == 1:
                 dt = 1 / 500        # nothing but falling
             if self.seconds is not None:
                 dt = min(dt, max(begun + self.seconds - self.t, 1e-6))
@@ -867,20 +909,26 @@ class Run:
             self.forces.dt = dt
             f, t = self.forces.at_time(self.t - begun, p[:n], q[:n], v[:n], w[:n])
             if self.world.count > n:
-                f, t = np.vstack([f, np.zeros(3)]), np.vstack([t, np.zeros(3)])
+                more = np.zeros((self.world.count - n, 3))
+                t = np.vstack([t, more])
+                if self.scene:
+                    more[:len(self.scene.mass), 2] = -self.around.gravity * self.scene.mass
+                f = np.vstack([f, more])
             self.world.step(f, t, dt)
             who, at, way, much = self.world.contacts()
-            now = set(map(tuple, who[:, :2].tolist()))
+            who, at, way, much = (x[who[:, :2].min(1) < n] for x in (who, at, way, much))
+            names_ = self.scene.tags(who, self.room_at) if self.scene else np.zeros(len(who), int)
+            now = set(map(tuple, np.column_stack([who[:, :2], names_]).tolist()))
             if self.circuit:
-                part = lambda i, k: FLOOR if i == n else self.hull_of[i][k] if 0 <= k < len(self.hull_of[i]) else self.bodies[i].name
+                part = lambda i, k: self._other(i, k) if i >= n else self.hull_of[i][k] if 0 <= k < len(self.hull_of[i]) else self.bodies[i].name
                 self.touching = {(part(a, x), part(b, y)) for a, b, x, y in who.tolist()}
             if len(who):
                 a, b = who[:, 0], who[:, 1]
                 closing = -np.einsum("ni,ni->n", v[a] + np.cross(w[a], at - p[a]) - v[b] - np.cross(w[b], at - p[b]), way)
-                name = lambda i: FLOOR if i == n else self.bodies[i].name
                 for pair in now - before:
-                    names = tuple(sorted(map(name, pair)))
-                    speed = float(closing[(a == pair[0]) & (b == pair[1])].max())
+                    mine = np.flatnonzero((a == pair[0]) & (b == pair[1]) & (names_ == pair[2]))
+                    names = tuple(sorted(self._other(i, int(k)) if i >= n else self.bodies[i].name for i, k in zip(pair, who[mine[0], 2:])))
+                    speed = float(closing[mine].max())
                     if speed > .05:
                         last = self.t
                     if names not in self.touches:
@@ -900,7 +948,7 @@ class Run:
                 self.turned = _turn(self.state[1])
                 self.circuit.follow(dt)
             steps += 1
-            moving = [i for i, b in enumerate(self.bodies) if not b.fixed]
+            moving = [i for i, b in enumerate(self.bodies) if not b.fixed] + (list(range(n, n + len(self.scene.mass))) if self.scene else [])
             still = not moving or np.linalg.norm(self.state[2][moving], axis=1).max() < .02 and np.linalg.norm(self.state[3][moving], axis=1).max() < .3
             quiet = quiet + dt if still else 0.0
             slow = slow + dt if not moving or np.linalg.norm(self.state[2][moving], axis=1).max() < .15 else 0.0
@@ -945,15 +993,17 @@ class Run:
         for (a, b), rows in sorted(pairs.items(), key=lambda r: -closing[r[1]].max()):
             share = much[rows] / much[rows].sum()
             speed = float(share @ closing[rows])
-            key = tuple(sorted(tuple(x.id for x in self.bodies[i].members) if i < n else (FLOOR,) for i in (a, b)))
-            if speed < .3 * self.damage.fastest.get(key, 0) or all(i == n or self.bodies[i].fixed for i in (a, b)):
+            other = next(((i, int(who[rows[0], side])) for i, side in ((a, 2), (b, 3)) if i >= n), None)
+            hit = self._other(*other) if other else None
+            key = tuple(sorted(tuple(x.id for x in self.bodies[i].members) if i < n else (hit,) for i in (a, b)))
+            if speed < .3 * self.damage.fastest.get(key, 0) or all(i >= n or self.bodies[i].fixed for i in (a, b)):
                 continue
             self.damage.fastest[key] = max(speed, self.damage.fastest.get(key, 0))
             if not ready:
                 self.was, ready = self._bring(self.state), True
             sides = []
             for i, sign, side in ((a, 1, 2), (b, -1, 3)):
-                if i == n:
+                if i >= n:
                     continue
                 hulls = self.hull_of[i]
                 hits = [Hit(hulls[who[k, side]] if 0 <= who[k, side] < len(hulls) else hulls[0], at[k], sign * way[k], float(s)) for k, s in zip(rows, share)]
@@ -963,8 +1013,8 @@ class Run:
                 return False
             before = dict(self.damage.members)
             split = {k: None if x.split is None else x.split.copy() for k, x in before.items()}
-            events, again, _ = self.damage.hit(sides, self.floor if n in (a, b) else None, speed, self.t)
-            hit = FLOOR if n in (a, b) else None
+            made_of, yields = (self.scene.meets(*other, self.around.temperature) if hit != FLOOR else (self.floor, 0.0)) if other else (None, 0.0)
+            events, again, _ = self.damage.hit(sides, made_of, speed, self.t, yields)
             for e in events:
                 part = before[e.who].of if e.who in before else e.who
                 others = sorted({x.of for i in (a, b) if i < n for x in self.bodies[i].members[:1]} - {part})
@@ -1018,7 +1068,7 @@ class Run:
             over, notes, powered = over + more, notes + said, {"signals": self.circuit.signals(), **({"told": told} if told else {})}
         out = {"kind": "motion", "title": "how it moves", "seconds": float(ts[-1]), "drive": self.drive, "show": show, **self.asked, "x": {"log": False, "low": 0.0, "high": float(ts[-1]), "unit": "s"},
                "traces": traces, "over": over, "notes": notes, "events": self.events, "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "joints": probe.joints(pick), "pieces": self.shapes, "cracks": self.cracks,
-               "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions(), **self._bent_shapes(), **powered}
+               "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "room": self.scene.film(self.log, pick) if self.scene else None, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions(), **self._bent_shapes(), **powered}
         if self.asked["drops"] > 1:
             out["table"] = [["Drop", "Lands on", "What happened"], *([str(i + 1), _landing(r["land"]), _what(r["events"]) or "nothing"] for i, r in enumerate(self.rows))]
         return out
@@ -1084,6 +1134,29 @@ def _onto(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         return 2 * np.outer(side, side) - np.eye(3)
     K = np.array([[0, -x[2], x[1]], [x[2], 0, -x[0]], [-x[1], x[0], 0]])
     return np.eye(3) + K + K @ K / (1 + c)
+
+
+def foot(ends: np.ndarray, tilt: np.ndarray) -> np.ndarray:
+    """The middle of what a design stands on, from all its outermost points, in m."""
+    up = tilt[:, 2]
+    middle = np.array([*(ends[:, :2].min(0) + ends[:, :2].max(0)) / 2, ends[:, 2].min()])
+    return middle + up * ((ends @ up).min() - middle @ up)
+
+
+def ends_of(m: Model) -> np.ndarray:
+    """The outermost points of everything as it is put together, in m."""
+    spots = [(solid_of(c).points, _mat(c.loc)) for c in m.components.values()]
+    return np.vstack([p @ T[:3, :3].T + T[:3, 3] / 1000 for p, T in spots]) if spots else np.zeros((1, 3))
+
+
+def in_room(m: Model, data: dict) -> tuple[Room, np.ndarray] | None:
+    """The scanned room and where it is round the design before anything moves, from the room's axes to the design's, in m."""
+    around = surroundings(data)
+    room = Room.of(data) if around.floor else None
+    if room is None:
+        return None
+    tilt = _tilt(around.floor_tilt)
+    return room, room.matrix(foot(ends_of(m), tilt), tilt)
 
 
 def _nobody(c, body_of):
@@ -1235,6 +1308,8 @@ class _Probe:
             if h.id == text:
                 return (text, "m", self.J[:, k]) if h.slides else (text, "°", np.degrees(self.J[:, k]))
         what, _, c = text.rstrip(")").partition("(")
+        if what in UNITS and self.run.scene and c in self.run.scene.moving and c not in self.run.m.components:
+            return text, UNITS[what], self.run.scene.trace(self.run.log, what, c)
         if what not in UNITS or not c:
             if self.run.circuit:
                 return self.run.circuit.named(text)
@@ -1363,7 +1438,7 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
             if fixed or jointed & set(mine) or b in asked["throw"] or _is_ball(solid_of(run.m.components[b]).points):
                 continue
             lean = probe.tilt(b)
-            if lean[-1] > 45 and any({b, FLOOR} == set(k) for k in touches):
+            if lean[-1] > 45 and any(b in k and run.foreign & set(k) for k in touches):
                 if asked["lift"]:
                     notes.append(f"{b} doesn't land the way it started: it ends up turned {lean[-1]:.0f}°.")
                 else:
@@ -1372,8 +1447,8 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
         if (h.plan or h.rule or h.most is not None) and not h.powered and abs(h.late) > (.002 if h.slides else math.radians(3)):
             short = fmt(abs(h.late), "m") if h.slides else f"{math.degrees(abs(h.late)):.0f}°"
             who, *_ = run.world.contacts()
-            name = lambda i: FLOOR if i == len(run.bodies) else run.bodies[i].name
-            against = sorted({name(x) for pair in who[:, :2].tolist() for x in pair if {h.a, h.b} & set(pair) and x not in (h.a, h.b)})
+            name = lambda i, k: run._other(i, k) if i >= len(run.bodies) else run.bodies[i].name
+            against = sorted({name(x, k) for a, b, i, j in who.tolist() for x, k in ((a, i), (b, j)) if {h.a, h.b} & {a, b} and x not in (h.a, h.b)})
             weak = f"{h.most:g} {'N' if h.slides else 'N·m'} is too weak" if h.most is not None else "something holds it"
             over.append(f"The motor on {h.id} is {short} away from where it should be at the end: {weak}{f', or {in_words(against)} is in the way' if against else ''}.")
         if h.rule and h.most is None and h.rule.way in ("follow", "speed"):
@@ -1382,7 +1457,7 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
             notes.append(f"{h.id} has no motor strength, so it moved as if nothing could stop it. Set {'force_n' if h.slides else 'torque_nm'}.")
     hits = sorted((t, *names, s) for names, (t, s) in touches.items() if s > .05 and t > .002 and not any("~" in k for k in names))
     for t, a, b, s in hits[:4]:
-        a, b = (b, a) if a == FLOOR else (a, b)
+        a, b = (b, a) if a in run.foreign else (a, b)
         notes.insert(0 if asked["drops"] == 1 and t == hits[0][0] else len(notes), f"{a} hits {b} at {fmt(s, 'm/s')} after {fmt(t, 's')}.")
     still = [b.name for i, b in enumerate(run.bodies) if not b.fixed and np.linalg.norm(run.state[2][i]) > .02 and "~" not in b.name]
     if still and asked["drops"] == 1:
@@ -1391,9 +1466,16 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
         over.insert(0, run.stopped)
     elif run.tired is not None:
         over.append(f"Hits after {fmt(run.tired, 's')} weren't looked into for damage, because that was taking too long.")
+    if run.m.data.get("room") and not run.scene:
+        notes.append("The scanned room is left out, because the surroundings have no floor.")
+    if run.scene:
+        if "floor_material" not in run.m.data["surroundings"]:
+            notes.append(f"Nobody said what the floor is made of, so it was taken for {around.floor_material}.")
+        for x, y in zip((over, notes), run.scene.story(run.log, run.touches, probe.part(run.main())[1] if run.main() else None, run.main())):
+            x += y
     notes.append(f"Around it: {around.words()}.")
     pairs = []
-    for a, b in sorted(run.met)[:4]:
+    for a, b in sorted(p for p in run.met if run.own_faces & set(p))[:4]:
         (ma, fa, _, ra), (mb, fb, _, rb) = a, b = run.surfaces[a], run.surfaces[b]
         usual = fa is fb is ra is rb is None and "|".join(sorted((ma, mb))) not in around.pairs
         slides, _, rest = _meet(a, b, around)

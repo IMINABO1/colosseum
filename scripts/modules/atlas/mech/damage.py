@@ -308,23 +308,23 @@ class Damage:
 
     # ---- one hit
 
-    def hit(self, sides: list[tuple[list[Member], bool, list[Hit]]], floor: Matter | None, speed: float, t: float) -> tuple[list[Event], float, float]:
-        """sides: each body in it. Returns what happened, whether the parts have to be put together anew, and the peak force."""
+    def hit(self, sides: list[tuple[list[Member], bool, list[Hit]]], floor: Matter | None, speed: float, t: float, yields: float = 0.0) -> tuple[list[Event], float, float]:
+        """sides: each body in it. floor: what the other side is made of when it isn't one of ours, and yields: 1 / its mass in kg if it can be pushed away. Returns what happened, whether the parts have to be put together anew, and the peak force."""
         out, top = [], 0.0
         for _ in range(4):
-            events, again, force = self._once(sides, floor, speed, t)
+            events, again, force = self._once(sides, floor, speed, t, yields)
             out, top = out + events, max(top, force)
             if again or not any(e.what == "chips" for e in events):     # a chip leaves the rest of the hit to what is behind it
                 break
         return out, again, top
 
-    def _once(self, sides, floor, speed, t) -> tuple[list[Event], bool, float]:
+    def _once(self, sides, floor, speed, t, yields=0.0) -> tuple[list[Event], bool, float]:
         softest = min([self.members[h.member].matter.yields for _, _, hits in sides for h in hits] + ([floor.yields] if floor else []))
         shares = [h.share for h in sides[0][2]]
         force, radius, loads = 0.0, 1.0, []
         for turn in range(2):
             loads = [Loads(g, self.links, hits, fixed, radius) for g, fixed, hits in sides]
-            give = sum(x.give for x in loads)
+            give = sum(x.give for x in loads) + yields
             if give <= 0:
                 return [], False, 0.0
             soft = sum(x.bent for x in loads)       # mm/N

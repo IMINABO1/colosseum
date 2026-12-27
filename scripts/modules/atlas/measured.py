@@ -1132,7 +1132,7 @@ def _target(design, name: str) -> tuple[float | None, object]:
     """What a name such as R1.ohms or elbow.friction stands for: its value now, and a function that makes the command to change it."""
     data = design.data
     if m := re.fullmatch(r"(rest_)?friction\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)", name):
-        from .mech.commands import _material
+        from .mech.surroundings import _material
         from .mech.surroundings import surroundings
         around, a, b = surroundings(data), _material(m[2]), _material(m[3])
         slides, rest = around.grip(a, b), around.rest(a, b)

@@ -10,6 +10,7 @@
 #include <set>
 #include <vector>
 
+#include "BulletCollision/CollisionDispatch/btInternalEdgeUtility.h"
 #include "btBulletDynamicsCommon.h"
 
 #ifdef _WIN32
@@ -171,6 +172,15 @@ class Teeth : public btTypedConstraint {
   btScalar getParam(int, int) const override { return 0; }
 };
 
+/* Something fixed made of triangles, such as a scanned room, each with its own surface. It outlives the worlds it is in. */
+struct Ground {
+  std::vector<btScalar> corners;
+  std::vector<int> triangles, surfaces;
+  std::unique_ptr<btTriangleIndexVertexArray> mesh;
+  std::unique_ptr<btBvhTriangleMeshShape> shape;
+  btTriangleInfoMap edges;
+};
+
 struct World {
   btDefaultCollisionConfiguration config;
   btCollisionDispatcher dispatcher{&config};
@@ -208,11 +218,21 @@ void RotorSolver::convertContacts(btPersistentManifold **manifolds, int count, c
   btSequentialImpulseConstraintSolver::convertContacts(manifolds, count, info);
 }
 
-static bool contact_added(btManifoldPoint &point,
-                          const btCollisionObjectWrapper *a, int, int,
-                          const btCollisionObjectWrapper *b, int, int)
+static int surface_of(const btCollisionObjectWrapper *side, int triangle)
 {
-  int i = a->getCollisionShape()->getUserIndex(), k = b->getCollisionShape()->getUserIndex();
+  const Ground *ground = static_cast<const Ground *>(side->getCollisionObject()->getUserPointer());
+  return ground ? ground->surfaces[triangle] : side->getCollisionShape()->getUserIndex();
+}
+
+static bool contact_added(btManifoldPoint &point,
+                          const btCollisionObjectWrapper *a, int part_a, int in_a,
+                          const btCollisionObjectWrapper *b, int part_b, int in_b)
+{
+  /* Without this a wheel would trip over the seams between triangles that lie in one plane. Bullet always has the triangle second. */
+  if (b->getCollisionObject()->getUserPointer()) {
+    btAdjustInternalEdgeContacts(point, b, a, part_b, in_b, BT_TRIANGLE_CONCAVE_DOUBLE_SIDED);
+  }
+  int i = surface_of(a, in_a), k = surface_of(b, in_b);
   if (stepping) {
     stepping->met.insert({btMin(i, k), btMax(i, k)});
     auto hit = stepping->pairs.find({btMin(i, k), btMax(i, k)});
@@ -300,6 +320,53 @@ API int ap_body(World *w, double mass, const double *inertia, const double *at, 
     w->shapes.push_back(std::move(hull));
   }
   return add_body(w, all, mass, btVector3(inertia[0], inertia[1], inertia[2]), pose(at));
+}
+
+/* corners: x y z each. triangles: three corners each, with one surface for each triangle. */
+API Ground *ap_ground(int corners, const double *at, int triangles, const int *of, const int *surfaces, double margin)
+{
+  Ground *g = new Ground();
+  g->corners.assign(at, at + 3 * size_t(corners));
+  g->triangles.assign(of, of + 3 * size_t(triangles));
+  g->surfaces.assign(surfaces, surfaces + triangles);
+  g->mesh = std::make_unique<btTriangleIndexVertexArray>(triangles, g->triangles.data(), int(3 * sizeof(int)), corners, g->corners.data(), int(3 * sizeof(btScalar)));
+  g->shape = std::make_unique<btBvhTriangleMeshShape>(g->mesh.get(), true);
+  g->shape->setMargin(margin);
+  btGenerateInternalEdgeInfo(g->shape.get(), &g->edges);
+  return g;
+}
+
+/* Only once no world has it any more. */
+API void ap_ground_free(Ground *g)
+{
+  delete g;
+}
+
+API int ap_stand(World *w, Ground *g, const double *at)
+{
+  const int body = add_body(w, g->shape.get(), 0, btVector3(0, 0, 0), pose(at));
+  w->bodies[body]->setUserPointer(g);
+  return body;
+}
+
+/* How far along each ray, from 0 to 1, the first thing is that belongs to body first or a later one; 2 when there is nothing. A ray is its start and its end. */
+API void ap_rays(World *w, int first, int rays, const double *ends, double *out)
+{
+  for (int i = 0; i < rays; i++, ends += 6) {
+    const btVector3 from(ends[0], ends[1], ends[2]), to(ends[3], ends[4], ends[5]);
+    btTransform a(btQuaternion::getIdentity(), from), b(btQuaternion::getIdentity(), to);
+    btCollisionWorld::ClosestRayResultCallback hit(from, to);
+    for (size_t k = size_t(first); k < w->bodies.size(); k++) {
+      btRigidBody *body = w->bodies[k].get();
+      btVector3 low, high, normal;
+      btScalar part = hit.m_closestHitFraction;
+      body->getAabb(low, high);
+      if (btRayAabb(from, to, low, high, part, normal)) {
+        btCollisionWorld::rayTestSingle(a, b, body, body->getCollisionShape(), body->getWorldTransform(), hit);
+      }
+    }
+    out[i] = hit.hasHit() ? hit.m_closestHitFraction : 2;
+  }
 }
 
 /* low and high hold three slides, then three turns. low > high leaves that one free, equal locks it. */

@@ -39,6 +39,11 @@ class Matter:
 def matter(name: str, celsius: float = ROOM) -> Matter:
     """A plastic gets brittle in the cold, and loses its strength as it nears the point where it goes soft."""
     known = material_name(name)
+    if known is None:
+        from .surroundings import SURFACES
+        if name in SURFACES:
+            *_, E, strong = SURFACES[name]
+            return Matter(name, E, .3, strong, .02, 2.0, False)
     E, nu, stretch, tears, soft = TABLE.get(known, OTHER)
     strong = MATERIALS[known][1] if known else 40.0
     if soft is not None:

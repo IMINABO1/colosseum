@@ -26,6 +26,11 @@ MEDIA = {  # density kg/m³, viscosity Pa·s
 GRIP = {"PETG": (.30, .4, 1.12), "PLA": (.30, .4, 1.12), "ABS": (.40, .4, 1.12), "nylon": (.25, .5, 1.1), "polycarbonate": (.35, .5, 1.15), "acrylic": (.50, .45, 1.15), "aluminium 6061": (.45, .4, 1.3),
         "steel": (.45, .5, 1.3), "steel A2": (.45, .5, 1.3), "titanium": (.38, .5, 1.2), "brass": (.44, .4, 1.15), "plywood": (.35, .4, 1.4), "FR4": (.30, .4, 1.15), "rubber": (.80, .7, 1.25)}
 OTHER = (.35, .4, 1.15)
+# What floors, walls and furniture are made of besides those, the same way: usual figures for dry, clean surfaces, not measured ones.
+# Then how stiff it is and how much it takes before it gives, in MPa, for how hard a hit on it is.
+SURFACES = {"wooden floor": (.35, .4, 1.4, 10000, 45), "laminate": (.28, .4, 1.3, 3000, 60), "tiles": (.45, .5, 1.2, 60000, 200), "vinyl": (.50, .35, 1.2, 50, 10), "concrete": (.60, .4, 1.25, 30000, 30), "carpet": (.55, .1, 1.3, 1, 1),
+            "plaster": (.50, .4, 1.2, 4000, 8), "glass": (.40, .5, 1.3, 70000, 500), "fabric": (.45, .1, 1.3, 1, 1), "leather": (.45, .3, 1.3, 20, 10), "cardboard": (.40, .2, 1.3, 100, 3), "paper": (.35, .2, 1.3, 500, 5)}
+GRIP |= {k: v[:3] for k, v in SURFACES.items()}
 DEFAULT = {"place": "earth", "latitude": 45.0, "wind": [0.0, 0.0, 0.0], "floor": True, "floor_material": "plywood", "floor_tilt": [0.0, 0.0], "friction": {}, "temperature": 20.0}
 
 
@@ -96,7 +101,7 @@ def fluid(medium: str, celsius: float) -> tuple[float, float]:
 
 def fingerprint(data: dict) -> str:
     """Changes whenever something that could change how the assembly moves does."""
-    core = {k: data.get(k) for k in ("params", "parts", "assembly", "surroundings")}
+    core = {k: data.get(k) for k in ("params", "parts", "assembly", "surroundings", *(["room"] if data.get("room") else []))}
     core["assembly"] = {k: v for k, v in core["assembly"].items() if k != "groups"}
     if any(j.get("wired") for j in core["assembly"]["joints"].values()) or any(c.get("carries") for c in core["assembly"]["components"].values()):
         core.update(circuit=data["circuit"], code=data.get("code"))
@@ -113,8 +118,9 @@ def _choice(value, table, what) -> str:
 
 
 def _material(name) -> str:
-    from .commands import _material as known
-    return known(name)
+    """A material, or one of the surfaces that only rooms have."""
+    from .room import _surface
+    return _surface(name)
 
 
 @command

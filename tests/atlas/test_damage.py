@@ -312,7 +312,7 @@ def test_a_snap_fit_comes_apart_and_glue_does_not():
     for holds, gone in ((5, True), (None, False)):
         d = make(box("a", 30, 30, 20), {"do": "add_feature", "part": "a", "feature": {"id": "c", "type": "connector", "name": "top", "origin": [0, 0, 20], "z": [0, 0, 1]}},
                  box("b", 30, 30, 20), {"do": "add_feature", "part": "b", "feature": {"id": "c", "type": "connector", "name": "low", "origin": [0, 0, 0], "z": [0, 0, -1]}},
-                 put("a"), put("b"), {"do": "add_joint", "id": "snap", "a": "a.top", "b": "b.low", **({"holds_n": holds} if holds else {})}, around(floor_material="steel"))
+                 put("a", ground=True), put("b"), {"do": "add_joint", "id": "snap", "a": "a.top", "b": "b.low", **({"holds_n": holds} if holds else {})}, around(floor_material="steel"))
         r = simulate(d.data, d.params, lift=500)
         assert bool(what(r, "comes off")) == gone, r["events"]
 
