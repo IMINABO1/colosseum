@@ -9,7 +9,7 @@ from .doc import CommandError, Design, check_id, command, get
 from .expr import ExprError, call_names, evaluate
 from .rules import ERROR, WARNING, Finding
 
-CALLS = ("lowest", "highest", "average", "start", "end", "at", "first")
+CALLS = ("lowest", "highest", "average", "start", "end", "at", "first", "hits")
 SEEN = "goals.json"
 
 
@@ -22,6 +22,7 @@ def add_goal(d: Design, id: str, expect: str, why: str = "", run: int = 0):
     """Say what a simulation has to show, such as "end('gap(t1_body, t2_body)') < 0.5". It is judged on a run that already exists, the last one unless you give its number,
     and again each time the same simulation (or the movement with that name) is run. atlas_check says when it isn't met, or when the design has changed since.
     Each call takes a quantity in quotes, written as in atlas_read: lowest(q), highest(q), average(q), all three also as lowest(q, from, to); start(q), end(q), at(3.2, q), and first(q, level) for when it first passes a level.
+    hits('crate') is how hard anything hits that during a movement, in m/s, and 0 if nothing does; hits('crate', 'bumper') only those two, and hits() whatever is in a scanned room except the floor.
     Lengths are in mm, angles in degrees, time in s, and the rest in V, A, W, Hz, m/s. Several can be combined: "highest('V(OUT)', 0.01, 0.1) < 5.25 and first('V(OUT)', 3) < 0.004"."""
     if d.root is None:
         raise CommandError("a goal needs a design that is saved")
@@ -50,13 +51,14 @@ def remove_goal(d: Design, id: str):
         del d.data["rules"]["goals"]
 
 
-def judge(root, n: int, expect: str, params: dict, only_try: bool = False) -> tuple[bool | None, str]:
+def judge(root, n: int, expect: str, params: dict, only_try: bool = False, found: dict | None = None) -> tuple[bool | None, str]:
     """Whether a run does what is expected, or None if that can't be told, and what was measured.
-    only_try finds out just whether it can be told, because measuring can take longer than a design may be locked."""
-    said = []
+    only_try finds out just whether it can be told, because measuring can take longer than a design may be locked. found is given each number that was measured, with its unit."""
+    said, found = [], {} if found is None else found
 
     def noted(what, q, value, unit):
         said.append(f"{what} {q} is {runs.say(value, unit)}")
+        found[f"{what} {q}"] = value, unit
         return value
 
     def edge(which, word):
@@ -64,6 +66,7 @@ def judge(root, n: int, expect: str, params: dict, only_try: bool = False) -> tu
             line = got.line(q)
             v, when = getattr(line, which)(a, b)
             said.append(f"the {word} {q} is {runs.say(v, line.unit)}, at {runs.say(when, along)}")
+            found[f"the {word} {q}"] = v, line.unit
             return v
         return read
 
@@ -74,13 +77,19 @@ def judge(root, n: int, expect: str, params: dict, only_try: bool = False) -> tu
             raise Never(f"{q} never passes {runs.say(level, line.unit)}")
         return noted("the first time", f"{q} passes {runs.say(level, line.unit)}", when, along)
 
+    def hits(a=None, b=None):
+        speed, when, who = got.hits(a, b)
+        found[f"the hardest hit on {a or 'anything'}" + (f" by {b}" if b else "")] = speed, "m/s"
+        said.append(f"{who} at {runs.say(speed, 'm/s')}, {runs.say(when, 's')} in" if speed else f"{b or 'nothing'} {'never ' * bool(b)}hits {a or 'anything in the room'}")
+        return speed
+
     line = lambda q: got.line(q)
     calls = {"lowest": edge("lowest", "lowest"), "highest": edge("highest", "highest"), "average": lambda q, a=None, b=None: noted("the average", q, line(q).average(a, b), line(q).unit),
              "start": lambda q: noted("at the start", q, line(q).at(line(q).x[0]), line(q).unit), "end": lambda q: noted("at the end", q, line(q).at(line(q).x[-1]), line(q).unit),
-             "at": lambda t, q: noted(f"at {runs.say(t, along)}", q, line(q).at(t), line(q).unit), "first": first}
+             "at": lambda t, q: noted(f"at {runs.say(t, along)}", q, line(q).at(t), line(q).unit), "first": first, "hits": hits}
     if only_try:
         some = itertools.count(1.25, 1.5)
-        calls = {k: (lambda *a, k=k: (line(a[k == "at"]), next(some))[1]) for k in CALLS}
+        calls = {k: (lambda *a, k=k: (got.hits(*a) if k == "hits" else line(a[k == "at"]), next(some))[1]) for k in CALLS}
     try:
         got = runs.reader(root, n)
         along = runs.unit_of(got.facts)
@@ -96,6 +105,18 @@ def judge(root, n: int, expect: str, params: dict, only_try: bool = False) -> tu
 
 class Never(Exception):
     pass
+
+
+def named(root, ask: dict) -> list[str]:
+    """The kept movements that ask for this."""
+    from .mech import moves
+    return [k for k, m in moves.load(root).items() if moves.same(m["ask"], ask)]
+
+
+def about(root, data: dict, kind: str, ask: dict) -> dict[str, str]:
+    """The goals about this simulation, as {what they expect: their name}."""
+    names = named(root, ask) if kind == "motion" else []
+    return {g["expect"]: id for id, g in of(data).items() if g["kind"] == kind and (g["movement"] in names if "movement" in g else runs.alike(kind, g["ask"], ask))}
 
 
 def latest(root, goal: dict) -> dict | None:

@@ -210,7 +210,7 @@ def test(root, data: dict, params: dict, ask: dict, faults: list[dict] | None = 
         got = list(pool.map(lambda j: aside("atlas.faults", j, python or sys.executable), jobs))
     if "refused" in got[0]:
         raise CommandError(got[0]["refused"])
-    want = {g["expect"]: id for id, g in goals.of(data).items() if g["kind"] == kind and (g["movement"] in _named(root, ask) if "movement" in g else runs.alike(kind, g["ask"], ask))} | {e: "" for e in expect}
+    want = goals.about(root, data, kind, ask) | {e: "" for e in expect}
     bare = lambda s: re.sub(r"[\d.,]+", "#", s)
     plain, rows = {bare(s) for s in [*got[0]["over"], *got[0]["notes"]]}, []
     for name, r in zip(names, got):
@@ -222,10 +222,6 @@ def test(root, data: dict, params: dict, ask: dict, faults: list[dict] | None = 
         rows.append({"what": name, "run": r["run"], "goals": judged, "trouble": [s for s in [*r["over"], *r["notes"]] if (s in r["over"] if first else bare(s) not in plain)],
                      "broke": sorted(set(r["broke"]) - (set() if first else set(got[0]["broke"]))), "told": r["told"]})
     return {"rows": rows, "left": left}
-
-
-def _named(root, ask) -> list[str]:
-    return [k for k, m in moves.load(root).items() if moves.same(m["ask"], ask)]
 
 
 def words(got: dict) -> list[str]:

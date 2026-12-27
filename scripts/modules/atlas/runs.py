@@ -48,7 +48,7 @@ def keep(root, data: dict, result: dict, ask: dict | None = None) -> int:
         ask = {k: result[k] for k in SETUP[kind]} if kind in SETUP else result.get("ask") or {}
     ask = _asked(kind, ask)
     name = next((k for k, m in moves.load(root).items() if alike(kind, m["ask"], ask)), "") if kind == "motion" else ""
-    more = {"data": data, **{k: result[k] for k in ("at", "frames", "joints", "signals", "told", "pieces", "floor", "room") if result.get(k) is not None}}
+    more = {"data": data, **{k: result[k] for k in ("at", "frames", "joints", "signals", "told", "pieces", "floor", "room", "hits") if result.get(k) is not None}}
     facts = {"time": time.time(), "kind": kind, "name": name, "title": result.get("title", ""), "ask": ask, "print": _fingerprint(data, kind),
              "tree": Versions(Path(root)).tree(_files(data)), **{k: result.get(k) for k in ("show", "x", "seconds", "low", "high", "traces", "table", "over", "notes")}}
     folder = _folder(root)
@@ -71,6 +71,18 @@ def adopt(root, other, n: int) -> int:
         _write(b / f"{new:05d}.more.gz", more)
         _write(b / f"{new:05d}.json", json.dumps({**r, "run": new}).encode())
     return new
+
+
+def show(root, other, data: dict):
+    """Put the last simulation of another folder on the graphs and in the 3D view, as one of this design."""
+    from .elec import spice
+    from .mech import motion
+    for file, key, now in ((motion.FILE, "design", lambda: motion.fingerprint(data)), (spice.FILE, "circuit", lambda: spice._fingerprint(data, kept["kind"]))):
+        try:
+            kept = json.loads((Path(other) / ".atlas" / file).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        _write(Path(root) / ".atlas" / file, json.dumps({**kept, key: now()}).encode())
 
 
 def _tidy(root, data: dict):
@@ -336,6 +348,27 @@ class Reader:
     def ckt(self):
         from .elec.circuit import Circuit
         return Circuit(self.more["data"])
+
+    def hits(self, a: str | None = None, b: str | None = None) -> tuple[float, float, str]:
+        """The hardest hit between two things in a movement, in m/s, when it was and what hit what. One thing: whatever hits it. None: whatever hits the room, but not its floor or what the design stands on."""
+        if self.kind != "motion" or "hits" not in self.more:
+            raise CommandError("that simulation didn't keep what hits what; simulate the movement again")
+        room = self.more["data"].get("room") if self.more["data"].get("surroundings", {}).get("floor", True) else None
+        around = ["the wall", "the ceiling", "something in the room", *room["things"]] if room else []
+        for x in (a, b):
+            if x is not None and x not in ("the floor", *around, *self.more["data"]["assembly"]["components"]):
+                raise CommandError(f"there is no {x} to hit; there is the floor, {', '.join([*around, *self.more['data']['assembly']['components']][:20])}")
+        if a is None:
+            if not room:
+                raise CommandError("there is no scanned room here, so say what isn't to be hit, such as hits('base')")
+            mine, on = self.more["data"]["assembly"]["components"], room.get("on")
+            rows = [r for r in self.more["hits"] if any(x in mine and y in around and y != on for x, y in ((r[0], r[1]), (r[1], r[0])))]
+        else:
+            rows = [r for r in self.more["hits"] if a in r[:2] and (b is None or b in r[:2] and (a != b or r[0] == r[1]))]
+        if not rows:
+            return 0.0, 0.0, ""
+        x, y, _, speed, when = max(rows, key=lambda r: r[3])
+        return speed, when, f"{y} hits {x}" if x in ("the floor", *around) else f"{x} hits {y}"
 
     def line(self, text: str) -> Line:
         key = re.sub(r"\s+", "", str(text))

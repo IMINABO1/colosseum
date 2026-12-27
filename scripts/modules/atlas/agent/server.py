@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, browse, code_tests, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover
+from atlas import advise, alerts, browse, code_tests, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover, trials
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -48,7 +48,7 @@ Work from the ground up, like an engineer:
    Every simulation is kept, yours and theirs. Never read a value off a picture or guess it from the summary: atlas_read gives any number from any kept run, such as the gap between two parts at 3 s, zooms into part of a graph, and compares runs, so you can say what a change did. atlas_runs lists them. When something didn't work, read the run that shows it before you change anything.
    Turn what they asked for into goals (add_goal), such as "end('gap(a, b)') < 0.5" or "highest('V(OUT)') < 5.25", and don't call it done until atlas_goals says they are met by a run of the design as it is now. Simulations may take minutes or hours; that is normal, so never simplify one to save time. If the answer to one is cut off because you stopped waiting, it is still being worked out and will be kept: don't run it again, call atlas_runs with wait until it is there, then atlas_read.
    When they have measured the real thing (an oscilloscope, a logic analyser, an Arduino's log, a phone, a video), load the file with atlas_measured. It lays it over a simulation, says how much of the difference is real, and can find the values that would explain it. Never read such a file yourself, and ask before you change the design to match it.
-   When it has to work in a real place, atlas_room brings in a scan of it from a phone. Every movement then runs in that room, against its walls and furniture. Weights and materials there are guesses until the person says otherwise: name them as such in your answer.
+   When it has to work in a real place, atlas_room brings in a scan of it from a phone. Every movement then runs in that room, against its walls and furniture. Weights and materials there are guesses until the person says otherwise: name them as such in your answer. For "will it work there?" run atlas_trials, which tries many values for all that nobody knows exactly, instead of trusting one run.
    atlas_robot writes the assembly for ROS 2, Gazebo and MuJoCo, without the scanned room.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
    If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or a bare ATmega328P. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_camera shows what a camera on a part sees.
@@ -622,12 +622,12 @@ def _of(d, r: dict, log: dict) -> str:
 
 
 @tool
-def atlas_read(what: list[str], run: int = 0, compare: list[int] = [], at: list[float] = [], between: list[float] = [], level: float | None = None, of_faults: bool = False, of_test: str = "") -> list:
+def atlas_read(what: list[str], run: int = 0, compare: list[int] = [], at: list[float] = [], between: list[float] = [], level: float | None = None, of_faults: bool = False, of_test: str = "", of_trial: int | None = None) -> list:
     """Ask anything of a simulation that has already run, without running it again: the exact numbers, and a graph of just the part you want.
     what: up to 8 quantities, whether or not they were shown when it ran. Of a movement: a joint "elbow", "gap(t1_body, t2_body)" for the space between two parts, "distance(a, b)" between their middles, "x(lid)", "y(lid)", "z(lid)", "speed(lid)", "tilt(lid)", "heading(lid)" or "spin(lid)".
     Of the circuit: as in atlas_simulate, any net, pin, "V(a, b)", "I(R1)" or "P(R1)". Of other runs: the names of their lines. Lengths are in mm.
     run: its number from atlas_runs; 0 is the last one. compare: other runs to put beside it, to see what a change did; it also says what differs between their designs.
-    at: moments such as [3.0] to give the value at. between: [2.9, 3.1] looks only at that stretch and draws it large. level: says when it passes this value. of_faults: the numbers are of runs that atlas_faults made. of_test: the name of a code test, whose own last runs are meant.
+    at: moments such as [3.0] to give the value at. between: [2.9, 3.1] looks only at that stretch and draws it large. level: says when it passes this value. of_faults: the numbers are of runs that atlas_faults made. of_test: the name of a code test, whose own last runs are meant. of_trial: one of the runs that atlas_trials did last, by its number, if it failed or is 0.
     A gap is worked out from the real shapes at every moment that matters, so it can take a while. That is fine; don't guess instead."""
     from atlas.draw.display import render_png
     from atlas.draw.scope import draw
@@ -636,7 +636,7 @@ def atlas_read(what: list[str], run: int = 0, compare: list[int] = [], at: list[
     if not what:
         raise CommandError("say what to read, such as gap(a, b) or OUT")
     d, out = design(), _picture()
-    where = code_tests.home(here(), of_test) if of_test else faults.home(here()) if of_faults else here()
+    where = _trial(of_trial) if of_trial is not None else code_tests.home(here(), of_test) if of_test else faults.home(here()) if of_faults else here()
     first = runs.reader(where, run)
     reads = [first, *(runs.reader(where, n) for n in dict.fromkeys(compare) if n != first.facts["run"])]
     if len({r.kind for r in reads}) > 1:
@@ -718,9 +718,46 @@ def atlas_faults(seconds: float, broken: list[dict] = [], movement: bool = False
         return "\n".join(faults.words(faults.test(here(), d.data, d.params, {**settings, "seconds": seconds}, broken, movement, tuple(kinds), expect, most)))
 
 
+def _trial(n: int) -> Path:
+    if not (known := trials.every(here())):
+        raise CommandError("nothing has been tried many times yet; use atlas_trials")
+    where = trials.film({"folder": str(known[0])}, n)
+    if where is None:
+        raise CommandError(f"run {n} isn't kept. Those that fail and 0, as drawn, can be read; atlas_trials with run={n} works it out again")
+    return where
+
+
+@tool
+def atlas_trials(movement: str = "", settings: dict = {}, runs: int = 50, expect: list[str] = [], only_goals: bool = False, run: int | None = None) -> str:
+    """Will it work for real? Runs one movement many times, each time with other values for what nobody knows exactly: grip, weights, strength, where it starts, how level the floor is, how full the battery is, how strong each motor is. Says how often it works and how sure that is, what goes wrong first, and which values decide it.
+    Use it before you say that something will work in a real place: one run rests on one lucky guess. It takes as long as that many simulations, a few at a time, so use atlas_start for it. The same call with more runs goes on from those already done.
+    movement: the name of a kept one, or settings as in atlas_motion; with neither, the last one simulated. runs: how many in all; 0 only says what varies, between what and why, and how the last ones came out, without simulating.
+    What makes a run fail: a goal about this movement that isn't met, anything in expect, such as ["hits() == 0", "end('y(base)') > 900"], and whatever breaks, tips over, falls, restarts or goes over a limit. only_goals: only goals and expect count.
+    run: what one of the last runs was given and what came of it, and puts it on the Simulation tab for them; 0 is as drawn. atlas_read with of_trial reads any number of it.
+    The ranges are what is usual. Change one with the set_range command when you or the person know better, and say in your answer which ranges are guesses that matter."""
+    d = design()
+    if run is not None or not runs and not (movement or settings):
+        known = trials.every(here())
+        if known:
+            r = trials.standing(known[0])
+            if run is not None:
+                shown = trials.show(here(), d.data, r, run, make=True)
+                return "\n".join([*trials.about(r, run), *([] if shown else ["It can't be shown, because the design has changed since."])])
+            now = trials.plan(here(), d, r["set"]["ask"], [e for e, id in r["set"]["want"].items() if not id], r["set"]["only_goals"])
+            return "\n".join([*trials.words(r, now["mark"] != r["set"]["mark"]), "", "What varies:", *trials.varies(now)])
+        if run is not None:
+            raise CommandError("nothing has been tried many times yet")
+    ask = trials.asked(here(), movement, settings)
+    if not runs:
+        return "\n".join(["Not tried yet. What would vary:", *trials.varies(trials.plan(here(), d, ask, expect, only_goals, movement))])
+    with _working("whether it works with other values"):
+        s = trials.run(here(), d, ask, runs, expect, only_goals, movement)
+    return "\n".join(trials.words(trials.standing(s["folder"])))
+
+
 @tool
 def atlas_start(tool: str, arguments: dict, then: str = "") -> str:
-    """Run a slow tool in the background and carry on at once, for anything that takes more than a minute or two: a long atlas_motion or atlas_simulate, atlas_faults, atlas_analyse, atlas_place. It goes on when your turn ends, even when Atlas is closed.
+    """Run a slow tool in the background and carry on at once, for anything that takes more than a minute or two: a long atlas_motion or atlas_simulate, atlas_trials, atlas_faults, atlas_analyse, atlas_place. It goes on when your turn ends, even when Atlas is closed.
     tool: its name, and arguments: what you would give it. It works on the design as it is now, so you can go on changing the design.
     then: what you will do with the answer, in one sentence. You are woken with the answer when it is there, so finish your turn instead of waiting. Leave it empty if nothing has to follow."""
     known = globals().get(tool)

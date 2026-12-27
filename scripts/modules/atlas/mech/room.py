@@ -393,6 +393,10 @@ class Loose:
     boxes: list[np.ndarray]
 
 
+class Blocked(CommandError):
+    """The design can't stand where it is put."""
+
+
 class Room:
     def __init__(self, spec: dict, text: str):
         self.spec, self.scale = spec, spec.get("scale", 1.0)
@@ -509,7 +513,7 @@ class Room:
         p, of = spread(self.v, self.f[x.rows], .02)
         near = (np.abs(n[of, 2]) > .8) & (np.linalg.norm(p[:, :2] - np.asarray(at)[:2], axis=1) < .15)
         if not near.any():
-            raise CommandError(f"{id} has no level top at {at[0] * 1000:.0f}, {at[1] * 1000:.0f} mm")
+            raise Blocked(f"{id} has no level top at {at[0] * 1000:.0f}, {at[1] * 1000:.0f} mm")
         z = np.sort(p[near, 2])
         top = z[z > z[-1] - 2 * self.smooth]
         return float(np.median(top))
@@ -684,20 +688,20 @@ def inside(hulls: list[np.ndarray], v: np.ndarray, f: np.ndarray) -> np.ndarray:
 class Scene:
     """The room in one run of the physics, in the design's axes."""
 
-    def __init__(self, room: Room, foot: np.ndarray, tilt: np.ndarray, unit: float, surfaces: list, floor: int):
+    def __init__(self, room: Room, foot: np.ndarray, tilt: np.ndarray, unit: float, surfaces: list, floor: int, other: dict = {}):
         from .engine import Ground
         self.room, self.names, self.T = room, room.names(), room.matrix(foot, tilt)
         self.up, self.low = tilt[:, 2], float(self.T[:3, 3] @ tilt[:, 2])
         v, f, self.tag = room.fixed()
         self.v, self.f = v @ self.T[:3, :3].T + self.T[:3, 3], f
         walls = room.spec["walls"].get("material", "plaster")
-        kinds = [None, (walls,), (walls,), ("unknown",), *((x.material, x.spec.get("friction"), x.spec.get("bounce"), x.spec.get("rest_friction")) for x in room.things.values())]
+        same, things = (None, None, None, other.get("grip", {}).get("walls", 1.0)), other.get("thing_grip", {})
+        kinds = [None, (walls, *same), (walls, *same), ("unknown", None, None, None, 1.0), *((x.material, x.spec.get("friction"), x.spec.get("bounce"), x.spec.get("rest_friction"), things.get(k, 1.0)) for k, x in room.things.items())]
         of = []
         for k in kinds:
-            key = (*k, None, None, None)[:4] if k else None
-            if k and key not in surfaces:
-                surfaces.append(key)
-            of.append(surfaces.index(key) if k else floor)
+            if k and k not in surfaces:
+                surfaces.append(k)
+            of.append(surfaces.index(k) if k else floor)
         self.surface = np.array(of)
         self.made_of = [k[0] if k else None for k in kinds]
         self.drops = bool(room.drops.any())
@@ -737,7 +741,7 @@ class Scene:
             tag[x.rows] = REST + 1 + i
         names = [self.names[k] for k in np.unique(tag[solid])]
         spot, far = room.open_spot(np.array(room.spec["at"]) / 1000, float(np.linalg.norm(np.ptp(ends[:, :2], 0)) / 2), float(np.ptp(ends[:, 2])))
-        raise CommandError(f"the design would start inside {' and '.join(names[:3])}. Move it with place_in_room, for example to [{spot[0] * 1000:.0f}, {spot[1] * 1000:.0f}], where {far * 1000:.0f} mm all round is free")
+        raise Blocked(f"the design would start inside {' and '.join(names[:3])}. Move it with place_in_room, for example to [{spot[0] * 1000:.0f}, {spot[1] * 1000:.0f}], where {far * 1000:.0f} mm all round is free")
 
     def enter(self, world, first: int) -> int:
         """Put the room in a world, its loose things first. Returns which body the fixed part is."""
@@ -818,18 +822,20 @@ class Scene:
         return np.degrees(np.arccos(np.clip(np.einsum("nij,j,i->n", turn, self.up, self.up), -1, 1)))
 
     def story(self, log, touches: dict, way: np.ndarray | None, main: str | None) -> tuple[list[str], list[str]]:
+        from ..elec.library import fmt
+        from .motion import _tips
         over, notes, s = [], [], self.room.spec
         met = {x for names in touches for x in names} & {*self.names}
         notes.append(f"It is in the scan {s['file']}, starting at {s['at'][0]:g}, {s['at'][1]:g} mm" + (f" on {s['on']}." if s.get("on") else "."))
         turn, rows = self._way(log)
+        ts = np.array([r[0] for r in log])
         for i, k in enumerate(self.moving):
             far = float(np.linalg.norm(rows[-1, i, :3] - rows[0, i, :3])) * 1000
-            lean = self._lean(turn[:, i])[-1]
-            if lean > 45:
-                over.append(f"{k} falls over.")
+            lean = self._lean(turn[:, i])
+            if lean[-1] > 45:
+                over.append(f"{k} falls over {fmt(_tips(ts, lean), 's')} in.")
             elif k in met and far > 2:
                 notes.append(f"{k} is pushed {far:.0f} mm.")
-        ts = [r[0] for r in log]
         if way is not None:
             high = way @ self.up - self.low
             if self.drops and (gone := np.flatnonzero(high < -STEP / 2)).size:

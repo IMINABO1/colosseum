@@ -160,7 +160,7 @@ def deleted(data: dict, ref: str):
 
 def _motor_numbers(dev, symbol, s: dict) -> dict:
     """The motor as the joint feels it, in V, A, and the joint's own rad and N m or m and N.
-    push: what an amp gives, and the volts for each unit of speed. lost: the share of the push that its gears lose. rubs: what it takes to turn it. rotor: the inertia of its rotor through the gearbox."""
+    push: what an amp gives, and the volts for each unit of speed. lost: the share of the push that its gears lose. rubs: what it takes to turn it. rotor: the inertia of its rotor through the gearbox. most: what it would give when stuck if no gear lost anything."""
     from ..elec.library import props_of
     from ..elec.solve import _val
     pr = props_of(dev, symbol)
@@ -175,7 +175,7 @@ def _motor_numbers(dev, symbol, s: dict) -> dict:
     if given is not None and given > most * 1.02:
         raise CommandError(f"that motor can't be that strong: {volts:g} V and {stall:.3g} A when stuck, at {'%g rpm' % s['rpm'] if 'rpm' in s else '%g mm/s' % s['mm_s']} free, make at most {most:.3g} {'N m' if 'rpm' in s else 'N'} without any losses. Check the numbers")
     share = min(given / most, 1.) if given is not None else GEARS
-    return {"push": k, "lost": 1 - share, "rubs": k * share * idle, "rotor": s.get("spin_up", .05) * share * k * k / ohm, "ohm": ohm, "guessed": given is None}
+    return {"push": k, "lost": 1 - share, "rubs": k * share * idle, "rotor": s.get("spin_up", .05) * share * k * k / ohm, "ohm": ohm, "most": most, "guessed": given is None}
 
 
 GEARS = .7      # what a small gearbox passes on, when the datasheet's stall torque isn't given

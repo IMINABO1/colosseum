@@ -30,7 +30,7 @@ FEATURES, JOINTS = "features", ("assembly", "joints")
 ROWS = {("assembly", "components"): ("place", ("part",), {}), ("circuit", "symbols"): ("symbol", ("type",), {"rot": 0, "mirror": False, "props": {}}),
         ("circuit", "labels"): ("label", ("net",), {}), ("circuit", "junctions"): ("junction", ("at",), {}), ("circuit", "wires"): ("wire", ("from", "to"), {}),
         ("circuit", "devices"): ("device", ("title",), {}), ("pcb", "tracks"): ("track", ("net",), {}), ("pcb", "vias"): ("via", ("net",), {}),
-        ("pcb", "placement"): ("spot", ("at",), {}), ("wiring", "modules"): ("spot", ("at",), {}), ("rules", "asserts"): ("expect", ("expect",), {})}
+        ("pcb", "placement"): ("spot", ("at",), {}), ("wiring", "modules"): ("spot", ("at",), {}), ("rules", "asserts"): ("expect", ("expect",), {}), ("rules", "ranges"): ("range", ("between",), {})}
 NEW = {("assembly", "joints"): "joint_", ("circuit", "wires"): "W", ("circuit", "labels"): "L_", ("circuit", "junctions"): "J_", ("pcb", "tracks"): "T", ("pcb", "vias"): "V"}
 KINDS = {("assembly", "components"): "component", ("assembly", "joints"): "joint", ("params",): "dimension", ("parts",): "part"}
 
@@ -834,9 +834,10 @@ class _Check:
         from .elec.circuit import place_module
         from .harness import Harness, set_harness
         from .mech import loads, stack, surroundings
+        from .trials import set_range
         d = self.d
         rules, now, old = d.data["rules"], d.data["surroundings"], self.old["surroundings"]
-        known = ("severity", "waive", "asserts", "limits", "tolerances", "fits", "load_cases", "goals", "tests")
+        known = ("severity", "waive", "asserts", "limits", "tolerances", "fits", "load_cases", "goals", "tests", "ranges")
         if extra := [k for k in rules if k not in known and k not in self.old["rules"]]:
             raise _At(("rules", extra[0]), f"rules has no {extra[0]}; it has {', '.join(known)}")
         for k in self.changed("rules", "asserts"):
@@ -861,6 +862,8 @@ class _Check:
         for k in self.changed("rules", "tests"):
             t = rules["tests"][k]
             self.replay(("rules", "tests"), k, set_code_test, k, **({"test": None, **t} if isinstance(t, dict) else {"test": t}))
+        for k in self.changed("rules", "ranges"):
+            self.replay(("rules", "ranges"), k, set_range, k, **{"between": None, **rules["ranges"][k]})
         if now != old:
             pairs = now.get("friction", {})
             self.at(("surroundings",), surroundings.set_surroundings, d, reset=True, **{k: v for k, v in now.items() if k != "friction"})

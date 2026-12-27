@@ -36,6 +36,8 @@ KEEP = 700                                    # buckets kept of each trace; ever
 FINE = 3000                                   # the same for what is kept to be read later
 PATIENCE = 4 * 3600.                          # s to wait for an answer; long simulations are normal
 RUNNING: set[subprocess.Popen] = set()
+ALWAYS = ("set filetype=binary", "set num_threads=1", "set no_mem_check")       # without the last, ngspice refuses a run that needs more than the memory free right now, though Windows makes room
+FULL = "the computer ran out of memory while ngspice worked the circuit out. Close other programs, or simulate a shorter time."
 
 
 def ngspice() -> Path | None:
@@ -665,6 +667,10 @@ def stop():
         r.kill()
 
 
+def out_of_memory(said: str) -> bool:
+    return bool(re.search(r"memory required|out of memory|can't allocate|not enough memory|memory allocation error|memory exhausted", said, re.I))
+
+
 def _run(net: Netlist, analysis: str, done, limit: float) -> dict[str, np.ndarray]:
     exe = ngspice()
     if exe is None:
@@ -674,7 +680,7 @@ def _run(net: Netlist, analysis: str, done, limit: float) -> dict[str, np.ndarra
     over_time = analysis.startswith(".tran")
     for care in (0, 2) if over_time else (0, 1, 2):
         # finding a steady state, its last resort can go on for minutes unless every point has its picofarad
-        startup = "\n".join(["* Atlas", "set filetype=binary", "set num_threads=1", *addons, *(() if care or over_time else ("optran 0 0 0 0 0 0",))]) + "\n"
+        startup = "\n".join(["* Atlas", *ALWAYS, *addons, *(() if care or over_time else ("optran 0 0 0 0 0 0",))]) + "\n"
         with tempfile.TemporaryDirectory(prefix="atlas_spice_") as t:
             Path(t, "c.cir").write_text(net.text(analysis, care), encoding="ascii", errors="replace")
             Path(t, "spinit").write_text(startup, encoding="utf-8")
@@ -694,6 +700,8 @@ def _run(net: Netlist, analysis: str, done, limit: float) -> dict[str, np.ndarra
             got = _raw(Path(t, "c.raw")) if Path(t, "c.raw").exists() else {}
         if got and done(got):
             return got
+        if out_of_memory(said):
+            raise CommandError(FULL)
     why = next((ln.strip() for ln in said.splitlines() if re.search(r"error|singular|too small|no convergence|unknown|can't find", ln, re.I)), "")
     raise CommandError("ngspice couldn't work this circuit out." + (f" It said: {why[:200]}" if why else ""))
 

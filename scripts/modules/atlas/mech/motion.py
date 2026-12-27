@@ -24,7 +24,7 @@ from ..elec.live import Stuck
 from .coupled import Coupled, wanted
 from .damage import SHAKES, Damage, Hit, Link, Member
 from .engine import CREEPS, FREE, EngineMissing, World
-from .matter import GROWS, ROOM, matter
+from .matter import GROWS, ROOM, Matter, matter
 from .meshed import Teeth
 from .model import Model, _mat, material, material_name, triangles
 from .part import THREADS
@@ -457,13 +457,14 @@ def _apart(m: Model) -> list[str]:
 
 
 def simulate(data: dict, params: dict, seconds: float | None = None, show=None, release: bool = False, lift: float = 0, drive: dict | None = None, push: list | None = None, throw: dict | None = None,
-             limit: float = spice.PATIENCE, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, circuit: bool = True, inputs: dict | None = None, tell=None, jam: dict | None = None) -> dict:
+             limit: float = spice.PATIENCE, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, circuit: bool = True, inputs: dict | None = None, tell=None, jam: dict | None = None, other: dict | None = None) -> dict:
     """seconds: how long, or None to go on until everything has settled.
     release: let go of what is grounded, so it stands on the floor. lift: how many mm above the floor or its place it starts, which also lets go.
     drive: what the motors do, {"elbow": [[0, 0], [1, 90]]} in degrees or mm, a formula (see reacts.py), or "loose". A joint with a motor and no plan holds where it is.
     circuit: run the circuit and its programs along with it when joints or sensors are tied to it. inputs: what is done to the circuit meanwhile, as in spice.over_time.
     push: [{"on": "lid", "force": [x, y, z] in N, "from": 0, "to": 0.1}]. throw: {"ball": {"speed": [x, y, z] in m/s, "spin": [x, y, z] in rad/s}}.
     jam: joints that seize for a while, {"elbow": [from, to]} in seconds.
+    other: what is other than usual this once, as a share of it: {"grip": {"rubber": .9, "floor": .8, "walls": 1.1}, "thing_grip": {"chair": 1.1}, "weight": {"PLA": .8}, "strength": {"PLA": .6}}, by material or thing in the room.
     damage: hard hits bend, crack and break parts and work on the screws. limit: after this many seconds of work the hits are no longer looked into, so that it can still come to rest. drops: how many times in a row, keeping the damage.
     free: rigid joints that only park something where it starts, and hold nothing during this run.
     land: "as it is", or on every one of its "faces", "edges", "corners" or "all" 26 in turn, going round again if there are more drops."""
@@ -494,7 +495,7 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
         raise CommandError("the circuit can only run along with one drop. Set drops to 1, or circuit to false")
     if seconds is None and (powered or any(isinstance(p, dict) for p in drive.values())):
         seconds = 3.0
-    asked.update(circuit=bool(circuit), inputs=inputs or {}, jam=_jams(jam, m.joints))
+    asked.update(circuit=bool(circuit), inputs=inputs or {}, jam=_jams(jam, m.joints), other=other or {})
     for care in (0, 1, 2) if powered else (0,):
         try:
             return _simulate(m, data, around, drive, asked, seconds, limit, tell, show, powered, care)
@@ -556,17 +557,26 @@ def _landing(p) -> str:
     return f"{'-'.join(names)} {('face', 'edge', 'corner')[len(names) - 1]}" if names else "as it is"
 
 
-def _members(m: Model, data: dict, faces: dict, let_go: bool, celsius: float, driven=False) -> list[Member]:
+def _made_of(c) -> str:
+    return material_name(c.material) or c.material
+
+
+def _strong(name: str, celsius: float, other: dict) -> Matter:
+    x, share = matter(name, celsius), other.get("strength", {}).get(material_name(name) or name, 1.0)
+    return x if share == 1 else replace(x, yields=x.yields * share, tears=x.tears * share)
+
+
+def _members(m: Model, data: dict, faces: dict, let_go: bool, celsius: float, driven=False, other: dict = {}) -> list[Member]:
     out = []
     for k, c in m.components.items():
         T, s = _mat(c.loc), solid_of(c)
-        out.append(Member(k, k, c.mesh, s.volume, s.centre, s.inertia, s.points, _hulls(c, driven), material(c.material)[0] * 1000, matter(c.material, celsius), faces[k],
+        out.append(Member(k, k, c.mesh, s.volume, s.centre, s.inertia, s.points, _hulls(c, driven), material(c.material)[0] * 1000 * other.get("weight", {}).get(_made_of(c), 1.0), _strong(c.material, celsius, other), faces[k],
                           not let_go and bool(data["assembly"]["components"][k].get("ground")), T[:, :3], T[:, 3] / 1000, kept=c.built.__dict__.setdefault("_bricks", {}),
                           solid=data["parts"][c.part].get("library") != "screw"))
     return out
 
 
-def _links(m: Model, celsius: float, free=()) -> list[Link]:
+def _links(m: Model, celsius: float, free=(), other: dict = {}) -> list[Link]:
     """Screws are taken as tightened at 20 °C to half of what they can hold. From there heat and cold change the squeeze."""
     from .rules import SCREW_PROOF_MPA
     out, bolted = [], set()
@@ -585,10 +595,10 @@ def _links(m: Model, celsius: float, free=()) -> list[Link]:
         if j.data.get("into"):
             host = m.components[rest[-1][0]]
             thread = math.pi * wide * m.engagement(j)[0] * .5 * .577
-            strip = thread * matter(host.material, celsius).yields
+            strip = thread * _strong(host.material, celsius, other).yields
             if 0 < strip < proof:
                 proof, strips = strip, True
-                first = min(first, .5 * thread * matter(host.material).yields)
+                first = min(first, .5 * thread * _strong(host.material, ROOM, other).yields)
         for (a, an), (b, bn) in zip(rest, rest[1:]):
             bolted.add(frozenset((a, b)))
             hole = m.components[a].connector(an).d or wide
@@ -609,11 +619,11 @@ class Run:
 
     def __init__(self, m: Model, data: dict, around: Surroundings, drive: dict, asked: dict, seconds: float | None, limit: float, tell=None):
         self.m, self.data, self.around, self.drive, self.asked, self.seconds, self.limit = m, data, around, drive, asked, seconds, limit
-        self.surfaces, faces = _surfaces(m, data)
+        self.surfaces, faces = _surfaces(m, data, asked["other"].get("grip", {}))
         self.ground_face = faces[FLOOR]
-        members = _members(m, data, faces, asked["release"], around.temperature, bool(drive))
+        members = _members(m, data, faces, asked["release"], around.temperature, bool(drive), asked["other"])
         self.home = {x.id: (x.R.copy(), x.p.copy()) for x in members}
-        self.damage = Damage(members, _links(m, around.temperature, asked["free"]), lambda a, b: around.rest(a.matter.name, b.matter.name))
+        self.damage = Damage(members, _links(m, around.temperature, asked["free"], asked["other"]), lambda a, b: around.rest(a.matter.name, b.matter.name))
         self.squeezed = [replace(k) for k in self.damage.links]
         self.floor = matter(around.floor_material, around.temperature)
         self.drags = {c: v["physics"]["drag"] for c, v in data["assembly"]["components"].items() if v.get("physics", {}).get("drag") is not None}
@@ -627,13 +637,14 @@ class Run:
         self.foot, self.middle = float((ends @ self.tilt[:, 2]).min()), ends.mean(0)
         self.bottom = self.foot - (room.stands if room else 0)      # how high the floor is, and foot: what the design stands on
         self.size = float(np.median([np.ptp(np.vstack([x.points @ x.R.T + x.p for x in g]), 0).max() for g in self.damage.groups() if not any(x.held for x in g)] or [np.ptp(ends, 0).max()]))
-        self.scene = Scene(room, foot(ends, self.tilt), self.tilt, self.size / 2, self.surfaces, self.ground_face) if room else None
+        self.scene = Scene(room, foot(ends, self.tilt), self.tilt, self.size / 2, self.surfaces, self.ground_face, asked["other"]) if room else None
         if self.scene:
             self.scene.clear([h @ x.R.T + x.p + [0, 0, asked["lift"] / 1000] for x in members if not x.held for h in x.hulls], ends)
         self.foreign = {FLOOR, *(self.scene.names if self.scene else ())}
         self.own_faces = {faces[k] for k in m.components}
         self.t, self.log, self.epochs, self.starts = 0.0, [], [], [0.0]
         self.touches, self.met, self.events, self.rows, self.cracks = {}, set(), [], [], []
+        self.hits = {}      # for each two that have hit each other: when first, and how hard and when the hardest was
         self.shapes, self.touched, self.stopped, self.tired, self.bends, self.bent = {}, set(), "", None, [], {}
         self.began, self.world, self.tell, self.told = time.time(), None, tell, 0.0
         self.circuit: Coupled | None = None
@@ -762,6 +773,15 @@ class Run:
     def _other(self, i: int, k: int) -> str:
         """What a body that isn't one of ours is called. k: which of its triangles, for the room."""
         return self.scene.called(i, k) if self.scene and i != self.floor_at else FLOOR
+
+    def _touched(self, i: int, k: int) -> str:
+        """The part, or what of the room, that touches there. k: which piece of the body."""
+        return self._other(i, k) if i >= len(self.bodies) else self.hull_of[i][k] if 0 <= k < len(self.hull_of[i]) else self.bodies[i].name
+
+    def _note_hit(self, a: str, b: str, speed: float):
+        two = tuple(sorted(x.partition("~")[0] for x in (a, b)))
+        first, hardest, when = self.hits.get(two, (self.t, 0.0, 0.0))
+        self.hits[two] = (first, speed, self.t) if speed > hardest else (first, hardest, when)
 
     def _end(self, c, R, p):
         """A joint's end on the piece of its part that it is still on, in that body's axes."""
@@ -920,8 +940,7 @@ class Run:
             names_ = self.scene.tags(who, self.room_at) if self.scene else np.zeros(len(who), int)
             now = set(map(tuple, np.column_stack([who[:, :2], names_]).tolist()))
             if self.circuit:
-                part = lambda i, k: self._other(i, k) if i >= n else self.hull_of[i][k] if 0 <= k < len(self.hull_of[i]) else self.bodies[i].name
-                self.touching = {(part(a, x), part(b, y)) for a, b, x, y in who.tolist()}
+                self.touching = {(self._touched(a, x), self._touched(b, y)) for a, b, x, y in who.tolist()}
             if len(who):
                 a, b = who[:, 0], who[:, 1]
                 closing = -np.einsum("ni,ni->n", v[a] + np.cross(w[a], at - p[a]) - v[b] - np.cross(w[b], at - p[b]), way)
@@ -931,6 +950,8 @@ class Run:
                     speed = float(closing[mine].max())
                     if speed > .05:
                         last = self.t
+                        hard = mine[np.argmax(closing[mine])]
+                        self._note_hit(self._touched(pair[0], int(who[hard, 2])), self._touched(pair[1], int(who[hard, 3])), speed)
                     if names not in self.touches:
                         self.touches[names] = (self.t, speed)
                 if self.asked["damage"] and self.tired is None and closing.max() > SHAKES and again < 40 and self._hit(who, at, way, much, closing):
@@ -1067,7 +1088,7 @@ class Run:
             more, said, told = self.circuit.story()
             over, notes, powered = over + more, notes + said, {"signals": self.circuit.signals(), **({"told": told} if told else {})}
         out = {"kind": "motion", "title": "how it moves", "seconds": float(ts[-1]), "drive": self.drive, "show": show, **self.asked, "x": {"log": False, "low": 0.0, "high": float(ts[-1]), "unit": "s"},
-               "traces": traces, "over": over, "notes": notes, "events": self.events, "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "joints": probe.joints(pick), "pieces": self.shapes, "cracks": self.cracks,
+               "traces": traces, "over": over, "notes": notes, "events": self.events, "hits": [[*two, round(first, 5), round(speed, 5), round(when, 5)] for two, (first, speed, when) in self.hits.items()], "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "joints": probe.joints(pick), "pieces": self.shapes, "cracks": self.cracks,
                "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "room": self.scene.film(self.log, pick) if self.scene else None, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions(), **self._bent_shapes(), **powered}
         if self.asked["drops"] > 1:
             out["table"] = [["Drop", "Lands on", "What happened"], *([str(i + 1), _landing(r["land"]), _what(r["events"]) or "nothing"] for i, r in enumerate(self.rows))]
@@ -1174,24 +1195,25 @@ def _tilt(degrees) -> np.ndarray:
     return np.array([[math.cos(y), 0, math.sin(y)], [0, 1, 0], [-math.sin(y), 0, math.cos(y)]]) @ np.array([[1, 0, 0], [0, math.cos(x), -math.sin(x)], [0, math.sin(x), math.cos(x)]])
 
 
-def _surfaces(m: Model, data: dict):
-    """The different surfaces in the scene, and which one each component and the floor has."""
+def _surfaces(m: Model, data: dict, shares: dict = {}):
+    """The different surfaces in the scene, and which one each component and the floor has. shares: how much of its usual grip each has."""
     kinds, faces = {}, {}
     for c, comp in [*m.components.items(), (FLOOR, None)]:
         own = data["assembly"]["components"][c].get("physics", {}) if comp else {}
-        key = (material_name(comp.material) or comp.material if comp else surroundings(data).floor_material, own.get("friction"), own.get("bounce"), own.get("rest_friction"))
+        key = (material_name(comp.material) or comp.material if comp else surroundings(data).floor_material, own.get("friction"), own.get("bounce"), own.get("rest_friction"), shares.get(_made_of(comp) if comp else "floor", 1.0))
         faces[c] = kinds.setdefault(key, len(kinds))
     return list(kinds), faces
 
 
 def _meet(a, b, around: Surroundings) -> tuple[float, float, float]:
     """Friction while sliding, bounce, and friction at rest where two surfaces touch. A friction set on a component wins over the materials."""
-    (ma, fa, ba, ra), (mb, fb, bb, rb) = a, b
+    (ma, fa, ba, ra, sa), (mb, fb, bb, rb, sb) = a, b
     own = [f for f in (fa, fb) if f is not None]
     slides = min(own) if own else around.grip(ma, mb)
     still = [r for f, r in ((fa, ra), (fb, rb)) if r is not None and (f == slides or not own)]
     bounce = lambda name, given: GRIP.get(name, OTHER)[1] if given is None else given
-    return slides, math.sqrt(bounce(ma, ba) * bounce(mb, bb)), max(slides, min(still) if still else around.rest(ma, mb, slides if own else None))
+    rests = max(slides, min(still) if still else around.rest(ma, mb, slides if own else None))
+    return slides * sa * sb, math.sqrt(bounce(ma, ba) * bounce(mb, bb)), rests * sa * sb
 
 
 def _trace(t, name, unit, y) -> dict:
@@ -1422,6 +1444,11 @@ def _damage_story(run: Run) -> tuple[list[str], list[str]]:
     return over, notes
 
 
+def _tips(t, lean) -> float:
+    """When it leaned past 45° for the last time."""
+    return float(t[min(np.flatnonzero(lean <= 45)[-1] + 1, len(t) - 1)]) if (lean <= 45).any() else float(t[0])
+
+
 def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
     around, asked, touches = run.around, run.asked, run.touches
     over, notes = _damage_story(run) if asked["damage"] else ([], [])
@@ -1442,7 +1469,7 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
                 if asked["lift"]:
                     notes.append(f"{b} doesn't land the way it started: it ends up turned {lean[-1]:.0f}°.")
                 else:
-                    over.append(f"{b} tips over: it leans {lean[-1]:.0f}° at the end.")
+                    over.append(f"{b} tips over {fmt(_tips(probe.t, lean), 's')} in: it leans {lean[-1]:.0f}° at the end.")
     for h in run.live:
         if (h.plan or h.rule or h.most is not None) and not h.powered and abs(h.late) > (.002 if h.slides else math.radians(3)):
             short = fmt(abs(h.late), "m") if h.slides else f"{math.degrees(abs(h.late)):.0f}°"
@@ -1476,8 +1503,8 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
     notes.append(f"Around it: {around.words()}.")
     pairs = []
     for a, b in sorted(p for p in run.met if run.own_faces & set(p))[:4]:
-        (ma, fa, _, ra), (mb, fb, _, rb) = a, b = run.surfaces[a], run.surfaces[b]
-        usual = fa is fb is ra is rb is None and "|".join(sorted((ma, mb))) not in around.pairs
+        (ma, fa, _, ra, sa), (mb, fb, _, rb, sb) = a, b = run.surfaces[a], run.surfaces[b]
+        usual = fa is fb is ra is rb is None and sa == sb == 1 and "|".join(sorted((ma, mb))) not in around.pairs
         slides, _, rest = _meet(a, b, around)
         pairs.append(f"{ma} on {mb} {slides:.2g}" + f", and {rest:.2g} until it slips" * (rest > slides) + " (typical, dry)" * usual)
     for x in run.teeth:

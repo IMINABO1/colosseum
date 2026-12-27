@@ -15,7 +15,7 @@ from ..doc import CommandError, real
 from . import mcu, programs
 from .circuit import Circuit
 from .library import fmt
-from .spice import RUNNING, Netlist, Probe, _n, _raw, ngspice
+from .spice import ALWAYS, FULL, RUNNING, Netlist, Probe, _n, _raw, ngspice, out_of_memory
 from .solve import Element, Solver
 
 AHEAD = .01             # s a program may run before the circuit catches up, even if nothing happens
@@ -184,7 +184,7 @@ class Pipe:
         self.folder = tempfile.TemporaryDirectory(prefix="atlas_spice_", ignore_cleanup_errors=True)
         t = Path(self.folder.name)
         addons = [f"codemodel ../lib/ngspice/{m}.cm" for m in (("spice2poly", "analog") if net.maker else ()) + (("digital",) if net.digital else ())]
-        (t / "spinit").write_text("\n".join(["* Atlas", "set filetype=binary", "set num_threads=1", "set noaskquit", "set nomoremode", "set numdgt=12", *addons]) + "\n", encoding="utf-8")
+        (t / "spinit").write_text("\n".join(["* Atlas", *ALWAYS, "set noaskquit", "set nomoremode", "set numdgt=12", *addons]) + "\n", encoding="utf-8")
         args = [str(exe), "-n", *(["-D", "ngbehavior=ltpsa"] if net.maker else []), "-p"]
         self.process = subprocess.Popen(args, cwd=t, env={**os.environ, "SPICE_SCRIPTS": str(t)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -212,6 +212,8 @@ class Pipe:
     def _ended(self, said):
         if getattr(self.process, "stopped", False):
             raise CommandError("Stopped. The last result is still here.")
+        if out_of_memory(" ".join(said)):
+            raise CommandError(FULL)
         raise Stuck(" ".join(s.strip() for s in said[-3:]))
 
     def set(self, name: str, value: float):

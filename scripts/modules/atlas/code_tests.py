@@ -572,16 +572,10 @@ def findings(root, data: dict, ckt: Circuit | None = None) -> list[Finding]:
 
 def show(root, data: dict, name: str) -> bool:
     """Put what a test saw on the graphs, and its movement in the 3D view. False if it hasn't run on the design as it is."""
-    from .mech import motion
     row = next((r for r in standing(root, data) if r["name"] == name), None)
     if row is None or row["state"] not in ("passed", "failed") or not row["run"]:
         return False
-    for file, key, now in ((motion.FILE, "design", lambda: motion.fingerprint(data)), (spice.FILE, "circuit", lambda: spice._fingerprint(data, kept["kind"]))):
-        try:
-            kept = json.loads((home(root, name) / ".atlas" / file).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        runs._write(Path(root) / ".atlas" / file, json.dumps({**kept, key: now()}).encode())
+    runs.show(root, home(root, name), data)
     return True
 
 

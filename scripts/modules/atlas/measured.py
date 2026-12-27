@@ -1178,7 +1178,7 @@ def _again(data: dict, params: dict, kind: str, ask: dict) -> runs.Reader:
     r = object.__new__(runs.Reader)
     r.root, r.kind, r.lines = Path(), kind, {}
     r.facts = {"traces": [], "table": None, **result, "run": 0, "name": ""}
-    r.__dict__["more"] = {"data": data, **{k: result[k] for k in ("at", "frames", "joints", "signals", "told", "pieces", "floor") if k in result}}
+    r.__dict__["more"] = {"data": data, **{k: result[k] for k in ("at", "frames", "joints", "signals", "told", "pieces", "floor", "hits") if k in result}}
     return r
 
 
