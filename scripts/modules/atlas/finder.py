@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import goals, notebook, pdf_text, runs
+from . import code_tests, goals, notebook, pdf_text, runs
 from .doc import CommandError, Design
 
 PLACES = ("design", "code", "datasheets", "runs", "notes", "chats", "versions", "library")
@@ -67,6 +67,8 @@ def _code(d: Design):
             rows = text.splitlines()
             for a in range(0, len(rows), 25):
                 yield Piece("code", f"{name} of {ref}, line {a + 1}", "\n".join(rows[a:a + 30]))
+    for name, t in code_tests.of(d.data).items():
+        yield Piece("code", f"code test {name}", f"{t.get('why', '')}\n{t['test']}")
 
 
 def papers(root) -> list[Path]:

@@ -40,6 +40,20 @@ def step(t, redo=False) -> bool:
     return True
 
 
+def follow(t, seen: dict, at, new: str | None) -> bool:
+    """Bring a text up to date when the design got another wording of it. True if the person was in the middle of changing it, so that it was left alone.
+    seen: what the design held for each text when it was last looked at."""
+    remember(t)
+    old, seen[at] = seen.get(at), new
+    if new == old or new is None:
+        return False
+    mine = t.as_string().rstrip()
+    if mine == (old or "").rstrip():
+        write(t, new)
+        return False
+    return mine != new.rstrip()
+
+
 def show(context, t, key: str):
     """Put a text in the window that has one of its kind, or in a window of its own."""
     if context.space_data and context.space_data.type == "TEXT_EDITOR" and context.space_data.text and context.space_data.text.get(key) is not None:

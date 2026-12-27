@@ -160,6 +160,9 @@ def check(design, domains: Iterable[str] | None = None, ctx: Context | None = No
     if "sim" in wanted and design.root is not None and design.data["rules"].get("goals"):
         from . import goals
         findings += goals.findings(design)
+    if "sim" in wanted and design.root is not None and design.data["rules"].get("tests"):
+        from . import code_tests
+        findings += code_tests.findings(design.root, design.data, ctx.ckt)
     findings.sort(key=lambda f: (bool(f.waived), f.severity != ERROR, f.rule))
     return Report(findings, ctx.device_state, ran)
 

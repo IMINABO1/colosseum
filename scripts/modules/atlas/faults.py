@@ -171,9 +171,10 @@ def simulate(root: str, data: dict, kind: str, ask: dict, jam: dict) -> dict:
     return {"run": runs.keep(root, d.data, result), "over": result["over"], "notes": result["notes"], "told": programs.told(result, 3), "broke": []}
 
 
-def _aside(job: dict, python: str) -> dict:
+def aside(module: str, job: dict, python: str) -> dict:
+    """Run a module of Atlas in a program of its own. It reads the job, and its last line is the answer."""
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8", "OPENBLAS_NUM_THREADS": "2"}
-    done = subprocess.run([python, "-m", "atlas.faults"], input=json.dumps(job), capture_output=True, env=env, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    done = subprocess.run([python, "-m", module], input=json.dumps(job), capture_output=True, env=env, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         return json.loads(done.stdout.splitlines()[-1])
     except (IndexError, ValueError):
@@ -204,7 +205,7 @@ def test(root, data: dict, params: dict, ask: dict, faults: list[dict] | None = 
     if (cut := len(jobs) - runs.KEEP) > 0:
         raise CommandError(f"that is {len(jobs) - 1} faults; {runs.KEEP - 1} can be kept at a time, so leave out {cut}")
     with ThreadPoolExecutor(processes or max(1, min(4, (os.cpu_count() or 4) // 3))) as pool:
-        got = list(pool.map(lambda j: _aside(j, python or sys.executable), jobs))
+        got = list(pool.map(lambda j: aside("atlas.faults", j, python or sys.executable), jobs))
     if "refused" in got[0]:
         raise CommandError(got[0]["refused"])
     want = {g["expect"]: id for id, g in goals.of(data).items() if g["kind"] == kind and (g["movement"] in _named(root, ask) if "movement" in g else runs.alike(kind, g["ask"], ask))} | {e: "" for e in expect}

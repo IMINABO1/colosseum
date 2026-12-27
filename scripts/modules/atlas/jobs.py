@@ -12,7 +12,7 @@ from pathlib import Path
 from .doc import CommandError, locked
 
 KEEP = 30
-SLOW = ("atlas_simulate", "atlas_motion", "atlas_faults", "atlas_frequency", "atlas_analyse", "atlas_goals", "atlas_designs", "atlas_place", "atlas_stress", "atlas_measured", "atlas_robot", "atlas_harness")
+SLOW = ("atlas_simulate", "atlas_motion", "atlas_faults", "atlas_frequency", "atlas_analyse", "atlas_goals", "atlas_tests", "atlas_designs", "atlas_place", "atlas_stress", "atlas_measured", "atlas_robot", "atlas_harness")
 
 
 def _folder(root) -> Path:
@@ -123,7 +123,7 @@ def words(j: dict) -> str:
     return f"[Background work, not a message from the person] {line(j)}.\n{j['said'][:12000]}\n\nWhat you meant to do with it: {j['then']}"
 
 
-TITLES = {"atlas_simulate": "the circuit's simulation", "atlas_motion": "the movement's simulation", "atlas_faults": "the fault tests", "atlas_frequency": "the frequency test", "atlas_analyse": "the circuit's analysis",
+TITLES = {"atlas_simulate": "the circuit's simulation", "atlas_motion": "the movement's simulation", "atlas_faults": "the fault tests", "atlas_tests": "the code tests", "atlas_frequency": "the frequency test", "atlas_analyse": "the circuit's analysis",
           "atlas_place": "placing the parts", "atlas_stress": "the strength calculation", "atlas_harness": "laying the wires",
           "atlas_measured": "fitting the simulation to the measurement", "atlas_robot": "writing the robot's files"}
 

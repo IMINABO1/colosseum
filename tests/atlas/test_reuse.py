@@ -344,7 +344,7 @@ def test_everything_at_once_and_what_is_left_out():
     d = lamp()
     d.apply({"do": "add_assert", "id": "wide", "expect": "board_w > 10"})
     e, _ = reuse.save(d, "lamp", "a lamp", replace=True)
-    assert e.kind == "design" and "your own rules and goals" in e.left_out and "Not kept" in reuse.in_words(e)
+    assert e.kind == "design" and "your own rules, goals and code tests" in e.left_out and "Not kept" in reuse.in_words(e)
     h = new(*WALL)
     got = put(h, "lamp", prefix="l")
     assert set(got["symbols"]) == {"l_B1", "l_R1", "l_D1"} and got["components"] == ["l_plate"]

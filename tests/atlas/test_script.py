@@ -267,7 +267,7 @@ def test_a_step_goes_after_the_one_the_cursor_is_on():
 
 def test_every_line_in_the_insert_menu_can_be_saved():
     fix = {"Rigid joint": [('"base.top", "lid.under"', '"plate.peg", "third.low"')], "Hinge": [('"base.pin", "arm.eye"', '"plate.peg", "third.low"')],
-           "Slide": [('"rail.start", "sled.under"', '"plate.peg", "third.low"')], "Screw": None, "Group": [('"arm", "hand"', '"cap", "third"')],
+           "Slide": [('"rail.start", "sled.under"', '"plate.peg", "third.low"')], "Screw": None, "Group": [('"arm", "hand"', '"cap", "third"')], "Code test": [("SW1 = closed\n", ""), ("A1.D9 = high", "V(R1.1) < 1 V")],
            "Wire": [('wire("R1.1", "R2.1")', 'wire("R1.1", "R2.2")')], "Fit": [("base.rim", "plate.peg"), ("lid.under", "cap.low"), ("least=0.1", "least=-1")],
            "Load case": [("lid.under", "cap.low"), ('"lid.>Z"', '"cap.>Z"'), ('on=["lid"]', 'on=["cap"]')]}
     for what in ("Part", *script.LINES):

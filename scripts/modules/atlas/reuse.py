@@ -621,8 +621,8 @@ def save(design: Design, name: str, does: list[str] | str, take: list[str] | Non
         notes.append("where its parts are on the board, and the tracks")
     if refs and set(refs) & {*data["wiring"]["modules"], *data.get("code", {})}:
         notes.append("the wiring picture and the programs of its boards")
-    if set(data["rules"]["asserts"]) or data["rules"].get("goals"):
-        notes.append("your own rules and goals")
+    if data["rules"]["asserts"] or data["rules"].get("goals") or data["rules"].get("tests"):
+        notes.append("your own rules, goals and code tests")
     moving = any(c["do"] == "add_joint" and c["type"] != "rigid" for c in mech)
     raw = {"format": FORMAT, "name": name, "title": title or name.replace("_", " ").capitalize(), "kind": "design" if refs and (comps or parts) else "circuit" if refs else "mechanism" if moving else "structure",
            "does": does, "about": about, "avoid": avoid, "params": settings, "let": let, "commands": mech + elec + both, "ends": open_mech | open_elec, "bench": bench or [], "checks": checks or [], "source": source or [], "left_out": notes}

@@ -95,6 +95,8 @@ def delete_code(d: Design, ref: str, file: str = ""):
 
 
 def renamed(data: dict, ref: str, to: str):
+    from .. import code_tests
+    code_tests.renamed(data, ref, to)
     if ref in data.get("code", {}):
         data["code"][to] = data["code"].pop(ref)
 

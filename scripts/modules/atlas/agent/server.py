@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, browse, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover
+from atlas import advise, alerts, browse, code_tests, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -50,7 +50,7 @@ Work from the ground up, like an engineer:
    When they have measured the real thing (an oscilloscope, a logic analyser, an Arduino's log, a phone, a video), load the file with atlas_measured. It lays it over a simulation, says how much of the difference is real, and can find the values that would explain it. Never read such a file yourself, and ask before you change the design to match it.
    atlas_robot writes the assembly for ROS 2, Gazebo and MuJoCo.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
-   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or a bare ATmega328P. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. atlas_camera shows what a camera on a part sees.
+   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or a bare ATmega328P. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_camera shows what a camera on a part sees.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
    Wires off the board: say where the pins of motors, batteries and other bought parts are with place_wire_end, then atlas_harness lays the wires through the model and gives their lengths. Exporting then writes the cut list, connector table and a test sheet to go through before power.
 7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result, close up (names) wherever details matter.
@@ -148,7 +148,7 @@ def atlas_get(section: str = "summary", name: str = "") -> str:
 
 @tool
 def atlas_commands(domain: str = "") -> str:
-    """The commands atlas_apply takes, with arguments. domain: elec (circuit, board, programs), mech, harness (wires through the model), doc (names, dimensions, rules) or goals (what a simulation has to show) or reuse (designs from the library, datasheet limits)."""
+    """The commands atlas_apply takes, with arguments. domain: elec (circuit, board, programs), mech, harness (wires through the model), doc (names, dimensions, rules) or goals (what a simulation has to show), code_tests (what the device has to do) or reuse (designs from the library, datasheet limits)."""
     return "\n\n".join(f"{c['do']}({', '.join(c['args'])})\n  {c['help']}" for c in describe_commands() if domain in ("", c["domain"]))
 
 
@@ -590,12 +590,12 @@ def _of(d, r: dict, log: dict) -> str:
 
 
 @tool
-def atlas_read(what: list[str], run: int = 0, compare: list[int] = [], at: list[float] = [], between: list[float] = [], level: float | None = None, of_faults: bool = False) -> list:
+def atlas_read(what: list[str], run: int = 0, compare: list[int] = [], at: list[float] = [], between: list[float] = [], level: float | None = None, of_faults: bool = False, of_test: str = "") -> list:
     """Ask anything of a simulation that has already run, without running it again: the exact numbers, and a graph of just the part you want.
     what: up to 8 quantities, whether or not they were shown when it ran. Of a movement: a joint "elbow", "gap(t1_body, t2_body)" for the space between two parts, "distance(a, b)" between their middles, "x(lid)", "y(lid)", "z(lid)", "speed(lid)", "tilt(lid)", "heading(lid)" or "spin(lid)".
     Of the circuit: as in atlas_simulate, any net, pin, "V(a, b)", "I(R1)" or "P(R1)". Of other runs: the names of their lines. Lengths are in mm.
     run: its number from atlas_runs; 0 is the last one. compare: other runs to put beside it, to see what a change did; it also says what differs between their designs.
-    at: moments such as [3.0] to give the value at. between: [2.9, 3.1] looks only at that stretch and draws it large. level: says when it passes this value. of_faults: the numbers are of runs that atlas_faults made.
+    at: moments such as [3.0] to give the value at. between: [2.9, 3.1] looks only at that stretch and draws it large. level: says when it passes this value. of_faults: the numbers are of runs that atlas_faults made. of_test: the name of a code test, whose own last runs are meant.
     A gap is worked out from the real shapes at every moment that matters, so it can take a while. That is fine; don't guess instead."""
     from atlas.draw.display import render_png
     from atlas.draw.scope import draw
@@ -604,7 +604,7 @@ def atlas_read(what: list[str], run: int = 0, compare: list[int] = [], at: list[
     if not what:
         raise CommandError("say what to read, such as gap(a, b) or OUT")
     d, out = design(), _picture()
-    where = faults.home(here()) if of_faults else here()
+    where = code_tests.home(here(), of_test) if of_test else faults.home(here()) if of_faults else here()
     first = runs.reader(where, run)
     reads = [first, *(runs.reader(where, n) for n in dict.fromkeys(compare) if n != first.facts["run"])]
     if len({r.kind for r in reads}) > 1:
@@ -828,6 +828,18 @@ def atlas_goals(simulate: bool = False) -> str:
         with _working("the simulations that goals are about"):
             goals.again(d)
     return "\n".join(goals.in_words(g) for g in goals.standing(d)) or "There are no goals. Run a simulation, then use add_goal."
+
+
+@tool
+def atlas_tests(names: list[str] = [], run: str = "changed") -> str:
+    """Run the tests of what the device does, kept with set_code_test, and say how each stands: its real program, circuit and movement run together while the test flips switches and sends messages. The design isn't changed.
+    names: only these. run: changed runs those that haven't passed on the design as it is now; all runs every one; none only says how they stand.
+    They run a few at a time and can take minutes, so use atlas_start for many or long ones. Ask atlas_read with of_test about what one of them saw."""
+    d = design()
+    with _working("the code tests"):
+        rows = code_tests.run(here(), d.data, names, run)
+    said = [code_tests.in_words(r) + "".join(f"\n  {line}" for line in (r.get("told", []) if r["state"] == "failed" else [])) for r in rows if not names or r["name"] in names]
+    return "\n".join(said) or "There are no tests yet. Write one with the set_code_test command."
 
 
 @tool

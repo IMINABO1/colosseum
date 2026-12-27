@@ -842,7 +842,8 @@ def over_time(ckt: Circuit, seconds: float, show=None, start: str = "off", drive
     """start: off means everything is switched on at zero; settled means it has been on for a long time."""
     from . import live, programs
     told = {}
-    if builds := programs.loaded(ckt):
+    builds = programs.loaded(ckt)
+    if builds or isinstance(drive, dict) and any(live.is_pot(ckt, k) for k in drive):
         seconds = real(seconds, "seconds", over=0)
         if start not in ("off", "settled"):
             raise CommandError("start is off or settled")
@@ -863,7 +864,11 @@ def _signals(probe: Probe, t) -> dict:
         a, b = _thin(t, y, FINE)
         return [[float(f"{v:.9g}") for v in a], [float(f"{v:.7g}") for v in b]]
 
-    return {"nets": {name: short(probe.volts(probe.net.at(members[0]))) for name, members in probe.net.ckt.nets.items() if not name.startswith("unconnected")},
+    more = {}
+    if getattr(probe.net, "boards", None):
+        from . import live
+        more = {"edges": live.edges(probe.net, probe.volts, t)}
+    return {**more, "nets": {name: short(probe.volts(probe.net.at(members[0]))) for name, members in probe.net.ckt.nets.items() if not name.startswith("unconnected")},
             "amps": {pin: short(probe.got[f"i(vm{n})"]) for pin, n in probe.net.sense.items() if ".*" not in pin}}
 
 

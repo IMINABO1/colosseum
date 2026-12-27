@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..doc import CommandError
+from ..doc import CommandError, real
 from . import mcu, programs
 from .circuit import Circuit
 from .library import fmt
@@ -23,9 +23,11 @@ FINEST = 20e-6          # s, the longest step of a circuit with a program, so th
 OHM_PIN, OHM_PULL, OHM_OUT, PIN_FARADS = 25., 35e3, 100., "10p"
 HIGH_ABOVE, LOW_BELOW = .52, .42        # shares of the supply; ATmega328P datasheet, figures for the input thresholds at 5 V
 RESET_BELOW = .15
+MOST_EDGES = 200_000    # of one pin that are kept with a run
 BROWN_OUT, BROWN_BACK = 2.7, 2.75       # V; an Uno's fuses reset it below 2.7 V
 WAKE = .065             # s from power to the first instruction
 BOOTLOADER = 1.0        # s that an Uno waits for a new program after its reset button
+SERIAL = "serial"       # what comes after a board's name to send it something
 PROBE = 1e10            # ohm, too much to matter to any circuit here
 
 
@@ -37,12 +39,24 @@ class Control:
     value: float
 
 
+def is_pot(ckt: Circuit, ref: str) -> bool:
+    dev = ckt.devices.get(ref)
+    return bool(dev) and [m[0] for m in dev.model] == ["POT"]
+
+
+def _sent(key, ref, what) -> list[tuple[float, str, bytes]]:
+    if not isinstance(what, (list, tuple)) or not what or not all(isinstance(q, (list, tuple)) and len(q) == 2 and isinstance(q[1], (str, int, float)) for q in what):
+        raise CommandError(f'{key} needs a list of [seconds, text], such as [[0.5, "go\\n"]]')
+    return [(real(t, f"a time of {key}", least=0), ref, str(text).encode()) for t, text in what]
+
+
 class LiveNetlist(Netlist):
     """The netlist with every pin of a programmed board, and every part that moves with the assembly, open to be set as it runs."""
 
     def __init__(self, ckt: Circuit, boards: list[str], drive=None, seconds=0.0, start="off", celsius=None, moved: dict[str, float] | None = None):
         """moved: how the parts that follow a joint begin: {motor: 0, switch: 1 for closed, pot: its position, servo: 0}."""
-        self.boards, self.moved, self.controls, self.watched, self.levels = boards, moved or {}, {}, {}, {}
+        self.boards, self.moved, self.controls, self.watched, self.levels = boards, dict(moved or {}), {}, {}, {}
+        self.by_hand: list[tuple[float, str, float | bytes]] = []       # (when, a pot and its new position, or a board and what is sent to its serial port)
         super().__init__(ckt, drive, seconds, start, celsius=celsius)
         self.notes = [n for n in self.notes if not n.startswith("Your Arduino code") or any(m[0] == "MCU" and r not in boards for r, dev in ckt.devices.items() if dev for m in dev.model)]
         if self.moved and not any(e.kind == "MOTOR" and e.ref not in self.moved for e in self.sv.els):
@@ -88,11 +102,28 @@ class LiveNetlist(Netlist):
     def _read_drive(self, drive):
         for key in drive if isinstance(drive, dict) else ():
             ref, _, pin = key.partition(".")
-            if pin and ref in self.boards:
+            if pin and pin != SERIAL and ref in self.boards:
                 raise CommandError(f"{key} is set by the program of {ref}, so it can't be driven as well. Change the program, or remove it with delete_code")
             if ref in self.moved:
                 raise CommandError(f"{ref} follows the joint it is linked to, so it can't be driven as well")
-        return super()._read_drive(drive)
+        if not isinstance(drive, dict):
+            return super()._read_drive(drive)
+        rest = {}
+        for key, what in drive.items():
+            ref, _, pin = key.partition(".")
+            if pin == SERIAL and ref in self.boards:
+                self.by_hand += _sent(key, ref, what)
+            elif not pin and is_pot(self.ckt, ref):
+                steps = self._steps(key, what, None)
+                if bad := next((v for _, v in steps if not 0 <= v <= 1), None):
+                    raise CommandError(f"{ref} can be turned from 0 to 1, not to {bad:g}")
+                now = self.ckt.symbols[ref]["props"].get("position", self.ckt.devices[ref].props.get("position", .5))
+                self.moved[ref] = steps[0][1] if steps[0][0] <= 0 else float(now)
+                self.by_hand += [(t, ref, v) for t, v in steps if t > 0]
+            else:
+                rest[key] = what
+        self.by_hand.sort(key=lambda x: x[0])
+        return super()._read_drive(rest)
 
     def _source(self, ref, volts, p=None):
         """Nothing jumps to its full voltage in no time, or every capacitor would seem to draw hundreds of amps."""
@@ -274,6 +305,8 @@ class Board:
         self.volts, self.meets = 0.0, 0
         self.said: list[tuple[float, int]] = []
         self.spare = None
+        self.mail = b""         # what is sent to its serial port now
+        self.missed: list[float] = []
 
     def close(self):
         if self.chip:
@@ -316,6 +349,9 @@ class Board:
         """The circuit has got here: hand over what it shows, and take what the program did."""
         self.volts = volts = seen[f"{self.ref}:vcc"]
         held = self.reset and seen[self.reset] < RESET_BELOW * max(volts, .5)
+        mail, self.mail = self.mail, b""
+        if mail and (self.chip is None or self.crashed or volts < BROWN_OUT or held):
+            self.missed.append(t)
         if self.chip is None:
             if volts > BROWN_BACK and not held:
                 if self.wake <= t:
@@ -334,12 +370,14 @@ class Board:
         why, at = self.pending
         changed = self._levels(seen, volts)
         if at > t + 1e-10:
-            if not changed:
+            if not changed and not mail:
                 return
             self.chip.back()
             self.chip.run(t - self.base)
             why = mcu.REACHED
         self.pending = None
+        if mail:
+            self.chip.tell(mail)
         if why == mcu.PIN:
             self._pins(pipe, self.chip.driven, self.chip.high, self.chip.pulled)
         if why == mcu.LOST:
@@ -421,6 +459,7 @@ class Live:
         step = min(step, seconds / 2000, FINEST if self.boards or self.answers else 1e9, 1 / (40 * self.net.fastest) if self.net.fastest else 1e9)
         self.pipe, self.t, self.seconds = Pipe(self.net, step, seconds, care), 0.0, seconds
         self.seen: dict[str, float] = {}
+        self.by_hand = list(self.net.by_hand)
 
     def set(self, name: str, value: float):
         self.pipe.set(name, value)
@@ -429,11 +468,17 @@ class Live:
         """Go on to this moment, and tell what the watched points and pins show there."""
         while self.t < t - 1e-12:
             there = min(t, self.t + AHEAD if self.boards else t)
-            there = min([there, *(max(a.next(), self.t) for a in self.answers.values())])
+            there = min([there, *(max(a.next(), self.t) for a in self.answers.values()), *(max(x[0], self.t) for x in self.by_hand[:1])])
             for b in self.boards:
                 there = min(there, max(b.run(there), self.t))
             self.seen = self.pipe.to(there, {k: v for x in (*self.boards, *self.answers.values()) for k, v in x.marks().items()})
             self.t = self.pipe.now
+            while self.by_hand and self.by_hand[0][0] <= self.t + 1e-9:
+                _, ref, what = self.by_hand.pop(0)
+                if isinstance(what, bytes):
+                    next(b for b in self.boards if b.ref == ref).mail += what
+                else:
+                    self.set(ref, what)
             for a in self.answers.values():
                 a.meet(self.t, self.seen, self)
             for b in self.boards:
@@ -459,6 +504,7 @@ class Live:
             notes += [f"{b.ref} restarted at {fmt(t, 's')}, because {why}." for t, why in b.dips[:5]]
             if not b.starts:
                 notes.append(f"{b.ref} never got the {BROWN_BACK} V it needs to run its program.")
+            notes += [f"{b.ref} wasn't running its program at {fmt(t, 's')}, so what was sent to it then was lost." for t in b.missed[:5]]
             if b.unheard:
                 notes.append(f"{b.ref} asked for a part at I2C address {b.unheard & 0x7F:#04x}, and none answered.")
             if b.spare is not None and b.spare < 100:
@@ -466,6 +512,35 @@ class Live:
             if lines := Told.of(b.said).lines:
                 told[b.ref] = lines
         return notes, told
+
+
+def upsets(notes: list[str]) -> list[str]:
+    """Those of a story that say a program crashed, restarted, never ran, or missed what was sent to it."""
+    return [n for n in notes if re.match(r"The program of \w+ crashed at |\w+ restarted at |\w+ never got the |\w+ wasn't running its program at ", n)]
+
+
+def edges(net: LiveNetlist, volts, t) -> dict[str, list]:
+    """How each pin of the boards that run a program goes up and down, as its chip would read it: {pin: [1 if it begins high, [when it changes]]}."""
+    out = {}
+    for ref in net.boards:
+        m = next(m for m in net.ckt.devices[ref].model if m[0] == "MCU")
+        vcc, gnd = (volts(net.at(f"{ref}.{p}")) for p in m[1:3])
+        supply = np.maximum(vcc - gnd, .5)
+        for p in m[3]:
+            if len(net.ckt.pins_on(net.ckt.net_of[f"{ref}.{p}"])) < 2:
+                continue
+            y = (volts(net.at(f"{ref}.{p}")) - gnd) / supply
+            sure = np.flatnonzero((y > HIGH_ABOVE) | (y < LOW_BELOW))
+            if not len(sure):
+                continue
+            up = y[sure] > HIGH_ABOVE
+            i = sure[1:][up[1:] != up[:-1]]
+            if len(i) > MOST_EDGES:
+                continue
+            a, b, mid = y[i - 1], y[i], (HIGH_ABOVE + LOW_BELOW) / 2
+            at = t[i - 1] + np.clip((mid - a) / np.where(b == a, 1, b - a), 0, 1) * (t[i] - t[i - 1])
+            out[f"{ref}.{p}"] = [int(up[0]), [float(f"{v:.10g}") for v in at]]
+    return out
 
 
 def run_time(ckt: Circuit, builds: dict[str, programs.Build], seconds: float, start="off", drive=None, celsius=None) -> tuple[np.ndarray, Probe, tuple]:

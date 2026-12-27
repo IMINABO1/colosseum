@@ -51,16 +51,9 @@ def tick():
         return
     have = programs.of(S.data)
     for t in mine:
-        typed.remember(t)
         at = t["atlas_code"], t["atlas_file"]
-        old, new = _now["seen"].get(at), have.get(at[0], {}).get(at[1])
-        if new == old:
-            continue
-        if new is not None and t.as_string().rstrip() == (old or "").rstrip():
-            typed.write(t, new)
-        elif new is not None and t.as_string().rstrip() != new.rstrip():
+        if typed.follow(t, _now["seen"], at, have.get(at[0], {}).get(at[1])):
             S.say(f"{at[1]} of {at[0]} was changed elsewhere while you were editing it. Your text is still here; Go back shows the other one.")
-        _now["seen"][at] = new
 
 
 class ATLAS_OT_program(bpy.types.Operator):
@@ -129,6 +122,7 @@ def _header(self, context):
     la.operator("atlas.program_save", text="Save" if changed else "Saved", icon="CHECKMARK")
     if changed:
         la.operator("atlas.program_back", text="", icon="LOOP_BACK")
+    la.popover("ATLAS_PT_code_tests_popup", text="Tests", icon="EXPERIMENTAL")
     wrong = [f for f in S.report.findings if f.domain == "code" and not f.waived and t["atlas_code"] in f"{f.key} {f.message}"] if S.report and not changed else []
     if wrong:
         r = la.row()

@@ -198,7 +198,7 @@ def test_there_is_something_to_suggest_for_every_name():
     assert said("component") == ["base"] and said("feature", part="plate") == ["body"] and "R1" in said("symbol") and "base.>Z" in said("place", {"connectors": ["base.x"]})
     window = dict.fromkeys(re.findall(r'"(\w+)": lambda', re.search(r"MAKE = \{(.*?)\n\n", UI["forms.py"], re.S)[1]), ["x"])
     window |= {"props": lambda ref: ["ohms"], "rule_limits": lambda rule: ["least"], "pin": ["R1.1"], "connectors": ["base.x"]}
-    none_here = {"bundle", "label", "track", "group", "joint", "dimension", "sketch", "fit", "goal", "load_case", "assert", "own_device"}
+    none_here = {"bundle", "label", "track", "group", "joint", "dimension", "sketch", "fit", "goal", "code_test", "load_case", "assert", "own_device"}
     for f in FORMS.values():
         for x in f.fields.values():
             for of in _names(x.kind):

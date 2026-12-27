@@ -16,6 +16,7 @@ from .state import S
 _keys: list = []
 _draw: list = []
 KEY = "atlas_script"        # on the text: the part it is about, or "" for the whole design
+TYPED = ("atlas_code", "atlas_form", "atlas_test")     # other texts of Atlas that are typed in
 _now: dict = {"root": None, "base": {}, "seen": {}, "wrong": {}, "draft": {}}      # base: the text as the design had it
 
 
@@ -235,10 +236,10 @@ class ATLAS_OT_type_undo(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return _of(context) is not None or typed.of(context, "atlas_code") is not None or typed.of(context, "atlas_form") is not None
+        return _of(context) is not None or any(typed.of(context, k) is not None for k in TYPED)
 
     def execute(self, context):
-        if not typed.step(_of(context) or typed.of(context, "atlas_code") or typed.of(context, "atlas_form"), self.redo):
+        if not typed.step(_of(context) or next(t for k in TYPED if (t := typed.of(context, k))), self.redo):
             S.say(f"There is nothing more to {'redo' if self.redo else 'undo'} in this text.")
         return {"FINISHED"}
 
