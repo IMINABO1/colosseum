@@ -375,6 +375,7 @@ class SelectionPanel(Side):
                 la.operator("atlas.program", text="Program" if key in programs.of(d) else "Write a program", icon="TEXT").ref = key
                 if key in programs.of(d):
                     la.popover("ATLAS_PT_code_tests_popup", text="Code tests", icon="EXPERIMENTAL")
+                    la.popover("ATLAS_PT_board_popup", text="Real board", icon="PLUGIN")
             if dev and dev.source:
                 la.operator("wm.url_open", text="Datasheet", icon="URL").url = dev.source
         elif kind == "component" and key in d["assembly"]["components"]:

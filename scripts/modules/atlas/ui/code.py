@@ -123,6 +123,7 @@ def _header(self, context):
     if changed:
         la.operator("atlas.program_back", text="", icon="LOOP_BACK")
     la.popover("ATLAS_PT_code_tests_popup", text="Tests", icon="EXPERIMENTAL")
+    la.popover("ATLAS_PT_board_popup", text="Real board", icon="PLUGIN")
     wrong = [f for f in S.report.findings if f.domain == "code" and not f.waived and t["atlas_code"] in f"{f.key} {f.message}"] if S.report and not changed else []
     if wrong:
         r = la.row()

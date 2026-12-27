@@ -10,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -273,7 +274,12 @@ def _compile(exe: Path, files: dict, pins: tuple[str, str], fqbn: str, kept: Pat
 def _put(path: Path, body: bytes):
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_bytes(body)
-    os.replace(tmp, path)
+    for _ in range(100):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:     # Windows refuses while another program that compiled the same reads it
+            time.sleep(.02)
+    raise CommandError(f"{path.name} is locked by another program")
 
 
 def _mistakes(said: dict, result: dict, main: str, sketch: Path) -> list[Mistake]:

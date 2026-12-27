@@ -1,0 +1,689 @@
+"""The real board: which one is plugged in, putting the design's program on it, watching what it prints and writing to it, and running the code tests on it."""
+from __future__ import annotations
+
+import os
+import threading
+import time
+import traceback
+
+import bpy
+from bpy.props import EnumProperty, IntProperty, StringProperty
+
+from .. import bench, code_tests, jobs
+from ..agent.providers import python_exe
+from ..doc import CommandError
+from ..elec import plugged, programs
+from . import motion, typed
+from .state import S, redraw, view_of
+
+KEY = "atlas_bench"
+SHOWN = 10              # lines of what it prints on the panel
+LOOK = .15
+_now: dict = {}
+_draw: list = []
+
+
+def _fresh(root=None) -> dict:
+    return {"root": root, "plugs": None, "ports": None, "looking": None, "trouble": "", "port": "", "ref": "", "speed": 0, "state": {"state": "ended", "said": "", "record": 0}, "record": None, "looked": 0.0, "begun": 0.0, "starting": False,
+            "ask": None, "doing": None, "answered": 0, "beat": 0.0, "able": [], "on": {}, "for": None, "text": None}
+
+
+_now.update(_fresh())
+
+
+# ---- finding boards
+
+def look():
+    """Find out which boards are plugged in, aside, because the Arduino tools take a second or two."""
+    if _now["looking"] and _now["looking"].is_alive():
+        return
+    now = _now["ports"] = plugged.ports()
+
+    def work():
+        try:
+            got, trouble = plugged.found(), ""
+            if not got:
+                trouble = plugged.none_there() + "."
+        except Exception as e:
+            if not isinstance(e, CommandError):
+                traceback.print_exc()
+            got, trouble = [], f"{str(e)[:1].upper()}{str(e)[1:]}."
+        if _now["ports"] == now:
+            _now.update(plugs=got, trouble=trouble)
+            _now["for"] = None
+            redraw()
+    _now["looking"] = threading.Thread(target=work, daemon=True)
+    _now["looking"].start()
+
+
+def plug():
+    """The board that is chosen, or the only one."""
+    have = _now["plugs"] or []
+    return next((p for p in have if p.port == _now["port"]), have[0] if len(have) == 1 else None)
+
+
+def ref() -> str:
+    return _now["ref"] if _now["ref"] in _now["able"] else next(iter(_now["able"]), "")
+
+
+def busy() -> bool:
+    return _now["starting"] or _now["state"]["state"] != "ended"
+
+
+def occupied() -> bool:
+    """Whether it is doing something that listening or another upload would cut off."""
+    return _now["starting"] or _now["state"]["state"] in ("starting", "compiling", "uploading", "testing")
+
+
+def begin(job: dict, for_ask: dict | None = None):
+    """Start with the board. for_ask: what the assistant is waiting for."""
+    if occupied():
+        return S.say("The board is still busy.")
+    root, p = S.design.root, plug()
+    _now.update(starting=True, begun=time.time(), doing=for_ask)
+    job = {"speed": _now["speed"], **job, "port": job.get("port") or p.port, "key": p.key if p and job.get("port") in (None, "", p.port) else ""}
+    redraw()
+
+    def work():
+        try:
+            bench.start(root, job, python_exe(), os.getpid())
+        except Exception as e:
+            if not isinstance(e, CommandError):
+                traceback.print_exc()
+            S.say(f"The board couldn't be reached: {e}", True)
+        _now["state"], _now["starting"] = bench.now(root), False
+    threading.Thread(target=work, daemon=True).start()
+
+
+def pass_on(do: str, **more) -> bool:
+    try:
+        bench.tell(S.design.root, do, **more)
+        return True
+    except CommandError as e:
+        S.say(str(e)[:1].upper() + str(e)[1:] + ".", True)
+        return False
+
+
+# ---- following
+
+def _follow():
+    was, j = _now["state"], bench.now(S.design.root)
+    _now["state"] = j
+    if j.get("record") and (_now["record"] is None or _now["record"].n != j["record"]):
+        _now["record"] = bench.Record(S.design.root, j["record"])
+    if _now["record"] and _now["record"].more():
+        _put_text()
+        redraw()
+    if (was["state"], was.get("wants"), was.get("test")) != (j["state"], j.get("wants"), j.get("test")):
+        redraw()
+        _now["for"] = None
+        if j.get("wants"):
+            S.say(f"The code test needs you: {j['wants']}, then press Done.")
+        if was["state"] == "testing" and j["state"] != "testing":
+            S.changed()     # a test that failed on the board is a problem of the design
+        if j["state"] == "ended" and j.get("said") not in ("", "Stopped."):
+            S.say(j["said"], j.get("wrong", False))
+        elif j["state"] == "listening" and was["state"] in ("uploading", "testing"):
+            S.say(j["said"] or f"The program of {j['ref']} is on {j.get('title') or 'the board'}.", j.get("wrong", False))
+
+
+def _facts():
+    """What only changes with the design or the boards."""
+    if _now["for"] == S.version or S.ctx is None:
+        return
+    _now["for"], _now["able"] = S.version, bench.able(S.ctx.ckt)
+    _now["on"] = {p.port: bench.on_it(S.design.root, S.data, p) for p in _now["plugs"] or []}
+    redraw()
+
+
+def tick():
+    if S.design is None:
+        return
+    if _now["root"] != S.design.root:
+        if _now["root"] and bench.now(_now["root"])["state"] != "ended":
+            root = _now["root"]
+            threading.Thread(target=bench.stop, args=(root,), daemon=True).start()
+        _now.update(_fresh(S.design.root))
+        for t in [t for t in bpy.data.texts if t.get(KEY)]:
+            bpy.data.texts.remove(t)
+    if time.time() - _now["looked"] < LOOK:
+        return
+    _now["looked"] = time.time()
+    _facts()
+    if _now["able"] and plugged.ports() != _now["ports"]:
+        look()
+    if not _now["starting"]:
+        _follow()
+    _hear_assistant()
+
+
+# ---- the assistant's questions
+
+def _hear_assistant():
+    a, was = bench.asking(S.design.root), _now["ask"]
+    if a is None:
+        if was:
+            _now.update(ask=None, doing=None)
+            redraw()
+        return
+    if _now["doing"] and _now["doing"]["at"] == a["at"]:
+        return _finish(a)
+    if was and was["at"] == a["at"] or a["at"] == _now["answered"]:
+        return
+    _now["ask"] = a
+    if a["do"] in bench.FREE:
+        return answer(True)
+    bench.answer(S.design.root, a["at"], "seen")
+    S.say("The assistant asks for your yes: " + bench.question(a))
+    redraw()
+
+
+def _finish(a: dict):
+    """Tell the assistant once what it asked for is done."""
+    j = _now["state"]
+    if _now["starting"] or occupied() or time.time() - _now["begun"] < .5:
+        if time.time() - _now["beat"] > 5:
+            _now["beat"] = time.time()
+            bench.answer(S.design.root, a["at"], "seen", going=True)
+        return
+    done = {"upload": f"The program of {a.get('ref')} is on the board and running.", "listen": "Listening.", "test": j.get("said") or ""}.get(a["do"], "Done.")
+    bench.answer(S.design.root, a["at"], "done", j["said"] if j["state"] == "ended" else done)
+    _now.update(ask=None, doing=None, answered=a["at"])
+
+
+def answer(yes: bool):
+    """What the person says to what the assistant asked."""
+    a = _now["ask"]
+    if a is None:
+        return
+    root = S.design.root
+    _now.update(ask=None, answered=a["at"])
+    redraw()
+    if not yes:
+        return bench.answer(root, a["at"], "no", "They said no. Don't ask again unless they bring it up.")
+    if a["do"] in ("upload", "test", "listen"):
+        if occupied():
+            return bench.answer(root, a["at"], "no", "The board is busy with something they started.")
+        if _now["plugs"] is None or not any(p.port == a["port"] for p in _now["plugs"]):
+            return bench.answer(root, a["at"], "no", f"There is no board on {a['port']} any more.")
+        bench.answer(root, a["at"], "seen", going=True)
+        return begin({"ref": a["ref"], "port": a["port"], **({"upload": True} if a["do"] == "upload" else {"tests": a["names"]} if a["do"] == "test" else {"speed": a.get("speed") or 0})}, a)
+    ok = pass_on(a["do"], **({"text": a["text"]} if a["do"] == "send" else {}))
+    bench.answer(root, a["at"], "done", {"send": "Sent.", "restart": "Restarted.", "stop": "Stopped listening."}[a["do"]] if ok else "Nothing is listening to the board. Listen first.")
+
+
+# ---- the whole output as a text
+
+def _put_text():
+    t = next((t for t in bpy.data.texts if t.get(KEY)), None)
+    if t is None:
+        return
+    r = _now["record"]
+    if r is None:
+        return
+    had = _now["text"]
+    whole = [x for x in r.rows if not x.open]
+    if had is None or had[0] != (t.name, r.n) or had[1] > len(whole):
+        typed.write(t, "")
+        had = ((t.name, r.n), 0)
+    if new := whole[had[1]:]:
+        end = t.current_line_index >= len(t.lines) - 2
+        at = t.current_line_index, t.current_character
+        t.cursor_set(len(t.lines) - 1, character=len(t.lines[-1].body))
+        t.write("".join(bench.said(x) + "\n" for x in new))
+        if not end:
+            t.cursor_set(at[0], character=at[1])
+        for w in bpy.context.window_manager.windows:
+            for a in w.screen.areas:
+                if a.type == "TEXT_EDITOR" and a.spaces.active.text == t:
+                    if end:
+                        a.spaces.active.top = max(len(t.lines) - a.spaces.active.visible_lines + 1, 0)
+                    a.tag_redraw()
+    _now["text"] = had[0], len(whole)
+
+
+# ---- buttons
+
+class WithDesign:
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None
+
+
+class ATLAS_OT_board_look(WithDesign, bpy.types.Operator):
+    """Look again which boards are plugged in by USB"""
+    bl_idname, bl_label, bl_options = "atlas.board_look", "Look for boards", {"INTERNAL"}
+
+    def execute(self, context):
+        _now["plugs"] = None
+        look()
+        redraw()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_board_pick(WithDesign, bpy.types.Operator):
+    """Use this one"""
+    bl_idname, bl_label, bl_options = "atlas.board_pick", "Use this board", {"INTERNAL"}
+    port: StringProperty(options={"SKIP_SAVE"})
+    ref: StringProperty(options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        if self.port:
+            _now["port"] = self.port
+        if self.ref:
+            _now["ref"] = self.ref
+        redraw()
+        return {"FINISHED"}
+
+
+class Acts(WithDesign):
+    """Something that changes the board, so it is confirmed first."""
+
+    def _missing(self) -> str:
+        if _now["plugs"] is None:
+            return "Still looking which boards are plugged in. Try again in a moment."
+        if not _now["plugs"]:
+            return _now["trouble"]
+        if plug() is None:
+            return "Several boards are plugged in. Choose one first."
+        if not ref():
+            return "Nothing in this design has a program for an Arduino Uno."
+        if occupied():
+            return "The board is still busy."
+        try:
+            plugged.fits("arduino:avr:uno", plug())
+        except CommandError as e:
+            return str(e)[:1].upper() + str(e)[1:] + "."
+        return ""
+
+    def refuse(self) -> bool:
+        if S.refused():
+            return True
+        if text := self._missing():
+            S.say(text, True)
+        return bool(text)
+
+    def unknown(self) -> str:
+        p = plug()
+        return "" if p.fqbn else f"\nAtlas can't tell which board this is. Go on only if it is an Arduino Uno."
+
+
+class ATLAS_OT_board_upload(Acts, bpy.types.Operator):
+    """Put the program of this design on the board that is plugged in. It asks first, because that replaces what is on it"""
+    bl_idname, bl_label = "atlas.board_upload", "Put the program on it"
+
+    def invoke(self, context, event):
+        if self.refuse():
+            return {"CANCELLED"}
+        return context.window_manager.invoke_confirm(self, event, title=f"Put the program of {ref()} on {plug().called}?", confirm_text="Replace the program", icon="WARNING",
+                                                     message=f"It replaces the program that is on the board, which can't be brought back from here.\nIt starts at once, so motors and other things wired to it can move.{self.unknown()}")
+
+    def execute(self, context):
+        if self.refuse():
+            return {"CANCELLED"}
+        begin({"ref": ref(), "upload": True})
+        return {"FINISHED"}
+
+
+class ATLAS_OT_board_test(Acts, bpy.types.Operator):
+    bl_idname, bl_label = "atlas.board_test", "Run code tests on the board"
+    name: StringProperty(options={"SKIP_SAVE", "HIDDEN"})
+
+    @classmethod
+    def description(cls, context, props):
+        return "Run this test on the real board" if props.name else "Run the code tests on the real board, and show what it did beside the simulation"
+
+    def _split(self) -> tuple[list[str], list[str]]:
+        """The tests that can be run on a board, and why the others can't."""
+        can, cannot = [], []
+        for name in [self.name] if self.name else code_tests.of(S.data):
+            try:
+                bench.fit(S.data, name, ref())
+                can.append(name)
+            except CommandError as e:
+                cannot.append(f"{name} can't be run there: {e}")
+        return can, cannot
+
+    def invoke(self, context, event):
+        if self.refuse():
+            return {"CANCELLED"}
+        can, cannot = self._split()
+        if not can:
+            S.say(cannot[0][:1].upper() + cannot[0][1:] + "." if cannot else "There are no code tests yet.", True)
+            return {"CANCELLED"}
+        others = "".join(f"\n{c[:150]}" for c in cannot[:4])
+        return context.window_manager.invoke_confirm(self, event, title=f"Run {can[0] if len(can) == 1 else f'{len(can)} code tests'} on {plug().called}?", confirm_text="Replace the program and test", icon="WARNING",
+                                                     message=f"The program of {ref()} first replaces what is on the board, which can't be brought back from here.\nWhat is wired to it can move. Stay near, because a test can ask you to press a switch.{self.unknown()}{others}")
+
+    def execute(self, context):
+        if self.refuse():
+            return {"CANCELLED"}
+        if not (can := self._split()[0]):
+            return {"CANCELLED"}
+        begin({"ref": ref(), "tests": can})
+        return {"FINISHED"}
+
+
+class ATLAS_OT_board_listen(WithDesign, bpy.types.Operator):
+    """Show what the board prints. Its program keeps running"""
+    bl_idname, bl_label, bl_options = "atlas.board_listen", "Listen", {"INTERNAL"}
+
+    def execute(self, context):
+        if plug() is None:
+            S.say(_now["trouble"] or "Choose a board first.", True)
+            return {"CANCELLED"}
+        begin({"ref": ref()})
+        return {"FINISHED"}
+
+
+class ATLAS_OT_board_stop(WithDesign, bpy.types.Operator):
+    """Stop, and let go of the board, so that other programs can use it. An upload is finished first"""
+    bl_idname, bl_label, bl_options = "atlas.board_stop", "Stop", {"INTERNAL"}
+
+    def execute(self, context):
+        pass_on("stop")
+        return {"FINISHED"}
+
+
+class ATLAS_OT_board_restart(WithDesign, bpy.types.Operator):
+    """Restart the board, as its reset button does. What is wired to it can move"""
+    bl_idname, bl_label, bl_options = "atlas.board_restart", "Restart", {"INTERNAL"}
+
+    def execute(self, context):
+        pass_on("restart")
+        return {"FINISHED"}
+
+
+class ATLAS_OT_board_speed(WithDesign, bpy.types.Operator):
+    """How fast the board prints. It must be the same as in Serial.begin of its program"""
+    bl_idname, bl_label, bl_options = "atlas.board_speed", "Speed", {"INTERNAL"}
+    baud: IntProperty(options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        _now["speed"] = self.baud
+        if _now["state"]["state"] == "listening" and (baud := self.baud or _own()):
+            pass_on("speed", speed=baud)
+        redraw()
+        return {"FINISHED"}
+
+
+def _own() -> int | None:
+    return plugged.speed_of(programs.of(S.data).get(ref(), {}))
+
+
+class ATLAS_MT_board_speed(bpy.types.Menu):
+    bl_idname, bl_label = "ATLAS_MT_board_speed", "Speed"
+
+    def draw(self, context):
+        for baud in (0, *plugged.SPEEDS):
+            text = f"{baud} baud" if baud else f"As in the program, {_own()} baud" if _own() else "As in the program"
+            self.layout.operator("atlas.board_speed", text=text, icon="CHECKMARK" if baud == _now["speed"] else "BLANK1").baud = baud
+
+
+class ATLAS_OT_board_send(WithDesign, bpy.types.Operator):
+    """Send this to the board's serial port"""
+    bl_idname, bl_label = "atlas.board_send", "Send to the board"
+    text: StringProperty(name="Send", options={"SKIP_SAVE"})
+    end: EnumProperty(name="End with", items=[("n", "New line", "End it with a new line, as most programs expect"), ("rn", "Return and new line", "End it with both"), ("no", "Nothing", "Send only what you typed")])
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, confirm_text="Send")
+
+    def execute(self, context):
+        pass_on("send", text=self.text + {"n": "\n", "rn": "\r\n", "no": ""}[self.end])
+        return {"FINISHED"}
+
+
+class ATLAS_OT_board_hands(WithDesign, bpy.types.Operator):
+    bl_idname, bl_label, bl_options = "atlas.board_hands", "Done", {"INTERNAL"}
+    said: StringProperty(options={"SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, props):
+        return "It is set, so the test can go on" if props.said == "yes" else "It can't be set. The test ends here"
+
+    def execute(self, context):
+        pass_on("done", said=self.said)
+        return {"FINISHED"}
+
+
+class ATLAS_OT_board_answer(WithDesign, bpy.types.Operator):
+    bl_idname, bl_label, bl_options = "atlas.board_answer", "Answer the assistant", {"INTERNAL"}
+    yes: IntProperty(options={"SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, props):
+        return "Let it, this once" if props.yes else "Don't let it"
+
+    def execute(self, context):
+        answer(bool(self.yes))
+        return {"FINISHED"}
+
+
+class ATLAS_OT_board_output(WithDesign, bpy.types.Operator):
+    """Open all it printed in a window of its own, which goes on while it prints"""
+    bl_idname, bl_label, bl_options = "atlas.board_output", "Whole output", {"INTERNAL"}
+    record: IntProperty(options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        r = bench.record(S.design.root, self.record) if self.record else _now["record"] or bench.record(S.design.root)
+        if r is None:
+            S.say("Nothing has been printed yet.")
+            return {"CANCELLED"}
+        _now["record"], _now["text"] = r, None
+        t = next((t for t in bpy.data.texts if t.get(KEY)), None) or bpy.data.texts.new("Board output")
+        t[KEY] = "output"
+        _put_text()
+        typed.show(context, t, KEY)
+        return {"FINISHED"}
+
+
+class ATLAS_MT_board_records(bpy.types.Menu):
+    bl_idname, bl_label = "ATLAS_MT_board_records", "Earlier output"
+
+    def draw(self, context):
+        for n in reversed(bench.records(S.design.root)):
+            r = bench.record(S.design.root, n)
+            when = time.strftime("%d %b %H:%M", time.localtime(r.about.get("begun", 0)))
+            lines = sum(x.kind == "got" for x in r.rows)
+            self.layout.operator("atlas.board_output", text=f"{when}, {r.about.get('board', '')}, {lines} line{'s' * (lines != 1)}", translate=False).record = n
+
+
+class ATLAS_OT_test_beside(WithDesign, bpy.types.Operator):
+    """Show for each check what the simulation and the real board said"""
+    bl_idname, bl_label = "atlas.test_beside", "Simulation and board"
+    name: StringProperty(options={"SKIP_SAVE", "HIDDEN"})
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_popup(self, width=720)
+
+    def draw(self, context):
+        from . import tests
+        from .panels import paragraphs
+        la, r = self.layout, next((r for r in tests._now["rows"] if r["name"] == self.name), None)
+        la.label(text=f"Code test {self.name}", icon="EXPERIMENTAL", translate=False)
+        if r is None or "asks" not in r:
+            return
+        k = context.preferences.system.ui_scale
+        old = [w for w, on in (("the simulation", r["state"] == "old"), ("the board", (r["board"] or {}).get("state") == "old")) if on]
+        if old:
+            la.label(text=f"The design has changed since {' and '.join(old)} ran it.", icon="SORTTIME")
+        head = la.row()
+        for text in ("Check", "In simulation", f"On {r['board']['on']}" if r["board"] else "On the board"):
+            head.label(text=text, translate=False)
+        for line, text, here, there in code_tests.beside(r):
+            row = la.box().row()
+            for ok, said in ((None, f"Line {line}, {text}"), here, there):
+                col = row.column()
+                col.alert = ok is False
+                paragraphs(col, context, said, "NONE" if said.startswith("Line") else {True: "CHECKMARK", False: "CANCEL", None: "BLANK1"}[ok], wide=235 * k)
+        for note in (r["board"] or {}).get("notes", []):
+            paragraphs(la, context, note, wide=700 * k)
+        if (r["board"] or {}).get("wrong"):
+            paragraphs(la, context, f"On the board it couldn't be run, because {r['board']['wrong']}.", "ERROR", wide=700 * k)
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+
+# ---- the panel
+
+def question(la, context, wide=None):
+    """What the assistant wants to do with the board, if it waits for an answer."""
+    from .panels import paragraphs
+    if (a := _now["ask"]) is None:
+        return
+    box = la.box()
+    paragraphs(box, context, f"The assistant asks: {bench.question(a)}", "QUESTION", wide=wide)
+    row = box.row()
+    row.operator("atlas.board_answer", text="Yes", icon="CHECKMARK").yes = 1
+    row.operator("atlas.board_answer", text="No", icon="X").yes = 0
+
+
+def drawn(la, context, wide=None):
+    from .panels import paragraphs
+    say = lambda where, text, icon="NONE": paragraphs(where, context, text, icon, wide=wide)
+    j, p = _now["state"], plug()
+    la.operator_context = "INVOKE_DEFAULT"
+    question(la, context, wide)
+    if not _now["able"]:
+        return say(la, "Write a program for an Arduino Uno in this design first. Then it can be put on a real one here.")
+    if _now["plugs"] is None:
+        la.label(text="Looking for boards…", icon="SORTTIME")
+    elif not _now["plugs"]:
+        say(la, _now["trouble"], "INFO")
+    for x in _now["plugs"] or []:
+        row = la.row(align=True)
+        row.operator("atlas.board_pick", text=x.called[:1].upper() + x.called[1:], icon="RADIOBUT_ON" if x == p else "RADIOBUT_OFF", emboss=False, translate=False).port = x.port
+        if x == p:
+            row.operator("atlas.board_look", text="", icon="FILE_REFRESH")
+            known = x.words() if not x.title else _now["on"].get(x.port)
+            if known and j["state"] not in ("compiling", "uploading"):
+                say(la, known + ".")
+    if not p:
+        la.operator("atlas.board_look", text="Look again", icon="FILE_REFRESH")
+    if len(_now["able"]) > 1:
+        row = la.row(align=True)
+        row.label(text="Its program")
+        for r in _now["able"]:
+            row.operator("atlas.board_pick", text=r, depress=r == ref(), translate=False).ref = r
+    if busy():
+        if not j.get("wants"):
+            say(la, bench.headline(j) + ".", "SORTTIME" if j["state"] != "listening" else "PLAY")
+        if j.get("wants"):
+            box = la.box()
+            say(box, f"{j['wants']}. Then press Done.", "VIEW_PAN")
+            row = box.row()
+            row.operator("atlas.board_hands", text="Done", icon="CHECKMARK").said = "yes"
+            row.operator("atlas.board_hands", text="I can't", icon="X").said = "no"
+    elif j.get("wrong"):
+        col = la.column()
+        col.alert = True
+        say(col, j["said"], "ERROR")
+    col = la.column()
+    col.enabled = p is not None and not occupied()
+    col.operator("atlas.board_upload", text=f"Put the program of {ref()} on it…", icon="EXPORT")
+    if code_tests.of(S.data):
+        col.operator("atlas.board_test", text="Run code tests on it…", icon="EXPERIMENTAL")
+    row = la.row(align=True)
+    if busy():
+        row.operator("atlas.board_stop", icon="CANCEL")
+        sub = row.row(align=True)
+        sub.enabled = j["state"] == "listening"
+        sub.operator("atlas.board_restart", icon="LOOP_BACK")
+        sub.operator("atlas.board_send", text="Send…", icon="CONSOLE")
+    else:
+        sub = row.row(align=True)
+        sub.enabled = p is not None
+        sub.operator("atlas.board_listen", icon="PLAY")
+    now = j.get("speed") if j["state"] == "listening" else _now["speed"] or _own()
+    if busy():
+        row = la.row(align=True)
+    row.menu("ATLAS_MT_board_speed", text=f"{now} baud" if now else "Speed")
+    if r := _now["record"]:
+        box = la.box()
+        if not r.rows:
+            box.label(text="Nothing printed yet")
+        col = box.column(align=True)
+        col.scale_y = .8
+        k = context.preferences.system.ui_scale
+        most = max(18, int(((wide or context.region.width) - 60 * k) / (6.6 * k)))
+        for x in r.rows[-SHOWN:]:
+            text = x.text if x.kind == "note" else f"{x.t:.2f}  {'> ' if x.kind == 'sent' else ''}{x.text}"
+            col.label(text=text if len(text) <= most else text[:most - 1] + "…", icon="INFO" if x.kind == "note" else "NONE", translate=False)
+    if bench.records(S.design.root):
+        row = la.row(align=True)
+        row.operator("atlas.board_output", icon="TEXT")
+        row.menu("ATLAS_MT_board_records", text="Earlier")
+
+
+class ATLAS_PT_board(bpy.types.Panel):
+    bl_idname, bl_label, bl_order = "ATLAS_PT_board", "Real board", 2
+    bl_space_type, bl_region_type, bl_category = "VIEW_3D", "UI", motion.TAB
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and context.workspace.name == motion.TAB
+
+    def draw(self, context):
+        drawn(self.layout, context)
+
+
+class ATLAS_PT_board_2d(bpy.types.Panel):
+    bl_idname, bl_label, bl_order = "ATLAS_PT_board_2d", "Real board", 2
+    bl_space_type, bl_region_type, bl_category = "NODE_EDITOR", "UI", "Checks"
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and view_of(context) in ("schematic", "wiring")
+
+    def draw(self, context):
+        drawn(self.layout, context)
+
+
+class ATLAS_PT_board_popup(bpy.types.Panel):
+    bl_idname, bl_label = "ATLAS_PT_board_popup", "Real board"
+    bl_space_type, bl_region_type, bl_options, bl_ui_units_x = "TOPBAR", "HEADER", {"INSTANCED"}, 20
+
+    def draw(self, context):
+        drawn(self.layout, context, self.bl_ui_units_x * 20 * context.preferences.system.ui_scale)
+
+
+def _header(self, context):
+    if typed.of(context, KEY) is None or S.design is None:
+        return _draw[0][1](self, context)
+    la, j, r = self.layout, _now["state"], _now["record"]
+    la.template_header()
+    la.menu("ATLAS_MT_board_records", text=f"{r.about.get('board', 'Board')}, {time.strftime('%d %b %H:%M', time.localtime(r.about.get('begun', 0)))}" if r else "Board output")
+    la.operator_context = "INVOKE_DEFAULT"
+    if busy():
+        if j["state"] != "listening":
+            la.label(text=bench.headline(j))
+        la.operator("atlas.board_stop", icon="CANCEL")
+        row = la.row(align=True)
+        row.enabled = j["state"] == "listening"
+        row.operator("atlas.board_restart", icon="LOOP_BACK")
+        row.operator("atlas.board_send", text="Send…", icon="CONSOLE")
+    else:
+        la.operator("atlas.board_listen", icon="PLAY")
+    now = j.get("speed") if j["state"] == "listening" else _now["speed"] or _own()
+    la.menu("ATLAS_MT_board_speed", text=f"{now} baud" if now else "Speed")
+
+
+CLASSES = [ATLAS_OT_board_look, ATLAS_OT_board_pick, ATLAS_OT_board_upload, ATLAS_OT_board_test, ATLAS_OT_board_listen, ATLAS_OT_board_stop, ATLAS_OT_board_restart, ATLAS_OT_board_speed, ATLAS_MT_board_speed, ATLAS_OT_board_send,
+           ATLAS_OT_board_hands, ATLAS_OT_board_answer, ATLAS_OT_board_output, ATLAS_MT_board_records, ATLAS_OT_test_beside, ATLAS_PT_board, ATLAS_PT_board_2d, ATLAS_PT_board_popup]
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    _draw.append((bpy.types.TEXT_HT_header, bpy.types.TEXT_HT_header.draw))
+    bpy.types.TEXT_HT_header.draw = _header
+
+
+def unregister():
+    for cls, fn in _draw:
+        cls.draw = fn
+    _draw.clear()
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, browse, code_tests, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover, trials
+from atlas import advise, alerts, bench, browse, code_tests, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover, trials
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -51,7 +51,7 @@ Work from the ground up, like an engineer:
    When it has to work in a real place, atlas_room brings in a scan of it from a phone. Every movement then runs in that room, against its walls and furniture. Weights and materials there are guesses until the person says otherwise: name them as such in your answer. For "will it work there?" run atlas_trials, which tries many values for all that nobody knows exactly, instead of trusting one run.
    atlas_robot writes the assembly for ROS 2, Gazebo and MuJoCo, without the scanned room.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
-   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or a bare ATmega328P. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_camera shows what a camera on a part sees.
+   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or a bare ATmega328P. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_board puts the program on a real Arduino Uno, reads what it prints and runs those tests on it; the person says yes to each of these, so ask for one only when they want it on the real board. atlas_camera shows what a camera on a part sees.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
    Wires off the board: say where the pins of motors, batteries and other bought parts are with place_wire_end, then atlas_harness lays the wires through the model and gives their lengths. Exporting then writes the cut list, connector table and a test sheet to go through before power.
 7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result, close up (names) wherever details matter.
@@ -909,6 +909,62 @@ def atlas_tests(names: list[str] = [], run: str = "changed") -> str:
         rows = code_tests.run(here(), d.data, names, run)
     said = [code_tests.in_words(r) + "".join(f"\n  {line}" for line in (r.get("told", []) if r["state"] == "failed" else [])) for r in rows if not names or r["name"] in names]
     return "\n".join(said) or "There are no tests yet. Write one with the set_code_test command."
+
+
+@tool
+def atlas_board(do: str = "look", ref: str = "", port: str = "", text: str = "", names: list[str] = [], speed: int = 0, last: int = 60) -> str:
+    """The real board on the person's desk, such as an Arduino Uno on USB. Use it only when they want something on the real one.
+    do: look says which boards are plugged in and what is on them; read gives the last lines that the board printed (last: how many; text: only lines with this in them); listen shows what it prints from now on, and stop ends that.
+    upload puts the program of a board of the design on it, and replaces what is there; test runs the code tests in names (all if empty) on it, after the same upload; restart is its reset button; send writes text to its serial port, with "\n" at the end if the program waits for a line.
+    Those four act on real things: motors can start. So each asks the person first and waits for their yes, which can take minutes. If they say no, leave it.
+    ref: which board of the design, if several have a program. port: which one, such as COM3, if several are plugged in. speed: baud, 0 for the one in Serial.begin.
+    So far only an Arduino Uno takes a program. A test on the board can check only what the program prints, so have the program print what matters; atlas_tests shows each result beside the simulated one."""
+    from atlas.elec import plugged
+    if do not in ("look", "read", *bench.FREE, *bench.ACTS):
+        raise CommandError(f"do is look, read, {', '.join((*bench.FREE, *bench.ACTS))}")
+    j = bench.now(ROOT)
+    if do == "read":
+        if (r := bench.record(ROOT)) is None:
+            raise CommandError("nothing has been read from a board yet; listen to it first")
+        rows = [x for x in r.rows if text in x.text] if text else r.rows
+        return "\n".join([f"{r.about.get('board')}, from {time.strftime('%d %b %H:%M', time.localtime(r.about['begun']))}, {'still listening' if j['state'] == 'listening' else 'not listening any more'}. {len(rows)} lines; times are from the program's start.", *map(bench.said, rows[-max(last, 1):])])
+    data = design().data
+    if do == "look":
+        have = plugged.found()
+        if not have:
+            return plugged.none_there() + "."
+        return "\n".join([f"{p.words()}. {bench.on_it(ROOT, data, p)}." for p in have] + ([bench.headline(j) + "."] if j["state"] != "ended" else []))
+    if drafts.current(ROOT):
+        raise CommandError("this is a scratch copy, and the board gets the program of the real design. Bring the change over or leave the copy first")
+    if do in ("stop", "send", "restart"):
+        if j["state"] != "listening":
+            raise CommandError("nothing is listening to the board now")
+        if do == "send" and not text:
+            raise CommandError("give the text to send")
+        return bench.ask(ROOT, do, port=j["port"], title=j.get("title", ""), **({"text": text} if do == "send" else {}))["said"]
+    which, plug = bench.chosen(data, ref), plugged.at(port)
+    more = {"speed": speed}
+    if do != "listen":
+        ckt = circuit.Circuit(data)
+        plugged.fits(programs.board_of(ckt.devices[which])["fqbn"], plug)
+        if (b := programs.build(ckt, which)).mistakes:
+            raise CommandError(f"the program of {which} doesn't compile. {programs.in_words(b)}")
+    if do == "test":
+        more, cannot = {"names": []}, []
+        for n in names or code_tests.of(data):
+            if n not in code_tests.of(data):
+                raise CommandError(f"there is no test {n!r}")
+            try:
+                bench.fit(data, n, which)
+                more["names"].append(n)
+            except CommandError as e:
+                cannot.append(f"{n} can't be run on a board: {e}")
+        if not more["names"]:
+            raise CommandError("; ".join(cannot) or "there are no code tests yet")
+    got = bench.ask(ROOT, do, ref=which, port=plug.port, title=plug.title, unknown=not plug.fqbn, **more)
+    if do != "test" or got["state"] == "no":
+        return got["said"]
+    return "\n".join([got["said"], *(code_tests.in_words(r) for r in code_tests.standing(ROOT, data) if r["name"] in more["names"]), *cannot])
 
 
 @tool

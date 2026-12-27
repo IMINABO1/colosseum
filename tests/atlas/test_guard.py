@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "modules"))
-from atlas.agent.guard import SIMULATOR, VIDEO, strays, wants_video  # noqa: E402
+from atlas.agent.guard import BOARD, SIMULATOR, VIDEO, strays, wants_video  # noqa: E402
 from atlas.agent.providers import Codex  # noqa: E402
 
 
@@ -62,3 +62,12 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_the_real_board_is_only_reached_through_atlas():
+    for command in ("avrdude -p atmega328p -P COM3 -U flash:w:x.hex", '& "C:\\x\\arduino-cli.exe" upload -p COM3 -b arduino:avr:uno', "$p = New-Object System.IO.Ports.SerialPort COM3,9600", "python -c 'import serial; serial.Serial(\"COM3\")'",
+                    "echo x > //./COM3", "echo '{\"do\": \"send\"}' >> .atlas/bench/inbox.jsonl"):
+        assert strays("Bash", {"command": command}) == BOARD, command
+    for command in ("arduino-cli compile -b arduino:avr:uno x", "ls .atlas/runs", "echo upload the board"):
+        assert strays("Bash", {"command": command}) == "", command
+    assert strays("mcp__atlas__atlas_board", {"do": "upload"}) == ""

@@ -324,6 +324,17 @@ class _Pair:
         return np.nan_to_num(np.linalg.norm(self.mid - self.mid[i], axis=1) + turned * self.far, nan=np.inf) + 1e-6
 
 
+def told_line(lines, ref: str, word: str, seconds: float, where: str) -> Line:
+    """A number that a program prints after a word, as in "speed: 12.5", from each time it did to the next. lines: [when, text]."""
+    if not lines:
+        raise CommandError(f"{ref} printed nothing {where}")
+    rows = [(t, float(m[1])) for t, text in lines if (m := re.search(rf"(?<![\w.]){re.escape(word)}\s*[:=]?\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", text))]
+    if not rows:
+        raise CommandError(f"{ref} never printed a number after {word!r}; it printed lines such as {lines[-1][1]!r}")
+    x, y = np.array(rows).T
+    return Line(f"told({ref}, {word})", "", np.append(np.repeat(x, 2)[1:], seconds), np.repeat(y, 2))
+
+
 class Reader:
     """Reads any quantity out of a kept run, also those that nobody asked to see when it was simulated."""
 
@@ -460,20 +471,9 @@ class Reader:
 
     # the circuit
 
-    def _told(self, ref: str, word: str) -> Line:
-        """A number that a program prints after a word, as in "speed: 12.5", from each time it did to the next."""
-        lines = (self.more.get("told") or {}).get(ref)
-        if not lines:
-            raise CommandError(f"{ref} printed nothing in run {self.facts['run']}")
-        rows = [(t, float(m[1])) for t, text in lines if (m := re.search(rf"(?<![\w.]){re.escape(word)}\s*[:=]?\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", text))]
-        if not rows:
-            raise CommandError(f"{ref} never printed a number after {word!r}; it printed lines such as {lines[-1][1]!r}")
-        x, y = np.array(rows).T
-        return Line(f"told({ref}, {word})", "", np.append(np.repeat(x, 2)[1:], self.facts["seconds"]), np.repeat(y, 2))
-
     def _signal(self, text: str) -> Line:
         if m := re.fullmatch(r"told\s*\(\s*(\w+)\s*,(.+)\)", text):
-            return self._told(m[1], m[2].strip().strip("'\""))
+            return told_line((self.more.get("told") or {}).get(m[1]), m[1], m[2].strip().strip("'\""), self.facts["seconds"], f"in run {self.facts['run']}")
         if m := re.fullmatch(r"charge\s*\(\s*(\w+)\s*\)", text, re.I):
             kept = (self.more.get("signals") or {}).get("charge", {})
             if m[1] not in kept:

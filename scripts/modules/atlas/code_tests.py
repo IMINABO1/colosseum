@@ -501,8 +501,8 @@ def _say(v: float, unit: str) -> str:
 
 # ---- how they stand
 
-def _kept(root, name: str) -> dict | None:
-    f = home(root, name) / "result.json"
+def _kept(root, name: str, file: str = "result.json") -> dict | None:
+    f = home(root, name) / file
     try:
         return _read(str(f), f.stat().st_mtime_ns)
     except (OSError, ValueError):
@@ -525,7 +525,7 @@ def standing(root, data: dict, ckt: Circuit | None = None) -> list[dict]:
         except CommandError as e:
             out.append({**row, "state": "wrong", "said": str(e)})
             continue
-        row |= {"seconds": plan.seconds, "checks": len(plan.checks)}
+        row |= {"seconds": plan.seconds, "checks": len(plan.checks), "asks": [(c.line, f"check {c.text}") for c in plan.checks], "board": _on_board(_kept(root, name, "board.json"), now)}
         got = _kept(root, name)
         if got is None:
             out.append({**row, "state": "unrun"})
@@ -536,12 +536,51 @@ def standing(root, data: dict, ckt: Circuit | None = None) -> list[dict]:
     return out
 
 
+def _on_board(got: dict | None, mark: str) -> dict | None:
+    """What came of a test on the real board, and whether that still counts. Its state is passed, failed, unsure or old."""
+    if got is None:
+        return None
+    failed = got["wrong"] or got.get("fell") or any(ok is False for _, ok, _ in got["rows"])
+    return {**got, "state": "old" if got["mark"] and got["mark"] != mark else "passed" if got["ok"] else "failed" if failed else "unsure"}
+
+
+def on_board(row: dict) -> str:
+    """How a test stands on the real board, in words, or nothing if it hasn't run there."""
+    if (b := row.get("board")) is None:
+        return ""
+    where = "On the real board" if b["real"] else "On the stand-in, which isn't a real board"
+    if b["state"] == "old":
+        return f"{where}: the design has changed since it ran there"
+    if b["wrong"]:
+        return f"{where}: it couldn't be run, because {b['wrong']}"
+    made, left = [r for r in b["rows"] if r[1] is not None], [r for r in b["rows"] if r[1] is None]
+    bad = [f"line {k}: {said}" for k, ok, said in made if not ok]
+    if b["state"] == "failed":
+        return f"{where}: FAILED. {'; '.join([*b['notes'][:b.get('fell', 0)], *bad])}"
+    if b["state"] == "unsure":
+        return f"{where}: can't be told. {'; '.join(f'line {k}: {said}' for k, _, said in left if 'too close' in said.lower())}"
+    return f"{where}: passed, {len(made)} check{'s' * (len(made) != 1)}" + (f"; {len(left)} can't be made there" if left else "")
+
+
+def beside(row: dict) -> list[tuple[int, str, tuple, tuple]]:
+    """Each check, by its line, with what the simulation and the real board said of it, as (whether it holds, words)."""
+    none = (None, "Not run yet")
+    here = {k: (ok, said) for k, ok, said, _ in row["rows"]}
+    there = {k: (ok, said) for k, ok, said in (row.get("board") or {"rows": []})["rows"]}
+    return [(k, text, here.get(k, none), there.get(k, none)) for k, text in row["asks"]]
+
+
 def why(row: dict) -> str:
     bad = [f"line {k}, {text}: {said}" for k, ok, said, text in row["rows"] if not ok]
     return "; ".join([*([row["said"]] if row["said"] else []), *row["notes"][:row.get("fell", 0)], *bad])
 
 
 def in_words(row: dict) -> str:
+    there = on_board(row)
+    return simulated(row) + (f". {there}" if there else "")
+
+
+def simulated(row: dict) -> str:
     about = f" ({row['why']})" if row["why"] else ""
     if row["state"] == "unrun":
         return f"{row['name']}: not run yet{about}"
@@ -557,9 +596,14 @@ def in_words(row: dict) -> str:
 def findings(root, data: dict, ckt: Circuit | None = None) -> list[Finding]:
     out, waive = [], data["rules"]["waive"]
     for row in standing(root, data, ckt):
+        about = f" It is there because: {row['why']}." if row["why"] else ""
+        if (row.get("board") or {}).get("state") == "failed":
+            key = f"code_test_board:{row['name']}"
+            out.append(Finding("code_test", f"Code test {row['name']} failed on the real board", f"{on_board(row)}. In simulation it {'passed' if row['state'] == 'passed' else 'has not passed either'}.{about}",
+                               "Compare what the two said, and change the program, the circuit or the wiring.", ERROR, "sim", {}, key=key, waived=waive.get(key, "")))
         if row["state"] == "passed":
             continue
-        key, about = f"code_test:{row['name']}", f" It is there because: {row['why']}." if row["why"] else ""
+        key = f"code_test:{row['name']}"
         if row["state"] == "failed":
             title, message, fix, level = f"Code test {row['name']} failed", f"{why(row)}.{about}", "Change the program or the circuit, and run the test again.", ERROR
         elif row["state"] == "wrong":

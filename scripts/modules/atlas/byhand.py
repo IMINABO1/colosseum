@@ -724,7 +724,7 @@ form("Notes and copies", "dismiss_import_notes", "Hide the import notes", "", mi
 # ---- what has no form, because something else does it
 
 BUTTONS = {     # tool: the button that does the same
-    "atlas_get": "atlas.script", "atlas_library": "atlas.add_device", "atlas_import_design": "atlas.import_design", "atlas_check": "atlas.open_checks", "atlas_code": "atlas.program", "atlas_chip": "atlas.chip_run", "atlas_jobs": "atlas.form_stop",
+    "atlas_get": "atlas.script", "atlas_library": "atlas.add_device", "atlas_import_design": "atlas.import_design", "atlas_check": "atlas.open_checks", "atlas_code": "atlas.program", "atlas_chip": "atlas.chip_run", "atlas_board": "atlas.board_upload", "atlas_jobs": "atlas.form_stop",
     "atlas_render": "atlas.frame", "atlas_sketch": "atlas.pad", "atlas_look": "atlas.look", "atlas_show": "atlas.hide", "atlas_undo": "atlas.undo", "atlas_history": "atlas.history", "atlas_restore": "atlas.version_restore", "atlas_name_version": "atlas.version_name",
     "atlas_apply": "atlas.form_run", "atlas_start": "atlas.form_run", "atlas_commands": "atlas.find", "atlas_guide": "atlas.find", "atlas_screen": "atlas.chat_picture"}
 THROUGH = {     # a command that only carries what a tool worked out: that tool's form

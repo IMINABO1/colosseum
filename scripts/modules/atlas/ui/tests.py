@@ -319,11 +319,17 @@ def listed(la, context, wide=None):
         sub.operator("atlas.test_run", text="", icon="PLAY").name = r["name"]
         if r["state"] in ("passed", "failed") and r["run"]:
             row.operator("atlas.test_show", text="", icon="GRAPH").name = r["name"]
+        if r.get("board"):
+            row.operator("atlas.test_beside", text="", icon="ARROW_LEFTRIGHT").name = r["name"]
         row.operator("atlas.test_delete", text="", icon="X").name = r["name"]
+        if there := code_tests.on_board(r):
+            col = box.column()
+            col.alert = r["board"]["state"] == "failed"
+            paragraphs(col, context, there[:300], "PLUGIN", wide=wide)
         if r["state"] == "passed":
             continue
         if r["state"] != "failed":
-            paragraphs(box, context, code_tests.in_words(r).partition(": ")[2][:300], wide=wide)
+            paragraphs(box, context, code_tests.simulated(r).partition(": ")[2][:300], wide=wide)
             continue
         for text in [*([r["said"]] if r["said"] else []), *r["notes"][:r["fell"]], *(f"Line {k}, {what}: {said}" for k, ok, said, what in r["rows"] if not ok)][:4]:
             paragraphs(box, context, text, wide=wide)
@@ -337,6 +343,8 @@ def listed(la, context, wide=None):
         r.operator("atlas.test_run", text="Run changed" if any(x["state"] != "passed" for x in rows) else "Run again", icon="PLAY").every = all(x["state"] == "passed" for x in rows)
         r.operator("atlas.test_run", text="All").every = True
     la.operator("atlas.test_new", icon="ADD")
+    if rows and wide:       # elsewhere the Real board panel is beside this one
+        la.operator("atlas.board_test", text="Run on the real board…", icon="PLUGIN")
     if rows:
         on = settings().get("tests_run_themselves", True)
         la.operator("atlas.test_themselves", icon="CHECKBOX_HLT" if on else "CHECKBOX_DEHLT", emboss=False)

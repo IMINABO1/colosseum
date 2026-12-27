@@ -591,7 +591,7 @@ TOOLS = {"atlas_get": "Read the design", "atlas_apply": "Changed the design", "a
          "ToolSearch": "Got its tools ready", "Glob": "Looked for files", "Grep": "Searched the files", "Read": "Read a file", "Write": "Wrote a file", "Edit": "Edited a file",
          "atlas_look": "Moved your view", "Bash": "Ran a command", "PowerShell": "Ran a command", "WebSearch": "Searched the web", "WebFetch": "Read a web page", "compact": "Summed up the older messages",
          "atlas_camera": "Looked through a camera", "atlas_place": "Placed the parts", "atlas_stack": "Added up tolerances", "atlas_drawing": "Drew a drawing", "atlas_designs": "Looked in the library", "atlas_insert": "Put in a design", "atlas_save_design": "Kept a design",
-         "atlas_advise": "Compared materials", "atlas_harness": "Laid the wires", "atlas_stress": "Worked out how strong it is", "atlas_load_cases": "Looked at the load cases", "atlas_measured": "Compared with a measurement", "atlas_robot": "Wrote the robot's files", "atlas_limits": "Read a part's limits", "atlas_faults": "Tested faults", "atlas_trials": "Tried it many times", "atlas_tests": "Tested the code", "atlas_start": "Started work in the background", "atlas_jobs": "Checked the background work", "atlas_draft": "Used a scratch copy", "atlas_notes": "Used the notes", "atlas_search": "Searched everything"}
+         "atlas_advise": "Compared materials", "atlas_harness": "Laid the wires", "atlas_stress": "Worked out how strong it is", "atlas_load_cases": "Looked at the load cases", "atlas_measured": "Compared with a measurement", "atlas_robot": "Wrote the robot's files", "atlas_limits": "Read a part's limits", "atlas_faults": "Tested faults", "atlas_trials": "Tried it many times", "atlas_tests": "Tested the code", "atlas_board": "Used the real board", "atlas_start": "Started work in the background", "atlas_jobs": "Checked the background work", "atlas_draft": "Used a scratch copy", "atlas_notes": "Used the notes", "atlas_search": "Searched everything"}
 
 
 QUIET = {"ToolSearch", "Glob", "Grep", "atlas_guide", "atlas_commands", "atlas_screen", "atlas_get", "atlas_library", "atlas_connectors", "atlas_rules"}
@@ -611,8 +611,8 @@ def draw(region):
     base = 12 * k + box_h + 12 * k
     y = base + lead + (58 * k if C.pictures else 0)
     above = y
-    if C.asking:
-        y = _ask(region, y, W, pad, size, lead, k)
+    if q := _question():
+        y = _ask(region, q, y, W, pad, size, lead, k)
     top = y
     y -= C.offset
     for w in reversed(C.waiting):
@@ -651,8 +651,8 @@ def draw(region):
     if not C.items:
         _welcome(H, W, pad, size, lead)
     gpu2d.box(region, 0, 0, W, top - 6 * k, BG)
-    if C.asking:
-        _ask(region, above, W, pad, size, lead, k)
+    if q:
+        _ask(region, q, above, W, pad, size, lead, k)
     C.lines = [r for r in C.lines if top - 6 * k < r[1] < H]
     _scrollbar(region, W, H, top, k)
     _copy_button(region, W, H, top, k)
@@ -949,13 +949,22 @@ def fade_soft():
     return (*SOFT[:3], .7)
 
 
-def _ask(region, y, W, pad, size, lead, k):
-    """An approval the assistant is waiting for. Only the person can answer it."""
-    q = C.asking
+def _question() -> dict | None:
+    """An approval the assistant is waiting for: for a step of its own, or for something on the real board, which "Allow everything" never covers."""
+    if C.asking:
+        return C.asking
+    from . import bench as board
+    from .. import bench
+    if a := board._now["ask"]:
+        return {"title": "The assistant asks for your yes", "input": bench.question(a), "options": [{"name": "Yes", "id": "yes"}, {"name": "No", "id": "no"}], "board": True}
+
+
+def _ask(region, q, y, W, pad, size, lead, k):
+    """Only the person can answer it."""
     detail = q["input"] if isinstance(q["input"], str) else json.dumps(q["input"], default=str)
     rows = wrap(str(q["title"]), W - 4 * pad, size)[:3] + wrap(detail, W - 4 * pad, size * .88)[:6]
     x, line, places = 2 * pad, 0, []
-    for name, does in [*((o["name"], f"ask:{o['id']}") for o in q["options"]), ("Allow everything", "permit:all")]:
+    for name, does in [*((o["name"], f"{'board' if q.get('board') else 'ask'}:{o['id']}") for o in q["options"]), *([] if q.get("board") else [("Allow everything", "permit:all")])]:
         blf.size(0, size)
         w = blf.dimensions(0, name)[0] + 22 * k
         if places and x + w > W - 2 * pad:
@@ -995,6 +1004,9 @@ class ATLAS_OT_chat_click(bpy.types.Operator):
         kind, _, what = (name or "").partition(":")
         if kind == "ask":
             C.reply(what)
+        elif kind == "board":
+            from .bench import answer
+            answer(what == "yes")
         elif kind == "permit":
             S.opts.permit = what
         elif kind == "open":

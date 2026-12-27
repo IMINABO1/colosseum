@@ -5,7 +5,7 @@ import traceback
 
 import bpy
 
-from . import chat, chips, code, edit2d, edit3d, forms, groups, history, look, loom, motion, notes, pad, panels, parts, push, scene, script, tests, trials
+from . import bench, chat, chips, code, edit2d, edit3d, forms, groups, history, look, loom, motion, notes, pad, panels, parts, push, scene, script, tests, trials
 from .state import S, redraw, start_project, view_of  # noqa: F401
 
 _last = [0.0]
@@ -19,7 +19,7 @@ def _pump():
 
 def tick():
     """Runs all the time: picks up edits from agents, typed values, chat text, and keeps the current moving."""
-    for each in (panels.run_edits, S.tick, chips.tick, code.tick, tests.tick, trials.tick, script.tick, notes.tick, forms.tick, pad.tick, _pump, motion.tick, scene.copied_by_hand, scene.moved_by_hand, scene.drawn_by_hand,
+    for each in (panels.run_edits, S.tick, chips.tick, code.tick, tests.tick, bench.tick, trials.tick, script.tick, notes.tick, forms.tick, pad.tick, _pump, motion.tick, scene.copied_by_hand, scene.moved_by_hand, scene.drawn_by_hand,
                  scene.selected_by_hand, scene.close_box, look.follow, loom.follow):
         try:
             each()
@@ -74,7 +74,7 @@ def begin():
 
 
 def register():
-    for m in (edit2d, pad, parts, edit3d, push, chat, look, motion, history, loom, groups, notes, forms, panels, chips, code, tests, trials, script, scene):
+    for m in (edit2d, pad, parts, edit3d, push, chat, look, motion, history, loom, groups, notes, forms, panels, chips, code, tests, bench, trials, script, scene):
         m.register()
     bpy.app.timers.register(tick, first_interval=.5, persistent=True)
     bpy.app.timers.register(begin, first_interval=.2, persistent=True)
@@ -84,5 +84,5 @@ def unregister():
     for fn in (tick, begin):
         if bpy.app.timers.is_registered(fn):
             bpy.app.timers.unregister(fn)
-    for m in (scene, script, trials, tests, code, chips, panels, forms, notes, groups, loom, history, motion, look, chat, push, edit3d, parts, pad, edit2d):
+    for m in (scene, script, trials, bench, tests, code, chips, panels, forms, notes, groups, loom, history, motion, look, chat, push, edit3d, parts, pad, edit2d):
         m.unregister()
