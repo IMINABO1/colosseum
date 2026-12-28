@@ -49,6 +49,13 @@ class Place:
         self._note(name, self.kinds[k], self.floor, [self._made(k), "grip(floor)"])
         return {"contype": str(1 << self.bit[k]), "conaffinity": str(self.robot)}
 
+    def stands(self, c: str, name: str) -> list[tuple[float, dict]]:
+        """The same for a component that nothing moves and other things stand on: once for each kind of surface that can touch it, with the grip for just those two."""
+        mine, out = self.faces[c], []
+        for which, bit, k in self._copies():
+            out.append((self._note(f"{name}_{which}", self.kinds[k], self.kinds[mine], [self._made(k), *([self._made(mine)] if k != mine else [])]), {"name": f"{name}_{which}", "contype": "0", "conaffinity": str(bit), "priority": "2"}))
+        return out
+
     def _note(self, name: str, a, b, by: list[str]) -> float:
         """Remembers what the friction in the file comes from. rests: what it is until they slip."""
         slides, _, self.rests[name] = _meet(a, b, self.around)

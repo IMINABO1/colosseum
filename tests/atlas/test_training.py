@@ -598,6 +598,29 @@ def test_two_motors_on_one_hinge_pull_together_in_mujoco_too():
     assert not any("On the way" in x for x in second.words(r))
 
 
+def test_what_stands_loose_on_the_design_is_in_mujoco_too():
+    """A block pushed along a plate that is held still, and nothing joins them. It goes as far as the grip between those two lets it, which isn't the grip of either on the floor."""
+    block = part("block", {"type": "box", "size": [40, 40, 40]}, material="steel")
+    plate = part("plate", {"type": "box", "size": [900, 200, 20]}, material="nylon")
+    d = make(plate, block, put("plate", ground=True), put("block", at=[-300, 0, 20]), around(medium="vacuum", floor_material="rubber"))
+    near_grip, floor = surroundings(d.data).grip("steel", "nylon"), surroundings(d.data).grip("steel", "rubber")
+    assert abs(floor - near_grip) > .1
+    with tempfile.TemporaryDirectory() as t:
+        r, own = exported(d, t, apart=True)
+        assert {k.name for k in (r.links[0], *r.beside)} == {"plate", "block"} and r.still == {"plate"}
+        assert not (own / "urdf").exists() and (own / "mjcf" / f"{r.name}.xml").read_text().count("<freejoint") == 1
+        refused("nothing joins these 2 things", exported, d, t)
+    if not python("MUJOCO"):
+        return
+    kg, push, slows = .04 ** 3 * 7850, 5.0, near_grip * G
+    a = push / kg - slows
+    want = (a * .2 ** 2 / 2 + (a * .2) ** 2 / (2 * slows)) * 1000
+    r = checked(d, 1.0, release=False, push=[{"on": "block", "force": [push, 0, 0], "from": 0, "to": .2}])
+    g = gap(r, "block")
+    near(g["net_there"], want, .03)
+    assert g["end"] < .03 * g["went"] and not any("isn't joined" in n for n in r["notes"]), (want, g)
+
+
 def test_a_gap_that_closes_again_is_said():
     row = lambda name, end, most: {"name": name, "unit": "mm", "went": 40.0, "net": 0.0, "net_there": 0.0, "end": end, "most": most, "at": 4.5}
     r = {"version": "4", "run": 1, "called": "a run", "warnings": [], "notes": [], "gaps": [row("tip", .1, 24), row("wrist", .1, 20), row("base", .2, .3)], "tries": {"hard": [row("tip", .1, 5)], "steps": [row("tip", .1, 24)]}}

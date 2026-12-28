@@ -117,6 +117,8 @@ class Robot:
     lost: list = field(default_factory=list)        # those of the notes that make it move otherwise in MuJoCo
     place: object = None            # the scanned room round it, if that was exported too
     plain: object = None            # and only the floor
+    beside: list[Link] = field(default_factory=list)        # what else nothing hangs from, when what isn't joined to the robot is in it too
+    still: set[str] = field(default_factory=set)            # which of the base and those are fixed to the world
 
     @property
     def axes(self) -> list[Axis]:
@@ -131,7 +133,7 @@ class Robot:
 
     def poses(self, values: dict[str, float]) -> dict[str, np.ndarray]:
         """Each link's frame in the design's world, with its joints at these values in m and rad."""
-        out = {self.links[0].name: self.links[0].at}
+        out = {k.name: k.at for k in (self.links[0], *self.beside)}
         for j in self.joints:
             out[j.child.name] = out[j.parent.name] @ j.reach(values)
         return out
@@ -236,7 +238,7 @@ def _package(name: str) -> str:
     return name if len(name) > 1 and name[0].isalpha() else f"robot_{name}".strip("_")
 
 
-def _thing(design, m: Model, ids: list[str], free: list[str], base: str, held: bool | None):
+def _thing(design, m: Model, ids: list[str], free: list[str], base: str, held: bool | None, apart: bool):
     """The components to export, the pieces they move as, and the joints between those."""
     ends = {k: [c for c, _ in j.ends] for k, j in m.joints.items() if k not in free}
     cut_off = [k for k, cs in ends.items() if 0 < sum(c in ids for c in cs) < len(cs)]
@@ -266,12 +268,15 @@ def _thing(design, m: Model, ids: list[str], free: list[str], base: str, held: b
         thing = next(t for t in things if base in t)
     elif len(things) == 1:
         thing = things[0]
+    elif apart:
+        thing = ids
     else:
         big = sorted(things, key=lambda t: -sum(m.components[c].mass for c in t))
         named = [f"{max(t, key=lambda c: m.components[c].mass)} ({len(t)} part{'s' * (len(t) > 1)})" for t in big[:6]]
         raise CommandError(f"nothing joins these {len(things)} things to each other, and a robot is one of them: {', '.join(named)}{' and more' if len(big) > 6 else ''}. "
                            "Name a part of the one you want as base, or list its parts or its group in what")
-    return thing, [sorted(g, key=lambda c: -m.components[c].mass) for g in solid.groups() if g[0] in thing], {k: j for k, j in moving.items() if j.ends[0][0] in thing}, base, [c for c in ground if c in thing], cut_off, len(ids) - len(thing)
+    things = [set(t) for t in things if t[0] in thing]
+    return thing, things, [sorted(g, key=lambda c: -m.components[c].mass) for g in solid.groups() if g[0] in thing], {k: j for k, j in moving.items() if j.ends[0][0] in thing}, base, [c for c in ground if c in thing], cut_off, len(ids) - len(thing)
 
 
 # ---- the joints
@@ -427,9 +432,10 @@ def sound(mass: float, inertia: np.ndarray) -> str:
     return "its inertia isn't above 0" if a <= 0 else "one of its inertias is more than the other two together" if a + b < c * (1 - 1e-9) else ""
 
 
-def robot(design, what: list | str | None = None, base: str = "", free: list | str | None = None, held: bool | None = None, geared: dict | None = None, name: str = "", collision: str = "pieces") -> Robot:
+def robot(design, what: list | str | None = None, base: str = "", free: list | str | None = None, held: bool | None = None, geared: dict | None = None, name: str = "", collision: str = "pieces", apart: bool = False) -> Robot:
     """The assembly as links and joints. what: components, groups or patterns to take, or all. base: the part the others hang from. free: rigid joints that only park something.
-    held: whether the base is fixed to the world; without it, it is if the design grounds it. geared: {"follower": ["leader", ratio]}. collision: "pieces" (to 0.4 % of each part's volume), "rough" (3 %), "hull" or "none"."""
+    held: whether the base is fixed to the world; without it, it is if the design grounds it. geared: {"follower": ["leader", ratio]}. collision: "pieces" (to 0.4 % of each part's volume), "rough" (3 %), "hull" or "none".
+    apart: also what nothing joins to the robot, each thing by itself. Only MuJoCo's format holds that."""
     if collision not in DETAIL:
         raise CommandError(f"collision must be one of {', '.join(DETAIL)}, not {collision!r}")
     data, m, notes = design.data, Model.of(design), []
@@ -441,7 +447,7 @@ def robot(design, what: list | str | None = None, base: str = "", free: list | s
         raise CommandError(f"fix {in_words(broken[:4])} first, because {'it does' if len(broken) == 1 else 'they do'}n't build")
     if m.joint_errors:
         raise CommandError(f"fix {in_words(sorted(m.joint_errors)[:4])} first: {next(iter(m.joint_errors.values()))}")
-    ids, groups, moving, base, ground, cut_off, left = _thing(design, m, ids, _parked(free, m.joints), base, held)
+    ids, things, groups, moving, base, ground, cut_off, left = _thing(design, m, ids, _parked(free, m.joints), base, held, apart)
     if left:
         notes.append(f"{left} part{'s' * (left > 1)} {'isn' if left == 1 else 'aren'}'t joined to it and {'was' if left == 1 else 'were'} left out.")
     if cut_off:
@@ -449,15 +455,19 @@ def robot(design, what: list | str | None = None, base: str = "", free: list | s
     taken = {"world", "base_link"}
     links = [Link(_plain(g[0], taken), g) for g in groups]
     of = {c: link for link in links for c in link.members}
-    root = of[base or (ground[0] if ground else max(links, key=lambda k: sum(m.components[c].mass for c in k.members)).members[0])]
-    if not m.components[root.members[0]].placed:        # nothing it hangs from is grounded, so Atlas hasn't put its parts together
+    heavy = lambda cs: sum(m.components[c].mass for c in cs)
+    things.sort(key=heavy, reverse=True)
+    roots = [of[base]] if base else [of[next((c for c in ground if c in t), None) or max((k.members for k in links if k.members[0] in t), key=heavy)[0]] for t in things]
+    root, *beside = roots
+    if astray := [k.members[0] for k in roots if not m.components[k.members[0]].placed]:        # nothing it hangs from is grounded, so Atlas hasn't put its parts together
         asm = data["assembly"]
-        m = Model({**data, "assembly": {**asm, "components": {**asm["components"], root.members[0]: {**asm["components"][root.members[0]], "ground": True}}}}, design.params)
+        m = Model({**data, "assembly": {**asm, "components": {**asm["components"], **{c: {**asm["components"][c], "ground": True} for c in astray}}}}, design.params)
+    still = {k.name for k in roots if held or held is None and k in [of[c] for c in ground]}
     if held is None:
-        held = root in [of[c] for c in ground]
-        if ground and not held:
+        held = root.name in still
+        if ground and not still:
             notes.append(f"{ground[0]} is grounded in the design, but here it hangs from {root.name}, which is free. Say held if the base is fixed.")
-    joints, loops = _tree(m, data, links, root, of, moving, taken, notes)
+    joints, loops = _tree(m, data, links, roots, of, moving, taken, notes)
     robot_axes = [a for j in joints for a in j.axes]
     by_joint = {a.joint: a for j in joints for a in j.axes if a.name == j.id}
     pairs = _asked_ties(geared or {}, by_joint) + _meshing(m, by_joint, notes)
@@ -466,7 +476,7 @@ def robot(design, what: list | str | None = None, base: str = "", free: list | s
     around = surroundings(data)
     up = _tilt(around.floor_tilt)[:, 2]
     low = min(float(((solid_of(m.components[c]).points @ (T := _metres(m.components[c].loc))[:3, :3].T + T[:3, 3]) @ up).min()) for c in ids) / up[2]
-    out = Robot(_package(name or (what[0] if len(what) == 1 and what[0] in view.groups(data) else data["name"])), name or data["name"], m, data, [root, *(j.child for j in joints)], joints, loops, held, sensors, -low if around.floor else 0.0, collision, notes)
+    out = Robot(_package(name or (what[0] if len(what) == 1 and what[0] in view.groups(data) else data["name"])), name or data["name"], m, data, [*roots, *(j.child for j in joints)], joints, loops, held, sensors, -low if around.floor else 0.0, collision, notes, beside=beside, still=still)
     for link in out.links:
         if why := sound(link.mass, link.inertia):
             raise CommandError(f"{link.name} can't be simulated: {why}. Check that its parts are whole solids")
@@ -474,8 +484,8 @@ def robot(design, what: list | str | None = None, base: str = "", free: list | s
     return out
 
 
-def _tree(m, data, links, root, of, moving, taken, notes) -> tuple[list[Edge], list[Edge]]:
-    """Which joints hold the links, starting at the base, and which only close a loop. Those that lose least by it close the loops."""
+def _tree(m, data, links, roots, of, moving, taken, notes) -> tuple[list[Edge], list[Edge]]:
+    """Which joints hold the links, starting at the roots, and which only close a loop. Those that lose least by it close the loops."""
     ties = {jid for jid, ref, _ in wired.links(data)}
     meshed = {k for pair in geared_to(data["assembly"]["joints"]).items() for k in pair}
 
@@ -509,8 +519,9 @@ def _tree(m, data, links, root, of, moving, taken, notes) -> tuple[list[Edge], l
             child.at = turned
         return Edge(names[j.id], j.type, parent, child, _back(parent.at) @ start, axes, off)
 
-    root.at = _move(p=_metres(m.components[root.members[0]].loc)[:3, 3])
-    joints, reached, todo = [], {root.name}, list(tree)
+    for root in roots:
+        root.at = _move(p=_metres(m.components[root.members[0]].loc)[:3, 3])
+    joints, reached, todo = [], {k.name for k in roots}, list(tree)
     while todo:
         j = next(j for j in todo if of[j.ends[0][0]].name in reached or of[j.ends[1][0]].name in reached)
         a, b = of[j.ends[0][0]], of[j.ends[1][0]]
@@ -1094,8 +1105,8 @@ def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes", place=None) -> str:
         b = _el(up, "body", name=link.name, pos=T[:3, 3], quat=_quat(T[:3, :3]))
         if e:
             moves(up, b, e)
-        elif not r.held:
-            _el(b, "freejoint", name=_free_name(r, "free"))
+        elif link.name not in r.still:
+            _el(b, "freejoint", name=_free_name(r, f"{link.name}_free" if link in r.beside else "free"))
         keep, I = 1 - SHARE * taken.get(link.name, 0), link.inertia
         _el(b, "inertial", pos=link.centre, mass=link.mass * keep, fullinertia=np.array([I[0, 0], I[1, 1], I[2, 2], I[0, 1], I[0, 2], I[1, 2]]) * keep)
         for c in link.members:
@@ -1103,7 +1114,12 @@ def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes", place=None) -> str:
             pose = dict(pos=C[:3, 3], quat=_quat(C[:3, :3]))
             _el(b, "geom", class_="seen", name=c, mesh=meshes.visual(c).removesuffix(".stl"), rgba=_colour(r, c), **pose)
             for k, f in enumerate(meshes.solid(c)):
-                _el(b, "geom", class_="hit", name=f"{c}_hit{k + 1}", mesh=f.removesuffix(".stl"), friction=[_grip(r, c), .005, .0001], **(place.meets(c, f"{c}_hit{k + 1}") if place else {}), **pose)
+                name, mesh = f"{c}_hit{k + 1}", f.removesuffix(".stl")
+                if place and r.beside and link.name in r.still:
+                    for grip, more in place.stands(c, name):
+                        _el(b, "geom", class_="hit", mesh=mesh, friction=[grip, .005, .0001], **more, **pose)
+                    continue
+                _el(b, "geom", class_="hit", name=name, mesh=mesh, friction=[_grip(r, c), .005, .0001], **(place.meets(c, name) if place else {}), **pose)
         for s in r.sensors:
             if s.link is link:
                 _mj_sensor(b, sensors, r, s)
@@ -1122,8 +1138,8 @@ def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes", place=None) -> str:
         for x in children.get(link.name, []):
             body_(b, x.child, x.reach({a.name: a.rest for a in x.axes}), x)
 
-    base = r.links[0]
-    body_(world, base, _move(p=[0, 0, r.lift]) @ base.at, None)
+    for root in (r.links[0], *r.beside):
+        body_(world, root, _move(p=[0, 0, r.lift]) @ root.at, None)
     for x in r.loops:
         if x in closing:
             _el(equal, "weld", name=x.id, body1=f"{x.id}_end", body2=x.child.name, **stiff)
@@ -1411,13 +1427,14 @@ def _training(r: Robot, place) -> str:
 """
 
 
-def export(design, folder: Path, **settings) -> tuple[Robot, list[Path]]:
-    """Writes the ROS 2 package with every file in it, to a folder named after the robot. Files from an earlier time that it no longer has are removed, unless they were changed."""
+def export(design, folder: Path, apart: bool = False, **settings) -> tuple[Robot, list[Path]]:
+    """Writes the ROS 2 package with every file in it, to a folder named after the robot. Files from an earlier time that it no longer has are removed, unless they were changed.
+    apart: also what nothing joins to the robot. If there is any, only the files for MuJoCo are written."""
     if strange := [k for k in settings if k not in SETTINGS]:
         raise CommandError(f"there is no setting {', '.join(strange)}; there is {', '.join(SETTINGS)}")
     from . import training
     room = settings.pop("room", None)
-    r = robot(design, **settings)
+    r = robot(design, apart=apart, **settings)
     own, shapes = Path(folder) / r.name, Meshes(r)
     out = shapes.write(own / "meshes")
     found = training.around(r) if room is not False else None
@@ -1437,10 +1454,12 @@ def export(design, folder: Path, **settings) -> tuple[Robot, list[Path]]:
     r.notes += training.untaken(unsure)
     r.place, r.plain = inside, places[f"{r.name}.xml"]
     models |= {"train/ranges.json": json.dumps(unsure, indent=1), "train/vary.py": (training.KIT / "vary.py").read_text(encoding="utf-8")}
-    yaml, controllers = _controllers(r)
-    texts = {"package.xml": _package_xml(r), "CMakeLists.txt": _cmake(r), "README.md": _readme(r, controllers, inside), "config/controllers.yaml": yaml, "config/bridge.yaml": _bridge(r), "config/view.rviz": _rviz(r),
-             f"urdf/{r.name}.urdf": urdf(r, shapes), f"urdf/{r.name}.urdf.xacro": urdf(r, shapes, f"package://{r.name}/meshes/", ros=True), **models,
-             f"sdf/{r.name}.sdf": sdf(r, shapes), f"worlds/{r.name}.sdf": sdf(r, shapes, model=False), **{f"launch/{k}": v for k, v in _launches(r, controllers).items()}}
+    texts = models
+    if not r.beside:
+        yaml, controllers = _controllers(r)
+        texts = {"package.xml": _package_xml(r), "CMakeLists.txt": _cmake(r), "README.md": _readme(r, controllers, inside), "config/controllers.yaml": yaml, "config/bridge.yaml": _bridge(r), "config/view.rviz": _rviz(r),
+                 f"urdf/{r.name}.urdf": urdf(r, shapes), f"urdf/{r.name}.urdf.xacro": urdf(r, shapes, f"package://{r.name}/meshes/", ros=True), **models,
+                 f"sdf/{r.name}.sdf": sdf(r, shapes), f"worlds/{r.name}.sdf": sdf(r, shapes, model=False), **{f"launch/{k}": v for k, v in _launches(r, controllers).items()}}
     for name, text in texts.items():
         out.append(own / name)
         out[-1].parent.mkdir(parents=True, exist_ok=True)

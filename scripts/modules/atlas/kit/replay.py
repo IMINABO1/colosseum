@@ -59,7 +59,8 @@ def replay(job, here=HERE, change=None, tell=None):
     d = mujoco.MjData(m)
     find = lambda kind, name: mujoco.mj_name2id(m, getattr(mujoco.mjtObj, f"mjOBJ_{kind}"), name)
     if job.get("lift"):
-        d.qpos[m.jnt_qposadr[m.body_jntadr[find("BODY", job["base"])]] + 2] += job["lift"]
+        for name in job["loose"]:
+            d.qpos[m.jnt_qposadr[m.body_jntadr[find("BODY", name)]] + 2] += job["lift"]
     mujoco.mj_forward(m, d)
     for name, (v, w) in job.get("throw", {}).items():
         b = find("BODY", name)

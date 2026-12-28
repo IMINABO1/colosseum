@@ -134,7 +134,7 @@ def job(root, n: int, folder: Path, tell) -> tuple[runs.Reader, robot.Robot, dic
     if keep.sum() < 3:
         raise CommandError("something gives way right at the start, and nothing breaks in MuJoCo, so there is nothing to compare")
     moves = _Moves(read, until)
-    r, _ = robot.export(moves.design(), folder, free=ask.get("free") or [], held=False if ask.get("release") or ask.get("lift") else None, name=NAME)
+    r, _ = robot.export(moves.design(), folder, apart=True, free=ask.get("free") or [], held=False if ask.get("release") or ask.get("lift") else None, name=NAME)
     place, up = r.place, np.array([0, 0, r.lift])
     watch, of = {}, {c: k for k in r.links for c in k.members}
     for k in r.links:
@@ -163,7 +163,7 @@ def job(root, n: int, folder: Path, tell) -> tuple[runs.Reader, robot.Robot, dic
             raise CommandError("MuJoCo can only throw a robot whose parts are all fixed together")
         v = {"speed": v} if isinstance(v, (list, tuple)) else v
         throw[of[c].name] = [v.get("speed", [0, 0, 0]), v.get("spin", [0, 0, 0])]
-    todo = {"scene": f"../mjcf/{r.name}{'_in_room' if place else ''}.xml", "about": f"Run {read.facts['run']} of {read.more['data']['name']}, {runs.called(read.facts)}.", "base": r.links[0].name, "lift": (ask.get("lift") or 0) / 1000,
+    todo = {"scene": f"../mjcf/{r.name}{'_in_room' if place else ''}.xml", "about": f"Run {read.facts['run']} of {read.more['data']['name']}, {runs.called(read.facts)}.", "loose": [k.name for k in (r.links[0], *r.beside) if k.name not in r.still], "lift": (ask.get("lift") or 0) / 1000,
             "times": at[keep].tolist(), "watch": {**watch, **things}, "joints": {n: {"slides": a.slides, "path": (np.array(more["joints"][a.joint][1], float)[keep] * (.001 if a.slides else math.radians(1))).tolist()} for n, a in axes.items() if a.joint in more["joints"]},
             "commands": commands, "push": pushes, "throw": throw, "rests": (place or r.plain).rests}
     train = folder / r.name / "train"
