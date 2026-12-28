@@ -189,7 +189,7 @@ def sweep(ctx):
     for j in m.joints.values():
         if j.type not in ("revolute", "slider", "cylindrical"):
             continue
-        carried = m.moved_by(j)
+        carried = m.locked.get(j.id) or m.moved_by(j)
         if not carried:
             continue
         unit, lim = "°" if j.type == "revolute" else " mm", j.data.get("limits")
@@ -202,11 +202,14 @@ def sweep(ctx):
         hits = _collisions(m, j, carried, rest, lim, still)
         if not hits:
             continue
-        v, a, b = min(hits, key=lambda h: abs(h[0] - j.value))
         ends = sorted(h[0] for h in hits)
-        room = f"between {ends[0]:.0f} and {ends[1]:.0f}{unit}" if len(ends) > 1 else f"{'above' if v < j.value else 'below'} {v:.0f}{unit}"
-        yield found(f"{a} hits {b} when {j.id} reaches {v:.0f}{unit}." + ("" if lim else " The joint has no limits, so nothing stops it."), f"Keep {j.id} {room}, or clear the space.",
-                    measured=round(v, 1), unit=unit.strip(), joints=[j.id], parts=[a, b])
+        hits.sort(key=lambda h: abs(h[0] - j.value))
+        if not lim and hits[0][1:] == hits[-1][1:]:     # it goes all the way round to the same thing
+            del hits[1:]
+        for v, a, b in hits:        # each way by itself, so that accepting one never hides the other
+            room = f"between {ends[0]:.0f} and {ends[1]:.0f}{unit}" if len(ends) > 1 else f"{'above' if v < j.value else 'below'} {v:.0f}{unit}"
+            yield found(f"{a} hits {b} when {j.id} reaches {v:.0f}{unit}." + ("" if lim else " The joint has no limits, so nothing stops it."), f"Keep {j.id} {room}, or clear the space.",
+                        measured=round(v, 1), unit=unit.strip(), joints=[j.id], parts=[a, b])
 
 
 class _Still:
@@ -517,14 +520,15 @@ def broken(ctx):
 
 @rule("M09", "Can't be put together", "mech")
 def assemblable(ctx):
-    """Takes the finished assembly apart along straight paths. What can't come out could never have gone in."""
+    """Takes the finished assembly apart along straight paths, part by part or a few together, once hooks have let go. What can't come out could never have gone in."""
     m = ctx.model
     if len(m.components) < 2 or m.floating or m.part_errors or m.joint_errors or any(o["volume"] > .05 for o in m.overlaps()):
         return
     if m.order is None:
         m.order = m.removal_order()
     if m.stuck:
-        yield found(f"There is no straight path to insert {', '.join(m.stuck[:6])}: other parts are in the way.",
+        more = f" and {len(m.stuck) - 6} more" if len(m.stuck) > 6 else ""
+        yield found(f"There is no straight path to insert {', '.join(m.stuck[:6])}{more}, alone or together with others: other parts are in the way.",
                     "Split a part, open one side, or change the direction it goes in.", parts=m.stuck)
 
 

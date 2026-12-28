@@ -130,6 +130,83 @@ def test_trapped_part_cannot_be_assembled():
     same(ids(d), {"M09"})
 
 
+def block(name, *features, **k):
+    return {"do": "add_part", "name": name, "features": [*features, f("o", "connector", name="o", origin=[0, 0, 0], z=[0, 0, 1])], **k}
+
+
+def fixed(*names):
+    """Each in its place on the first, which is on the ground."""
+    return [{"do": "add_component", "part": names[0], "ground": True, "rot": [0, 0, 30]}, *[{"do": "add_component", "part": n} for n in names[1:]],
+            *[{"do": "add_joint", "id": f"{n}_in", "a": f"{names[0]}.o", "b": f"{n}.o", "flush": True} for n in names[1:]]]
+
+
+def test_a_part_leaves_through_a_side_that_is_not_along_an_axis():
+    drawer = lambda *more: make(block("case", f("b", "box", size=[30, 30, 30]), f("room", "box", size=[20, 22, 20], at=[0, 0, 5], op="cut"), *more), block("drawer", f("b", "box", size=[19, 20, 19], at=[0, 0, 5.5])), *fixed("case", "drawer"))
+    assert "M09" in ids(drawer())
+    d = drawer(f("side", "box", size=[20, 10, 20], at=[0, -12, 5], op="cut"))
+    assert "M09" not in ids(d)
+    (k, way), = Model.of(d).removal_order()
+    assert k == "drawer" and abs(way[0] - .5) < 1e-6 and abs(way[1] + .866) < 1e-3, way
+
+
+def test_parts_that_only_come_out_together():
+    """A wheel on a shaft, in a box too short to pull them apart in."""
+    d = make(block("tray", f("b", "box", size=[24, 20, 20]), f("room", "box", size=[20, 14, 20], at=[0, 0, 4], op="cut")),
+             block("motor", f("can", "box", size=[13, 8, 8], at=[-3, 0, 6]), f("shaft", "cylinder", d=2, h=6, at=[3.5, 0, 10], axis="X")),
+             block("wheel", f("b", "box", size=[5, 8, 8], at=[6.5, 0, 6]), f("bore", "cylinder", d=2.2, h=8, at=[3, 0, 10], axis="X", op="cut")), *fixed("tray", "motor", "wheel"))
+    assert "M09" not in ids(d)
+    m = Model.of(d)
+    steps = m.removal_order()
+    assert set(steps[0][0]) == {"motor", "wheel"} and steps[0][1] == (0, 0, 1) and len(steps) == 2 and abs(steps[1][1][2]) < 1e-9, steps
+    off = m.exploded(steps)
+    assert min(off["motor"][2], off["wheel"][2]) > 10 and abs(off["motor"] - off["wheel"]).max() > 5, off
+    d._one({"do": "add_feature", "part": "tray", "feature": f("roof", "box", size=[24, 20, 2], at=[0, 0, 20])}, 0)
+    hit = next(x for x in check(d, ["mech"]).errors if x.rule == "M09")
+    assert set(hit.where["parts"]) == {"motor", "wheel"}
+
+
+def hook(limits, latched=True, first=False):
+    """A curved hook through an eye. Only turning on its hinge gets it out."""
+    import math
+    bend = [[r * math.cos(math.radians(a)), r * math.sin(math.radians(a))] for r, way in ((21, 1), (19, -1)) for a in range(-60 * way, 61 * way, 10 * way)]
+    spin = {"do": "add_joint", "id": "spin", "type": "revolute", "a": "eye.hub", "b": "hook.hub", "flush": True, "limits": limits}
+    snap = [{"do": "add_joint", "id": "snap", "a": "eye.o", "b": "hook.o", "flush": True}] if latched else []
+    return make(block("eye", f("wall", "box", size=[60, 4, 60], at=[0, 10, -30]), f("ring", "box", size=[10, 15, 4], at=[20, 2.5, -2]), f("way", "box", size=[4, 4, 8], at=[20, 0, -4], op="cut"), f("hub", "connector", name="hub", origin=[0, 0, 0], z=[0, 1, 0])),
+                block("hook", f("plan", "sketch", plane="XZ", shapes=[{"polygon": bend}]), f("body", "extrude", sketch="plan", distance=1, both=True), f("hub", "connector", name="hub", origin=[0, 0, 0], z=[0, 1, 0])),
+                {"do": "add_component", "part": "eye", "ground": True}, {"do": "add_component", "part": "hook"}, *([*snap, spin] if first else [spin, *snap]))
+
+
+def test_a_hook_lets_go_on_its_own_hinge():
+    for latched in (True, False):
+        for first in (True, False):
+            assert "M09" not in ids(hook([-180, 180], latched, first)), (latched, first)
+            assert "M09" in ids(hook([-10, 10], latched, first)), (latched, first)
+
+
+def test_a_joined_hook_moves_without_what_it_holds():
+    """The catch is fixed in its own box, however the hook was joined to it. So only the hook moves, and it is never skipped."""
+    for first in (True, False):
+        parts = [block("box", f("b", "box", size=[80, 20, 2], at=[20, 0, -12]), f("hub", "connector", name="hub", origin=[0, 0, 0], z=[0, -1, 0])),
+                 block("catch", f("b", "box", size=[10, 10, 6], at=[30, 0, -10])), block("lid", f("b", "box", size=[10, 10, 2], at=[30, 0, 14])),
+                 block("arm", f("b", "box", size=[34, 4, 3], at=[17, 0, -3.5]), f("hub", "connector", name="hub", origin=[0, 0, 0], z=[0, -1, 0]))]
+        spin = {"do": "add_joint", "id": "spin", "type": "revolute", "a": "box.hub", "b": "arm.hub", "flush": True, "limits": [-10, 60]}
+        snap = {"do": "add_joint", "id": "snap", "a": "arm.o", "b": "catch.o", "flush": True}
+        d = make(*parts, {"do": "add_component", "part": "box", "ground": True}, *[{"do": "add_component", "part": k} for k in ("catch", "lid", "arm")], *([snap, spin] if first else [spin, snap]),
+                 *[{"do": "add_joint", "id": f"{k}_in", "a": "box.o", "b": f"{k}.o", "flush": True} for k in ("catch", "lid")])
+        assert Model.of(d).locked == {"spin": ["arm"]}
+        hits = [x for x in check(d, ["mech"]).findings if x.rule == "M05"]
+        assert [set(x.where["parts"]) for x in sorted(hits, key=lambda x: x.measured)] == [{"arm", "catch"}, {"arm", "lid"}], [x.message for x in hits]
+
+
+def test_accepting_one_hit_does_not_hide_the_other():
+    from test_mech_limits import found, turntable
+    d = turntable([-90, 90], posts=(30, -50))
+    near, far = found(d, "M05")
+    assert near.measured > 0 > far.measured
+    d.data["rules"]["waive"][near.key] = "meant to touch"
+    assert {x.key: bool(x.waived) for x in found(d, "M05")} == {near.key: True, far.key: False}
+
+
 if __name__ == "__main__":
     import time
     bad = 0

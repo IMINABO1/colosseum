@@ -43,10 +43,10 @@ def known(key: tuple, work):
     return out
 
 
-def seen_from(A: np.ndarray, B: np.ndarray) -> bytes:
+def seen_from(A: np.ndarray, B: np.ndarray, places=6) -> bytes:
     """Where B is as seen from A, both 3×4, to a millionth of a millimetre."""
     turn = A[:, :3].T
-    return (np.round(np.column_stack([turn @ B[:, :3], turn @ (B[:, 3] - A[:, 3])]), 6) + 0.0).tobytes()
+    return (np.round(np.column_stack([turn @ B[:, :3], turn @ (B[:, 3] - A[:, 3])]), places) + 0.0).tobytes()
 
 
 def material_name(name) -> str | None:
@@ -146,25 +146,6 @@ def part_built(data: dict, params: dict, name: str) -> Built:
     if isinstance(got, FeatureError):
         raise got
     return got
-
-
-def _steps(far: float, thin: float) -> np.ndarray:
-    return np.concatenate([[.15, .5], np.arange(1, 6, 1.0), np.linspace(6, max(far, 7), int(min(28, max(6, far / thin))))])
-
-
-class _Room:
-    """How far the parts that are still in place reach, with any one of them left out."""
-
-    def __init__(self, boxes: np.ndarray, there: np.ndarray):
-        self.there, n = there, int(there.sum())
-        rows = np.flatnonzero(there)
-        ends = np.column_stack([boxes[rows, :3], -boxes[rows, 3:]])
-        order = np.argsort(ends, axis=0, kind="stable")[:2]
-        self.who, self.ends, self.n = rows[order], np.take_along_axis(ends, order, 0), n
-
-    def without(self, row: int) -> tuple[np.ndarray, np.ndarray]:
-        e = np.where(self.who[0] == row, self.ends[min(1, self.n - 1)], self.ends[0])
-        return e[:3], -e[3:]
 
 
 def split_end(ref: str) -> tuple[str, str]:
@@ -524,103 +505,53 @@ class Model:
                 free[b] = int(np.linalg.matrix_rank(null[:, 6 * n:6 * n + 6], tol=1e-6)) if len(null) else 0
         return {"dof": dof, "moving": {c: free[b] for c, b in body.items() if free.get(b)}}
 
-    def removal_order(self) -> list[tuple[str, tuple[float, float, float]]]:
-        """Takes the assembly apart one piece at a time along a clear straight path. Anything left can't be assembled."""
-        left = {c.id: c for c in self.components.values() if c.placed}
-        at, laid, B = _laid(list(left.values()))
-        at, meshes, boxes = dict(zip(left, at)), dict(zip(left, laid)), dict(zip(left, B.tolist()))
-        ground = {k for k, c in self.data["assembly"]["components"].items() if c.get("ground")}
-        screws = {j.ends[0][0]: j for j in self.joints.values() if j.type == "fastener"}
-        order = []
-        axes = [(0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]
-        names = list(left)
-        there, row = np.ones(len(names), bool), {k: i for i, k in enumerate(names)}
-        room = _Room(B, there)
-        blocked = {}        # what stopped a part from leaving that way: no use trying again until it has gone
-        progress = True
-        while progress and len(left) > 1:
-            progress = False
-            for k in sorted(left, key=lambda k: (k in ground, k not in screws, -boxes[k][5])):
-                if len(left) == 1 or (k in ground and any(o not in ground for o in left)):
-                    continue
-                held = [j for j in self.joints.values() if j.type == "fastener" and j.ends[0][0] in left and j.ends[0][0] != k
-                        and any(e[0] == k for e in j.ends[1:])]
-                if held:
-                    continue
-                dirs = axes
-                if k in screws:
-                    z = _mat(self.components[k].world(screws[k].ends[0][1]))[:, 2]
-                    dirs = [tuple(-z)]
-                else:
-                    via = self.components[k].via
-                    j = self.joints.get(via) if via else None
-                    if j:
-                        z = _mat(self.components[j.ends[0][0]].world(j.ends[0][1]))[:, 2]
-                        dirs = [tuple(z), tuple(-z), *axes]
-                for d in dirs:
-                    if blocked.get((k, d)) in left:
-                        continue
-                    blocked[k, d] = self._in_the_way(k, d, names, B, room, row[k], meshes, screws, at)
-                    if blocked[k, d] is None:
-                        order.append((k, tuple(float(x) for x in d)))
-                        del left[k]
-                        there[row[k]] = False
-                        room = _Room(B, there)
-                        progress = True
-                        break
-        self.stuck = [k for k in left if k not in ground] if len(left) > 1 else []
-        return order
+    @cached_property
+    def locked(self) -> dict[str, list[str]]:
+        """The joints that can't move because their two ends are also held together another way, such as a hook joined to its catch.
+        What moves if that lets go: the end that holds the fewest parts, with those parts. What it was joined to stays where it is."""
+        rigid = {k: k for k in self.components}
 
-    def _in_the_way(self, k, d, names, boxes, room, row, meshes, screws, at) -> str | None:
-        """The first part it would hit on its way out in this direction."""
-        d = np.array(d, float)
-        b = boxes[row]
-        low, high = room.without(row)
-        far = float(max(high[i] - b[i] if d[i] > 0 else b[i + 3] - low[i] if d[i] < 0 else 0 for i in range(3))) + 1
-        thin = max(1.0, min(b[i + 3] - b[i] for i in range(3)) / 2)
-        ok = {screws[k].ends[-1][0]} if k in screws else set()
-        steps = _steps(far, thin)
-        end = d * steps[-1]
-        way = np.concatenate([b[:3] + np.minimum(end, 0), b[3:] + np.maximum(end, 0)])
-        others = np.flatnonzero(room.there & (way[:3] < boxes[:, 3:]).all(1) & (boxes[:, :3] < way[3:]).all(1))
-        others = [i for i in others if i != row and names[i] not in ok]
-        near = boxes[others]
-        me = self.components[k]
-        most = max(.05, _once(me.built, "bulk", lambda: me.mesh.volume()) * 1e-4)
-        for s in steps if others else ():
-            t = d * s
-            for i in np.flatnonzero((b[:3] + t < near[:, 3:]).all(1) & (near[:, :3] < b[3:] + t).all(1)):
-                o = names[others[i]]
-                its = self.components[o].serial
-                base = known(("mesh", me.serial, its, seen_from(at[k], at[o])), lambda: (meshes[k] ^ meshes[o]).volume())
-                there = at[k] + np.column_stack([np.zeros((3, 3)), t])
-                if known(("mesh", me.serial, its, seen_from(there, at[o])), lambda: (meshes[k].translate(tuple(t)) ^ meshes[o]).volume()) > base + most:
-                    return o
-        return None
+        def top(c):
+            while rigid[c] != c:
+                rigid[c] = c = rigid[rigid[c]]
+            return c
+        near: dict[str, set] = {k: set() for k in self.components}
+        for j in self.joints.values():
+            for e, _ in j.ends[1:]:
+                near[j.ends[0][0]].add(e)
+                near[e].add(j.ends[0][0])
+                if j.type in ("rigid", "fastener"):
+                    rigid[top(e)] = top(j.ends[0][0])
+
+        def reach(start, without=None):
+            seen, todo = {start}, [start]
+            while todo:
+                new = near[todo.pop()] - seen - {without}
+                seen |= new
+                todo += new
+            return seen
+        geared = {x for j in self.joints.values() if j.data.get("geared") for x in (j.id, j.data["geared"])}
+        out = {}
+        for j in self.joints.values():
+            if j.type not in ("revolute", "slider", "cylindrical") or j.id in geared:
+                continue
+            a, b = (e[0] for e in j.ends)
+            if a != b and top(a) == top(b):
+                least = min((reach(end) - reach(other, end) for end, other in ((b, a), (a, b))), key=len)
+                out[j.id] = [k for k in self.components if k in least]
+        return out
+
+    def removal_order(self) -> list[tuple]:
+        """How the assembly comes apart: (part, way), or (parts that only leave together, way) and then how those come apart. Anything left can't be assembled."""
+        from .apart import Apart
+        way = Apart(self)
+        self.stuck, self.turned = way.stuck, way.turned
+        return way.steps
 
     def exploded(self, order=None) -> dict[str, np.ndarray]:
         """Offset for each component at full explosion, following the way it comes apart."""
-        order = self.removal_order() if order is None else order
-        boxes = {c.id: _aabb(c) for c in self.components.values()}
-        off = {k: np.zeros(3) for k in self.components}
-        gone: list[str] = []
-        seq = [k for k, _ in order]
-        for idx in range(len(order) - 1, -1, -1):
-            k, d = order[idx]
-            d = np.array(d)
-            stay = [o for o in self.components if o not in seq[:idx + 1]]
-            need = 0.0
-            for o in stay:
-                bo = np.array(boxes[o]) + np.tile(off[o], 2)
-                bk = np.array(boxes[k])
-                ax = int(np.argmax(np.abs(d)))
-                lateral = all(bk[i] < bo[i + 3] + 1 and bk[i + 3] > bo[i] - 1 for i in range(3) if i != ax)
-                if lateral:
-                    size = min(np.max(bk[3:] - bk[:3]), 60) * .25 + 6
-                    need = max(need, (bo[ax + 3] - bk[ax] if d[ax] > 0 else bk[ax + 3] - bo[ax]) + size)
-            off[k] = d * need
-            gone.append(k)
-        return off
+        from .apart import exploded
+        return exploded(self, self.removal_order() if order is None else order)
 
 
 def _mat(loc: Location) -> np.ndarray:
