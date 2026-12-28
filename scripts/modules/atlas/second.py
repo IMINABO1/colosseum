@@ -10,11 +10,12 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
 
-from . import robot, runs, training
+from . import jobs, robot, runs, training
 from .doc import CommandError, Design
 from .episodes import Commands, movement
 from .elec.circuit import Circuit
@@ -24,7 +25,6 @@ from .mech.motion import _turn, solid_of
 
 FOLDER, NAME, CHOSEN = "second", "check", "mujoco_python.txt"
 OFF = 1e-3              # m or rad that the start may differ
-LONGEST = 1800          # s that MuJoCo may take
 BOUNCES = .3            # m/s from which a hit can throw something back
 SAME = .2               # what changes the gap by less than this share of it doesn't explain it
 HOW_TO = "MuJoCo isn't in any Python that Atlas knows. Install it with: pip install mujoco. Then give the path of that python.exe once"
@@ -97,16 +97,16 @@ class _Moves:
             t, y = np.array(plan, float).T
             if a.most is None:
                 return a.name, {"hold": True, "t": t.tolist(), "to": (y * size).tolist()}
-            return motor and (motor, {"t": t.tolist(), "to": (y * size).tolist()})
+            return a.name, {"most": a.most, "off": motor, "t": t.tolist(), "to": (y * size).tolist()}
         if motor is None:
             return None
         if a.motor[0] == "ideal":
-            return motor, {"t": [0.0], "to": [a.rest]}
+            return a.name, {"most": a.most, "off": motor, "t": [0.0], "to": [a.rest]}
         if not self.powered:
             return motor, "off"
         if a.motor[0] == "servo":
             goal = self.told.goal(motor, a.joint, self.steps)
-            return self._as_atlas(a, size) if goal is None else (motor, {"plain": True, "t": self.steps.tolist(), "to": (goal * size).tolist()})
+            return self._as_atlas(a, size) if goal is None else (motor, {"t": self.steps.tolist(), "to": (goal * size).tolist()})
         return motor, {"t": (self.steps + .0005).tolist(), "volts": self.told.volts(motor, self.steps).tolist()}
 
     def _as_atlas(self, a, size: float):
@@ -121,12 +121,12 @@ def _refuse(ask: dict):
         raise CommandError("this run had other values than the design. Simulate the design itself first")
 
 
-def job(root, n: int, folder: Path) -> tuple[runs.Reader, robot.Robot, dict]:
+def job(root, n: int, folder: Path, tell) -> tuple[runs.Reader, robot.Robot, dict]:
     """Export the design of a run and write down what was done to it and where everything went."""
-    read = runs.reader(root, n)
-    movement(read)
+    was = runs.reader(root, n)
+    _refuse(was.facts.get("ask") or {})
+    read = movement(root, was, tell)
     ask, more = read.facts["ask"], read.more
-    _refuse(ask)
     given = [c[0] for c in _breaks(read)]
     at = np.array(more["at"], float)
     until = min([float(at[-1]), *given])
@@ -148,7 +148,7 @@ def job(root, n: int, folder: Path) -> tuple[runs.Reader, robot.Robot, dict]:
         start = P[:3, :3] @ centre + P[:3, 3] + up + [0, 0, (ask.get("lift") or 0) / 1000]
         if np.linalg.norm(path[0, :3] - start) > OFF or np.abs(R[0] - P[:3, :3]).max() > OFF:
             raise CommandError(f"{c} doesn't start where the design has it, which the files can't do")
-        watch[c] = {"body": k.name, "at": (B[:3, :3] @ centre + B[:3, 3]).tolist(), "turn": B[:3, :3].ravel().tolist(), "path": path.tolist()}
+        watch[c] = {"body": k.name, "at": (B[:3, :3] @ centre + B[:3, 3]).tolist(), "turn": B[:3, :3].ravel().tolist(), "path": path.round(9).tolist()}
     things = _things(place, more, keep, up) if place else {}
     axes = {a.name: a for a in r.axes if a.name == training._plain_name(r, a)}
     commands = dict(c for a in axes.values() if (c := moves.of(a)))
@@ -170,6 +170,8 @@ def job(root, n: int, folder: Path) -> tuple[runs.Reader, robot.Robot, dict]:
     (train / "atlas_run.json").write_text(json.dumps(todo), encoding="utf-8")
     shutil.copyfile(training.KIT / "replay.py", train / "replay.py")
     r.notes = _notes(read, r, moves, given, until, more, watch)
+    if read is not was:
+        r.notes.insert(0, f"Run {was.facts['run']} was from an older version of Atlas, so it was simulated again and kept as run {read.facts['run']}.")
     return read, r, todo
 
 
@@ -189,7 +191,7 @@ def _things(place, more: dict, keep, up) -> dict:
             R, p = _turn(rows[:, 3:]), rows[:, :3] / 1000
         else:
             R, p = np.repeat(place.T[None, :3, :3], n, 0), np.repeat((place.T[:3, 3] - up)[None], n, 0)
-        out[k] = {"body": body, "at": [0, 0, 0], "turn": x.axes.T.ravel().tolist(), "path": np.column_stack([p + R @ x.centre + up, R.reshape(-1, 9)]).tolist()}
+        out[k] = {"body": body, "at": [0, 0, 0], "turn": x.axes.T.ravel().tolist(), "path": np.column_stack([p + R @ x.centre + up, R.reshape(-1, 9)]).round(9).tolist()}
     return out
 
 
@@ -204,24 +206,53 @@ def _notes(read, r, moves, given, until, more, watch) -> list[str]:
         out.append(f"Things hit each other at up to {fast:.2g} m/s. How much that bounces isn't in the MuJoCo file, so after a hit they go different ways.")
     if alone := sorted(set(more["frames"]) - {c for k in r.links for c in k.members} - set(watch)):
         out.append(f"{training._few(alone)} {'is' if len(alone) == 1 else 'are'} not in MuJoCo, because nothing joins {'it' if len(alone) == 1 else 'them'} to the robot.")
-    return out
+    return out + r.lost
 
 
 # ---- doing it
 
-def check(root, n: int = 0, exe: str = "") -> dict:
+def check(root, n: int = 0, exe: str = "", tell=None) -> dict:
     """Do a run again in MuJoCo and compare. Kept in the design's folder, with everything that is needed to do it by hand."""
-    exe, folder = python(exe), Path(root) / ".atlas" / FOLDER
+    exe, folder, tell = python(exe), Path(root) / ".atlas" / FOLDER, tell or (lambda text: None)
     folder.mkdir(parents=True, exist_ok=True)
-    read, r, todo = job(root, n, folder)
+    read, r, todo = job(root, n, folder, tell)
     train = folder / r.name / "train"
-    p = subprocess.run([exe, "-I", str(train / "replay.py"), str(train / "atlas_run.json"), str(train / "mujoco_run.json")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=LONGEST, cwd=train, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if p.returncode:
-        raise CommandError(f"MuJoCo couldn't do it: {(p.stderr.strip().splitlines() or ['it said nothing'])[-1]}")
-    got = json.loads((train / "mujoco_run.json").read_text(encoding="utf-8"))
-    out = {"run": read.facts["run"], "called": runs.called(read.facts), "print": read.facts["print"], "time": time.time(), "seconds": todo["times"][-1], "version": got["version"], "gaps": got["gaps"], "tries": got["tries"], "warnings": got["warnings"], "notes": r.notes, "base": next(iter(todo["watch"]), ""), "folder": str(folder / r.name)}
+    got = _replayed(exe, train, todo["times"][-1], tell)
+    out = {"run": read.facts["run"], "called": runs.called(read.facts), "print": read.facts["print"], "time": time.time(), "seconds": todo["times"][-1], "version": got[""]["version"], "gaps": got[""]["gaps"], "tries": {k: got[k]["gaps"] for k in TRIES}, "warnings": got[""]["warnings"], "notes": r.notes, "base": next(iter(todo["watch"]), ""), "folder": str(folder / r.name)}
     runs._write(result(root), json.dumps(out).encode())
     return out
+
+
+def _replayed(exe: str, train: Path, until: float, tell) -> dict[str, dict]:
+    """The movement in MuJoCo, and again with each thing changed, a few at a time. As long as it takes."""
+    begun, far, team = time.time(), dict.fromkeys(["", *TRIES], 0.0), []
+
+    def one(change: str) -> dict:
+        out = train / f"mujoco_run{'_' * bool(change)}{change}.json"
+        p = subprocess.Popen([exe, "-I", str(train / "replay.py"), str(train / "atlas_run.json"), str(out), change], cwd=train, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        team.append(p)
+        said = ""
+        for line in p.stdout:
+            if line.startswith("at "):
+                far[change] = float(line[3:]) / until
+                done = sum(far.values()) / len(far)
+                tell(f"In MuJoCo, {done * 100:.0f}% done" + (f", about {jobs.long((time.time() - begun) * (1 - done) / done)} left" if done > .02 else ""))
+            else:
+                said = line.strip() or said
+        if p.wait():
+            raise CommandError(f"MuJoCo couldn't do it: {said or 'it said nothing'}")
+        return json.loads(out.read_text(encoding="utf-8"))
+    with ThreadPoolExecutor(max(1, min(len(far), (os.cpu_count() or 4) // 3))) as pool:
+        work = {k: pool.submit(one, k) for k in far}
+        try:
+            for w in as_completed(work.values()):
+                w.result()
+            return {k: w.result() for k, w in work.items()}
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            for p in team:
+                p.kill()
+            raise
 
 
 def result(root) -> Path:

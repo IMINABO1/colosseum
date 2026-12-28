@@ -674,10 +674,11 @@ def atlas_robot(what: list[str] = [], base: str = "", free: list[str] = [], held
 @tool
 def atlas_second_opinion(run: int = 0, python: str = "") -> str:
     """Does a simulated movement again in MuJoCo, a simulator that shares no code with Atlas's own, and says how far apart every part and joint ends, and what makes the difference. The robot, the scanned room, pushes, throws, planned joints and what the circuit gave the motors all go along. Use it before a decision rests on one simulation. Pass on what it says is different in MuJoCo.
-    run: a kept movement from atlas_runs; 0 is the last. It must be of a design drop or movement as it stands, not of a set of drops.
+    run: a kept movement from atlas_runs; 0 is the last. It must be of a movement of the design itself, not of a set of drops. One from an older version of Atlas is simulated again first, which is kept as a new run.
+    It takes about five times as long as MuJoCo needs for the movement, up to four at once: hours for hundreds of joints. Use atlas_start for those.
     python: the python.exe that has MuJoCo, needed once if Atlas doesn't find one by itself. MuJoCo is the person's to install: ask them, never install it yourself."""
     with _working("the same movement in MuJoCo"):
-        r = second.check(here(), run, python)
+        r = second.check(here(), run, python, jobs.doing)
     return "\n".join([*second.words(r), f"The files are in {r['folder']}."])
 
 
@@ -687,7 +688,7 @@ def atlas_dataset(name: str = "", runs: list[int] = [], tries: int = 0, task: st
     runs: kept movements from atlas_runs, an episode each; empty takes the last. tries: instead, so many runs of the last atlas_trials set, each with other values and marked with whether it worked. That simulates most of them again, so use atlas_start for many.
     task: what the robot does, in a few words. fps: moments a second."""
     with _working("the dataset"):
-        r = episodes.save(here(), design(), name, runs, tries, task, fps)
+        r = episodes.save(here(), design(), name, runs, tries, task, fps, jobs.doing)
     return "\n".join(episodes.words(r))
 
 

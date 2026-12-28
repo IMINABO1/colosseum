@@ -48,6 +48,11 @@ def every(root) -> list[dict]:
             continue
         if j["state"] == "working" and not _alive(j) and (_read(f) or j)["state"] == "working" and time.time() - j["begun"] > 20:
             j["state"], j["said"] = "stopped", "It ended without an answer."
+        if j["state"] == "working":
+            try:
+                j["doing"] = f.with_suffix(".doing").read_text(encoding="utf-8")
+            except OSError:
+                pass
         out.append(j)
     return out
 
@@ -71,7 +76,7 @@ def start(root, tool: str, args: dict, then: str = "", thread: str = "", draft: 
         _write(folder / f"{n:05d}.json", {"id": n, "tool": tool, "args": args, "then": then, "thread": thread, "draft": draft, "state": "working", "begun": time.time(), "said": "", "told": not then, "hand": hand})
         for old in sorted(folder.glob("[0-9]*.json"))[:-KEEP]:
             if (_read(old) or {}).get("state") != "working":
-                for f in (old, *folder.glob(f"{old.stem}_*.png")):
+                for f in (old, old.with_suffix(".doing"), *folder.glob(f"{old.stem}_*.png")):
                     f.unlink(missing_ok=True)
     env = {**os.environ, "ATLAS_PROJECT": str(root), "ATLAS_DRAFT": draft, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8", **({"ATLAS_AGENT": "you"} if hand else {})}
     # The one in between ends at once, so that nothing that closes this program's children finds the real one.
@@ -89,6 +94,19 @@ def start(root, tool: str, args: dict, then: str = "", thread: str = "", draft: 
         return n
     _write(folder / f"{n:05d}.json", {**_read(folder / f"{n:05d}.json"), "state": "failed", "said": "It couldn't be started."})
     raise CommandError("the work couldn't be started in the background; run the tool itself")
+
+
+_told: dict = {"file": None, "at": 0.0}
+
+
+def doing(text: str):
+    """How far this program's job is, for whoever waits for it. Nothing where there is no job."""
+    if _told["file"] and time.time() - _told["at"] > 1:
+        _told["at"] = time.time()
+        try:
+            _told["file"].write_text(text, encoding="utf-8")
+        except OSError:
+            pass
 
 
 def stop(root, n: int) -> str:
@@ -149,7 +167,7 @@ def line(j: dict) -> str:
     much = lasted(j)
     args = json.dumps(j["args"], ensure_ascii=False)
     return f"Job {j['id']}, {j['tool'].removeprefix('atlas_')} {args[:160]}{'…' * (len(args) > 160)}" + (f" in the scratch copy {j['draft']}" if j.get("draft") else "") + (" asked for by the person" if j.get("hand") else "") + ": " + \
-        {"working": f"still working, for {much} so far", "done": f"finished after {much}", "failed": f"failed after {much}", "stopped": "stopped"}[j["state"]]
+        {"working": f"still working, for {much} so far" + (f" ({j['doing']})" if j.get("doing") else ""), "done": f"finished after {much}", "failed": f"failed after {much}", "stopped": "stopped"}[j["state"]]
 
 
 def _keep(f: Path, images) -> list[str]:
@@ -171,6 +189,7 @@ def main(root: str, n: int):
     server.design = lambda: d
     j = {**_read(f), "pid": me.pid, "born": me.create_time()}
     _write(f, j)
+    _told["file"] = f.with_suffix(".doing")
     try:
         out = getattr(server, j["tool"])(**j["args"])
         out = out if isinstance(out, (list, tuple)) else [out]
@@ -179,9 +198,11 @@ def main(root: str, n: int):
         if not isinstance(e, ValueError) and type(e).__name__ != "ToolError":
             traceback.print_exc()
         end = {"state": "failed", "said": str(e) or type(e).__name__}
+    _told["file"].unlink(missing_ok=True)
     if (_read(f) or j)["state"] == "working":
         _write(f, {**j, **end, "ended": time.time()})
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], int(sys.argv[2]))
+    from atlas import jobs      # the one that the tools know, or doing() would find no job
+    jobs.main(sys.argv[1], int(sys.argv[2]))

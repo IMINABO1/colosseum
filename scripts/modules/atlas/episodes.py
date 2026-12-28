@@ -9,10 +9,11 @@ from pathlib import Path
 import numpy as np
 
 from . import parquet, runs, trials
-from .doc import CommandError, real
+from .doc import CommandError, Design, real
 from .elec.library import in_words
 from .mech import wired
-from .mech.motion import _quat, _turn
+from .mech.motion import _quat, _turn, simulate
+from .mech.motion import save as keep
 from .mech.room import Room
 from .mech.surroundings import surroundings
 from .training import guessed
@@ -85,17 +86,20 @@ def _placed(R: np.ndarray, p: np.ndarray, at: np.ndarray, times: np.ndarray) -> 
     return np.column_stack([np.array([np.interp(times, at, p[:, k]) for k in range(3)]).T, q])
 
 
-def movement(read: runs.Reader):
-    """Refuses a run that isn't a movement, or was kept before Atlas wrote down when things break and where servos are sent."""
+def movement(root, read: runs.Reader, tell) -> runs.Reader:
+    """The run, or the same again if it was kept before Atlas wrote down when things break and where servos are sent."""
     if read.kind != "motion":
         raise CommandError(f"run {read.facts['run']} is {runs.called(read.facts)}, not a movement")
-    if "events" not in read.more:
-        raise CommandError(f"run {read.facts['run']} was made by an older version of Atlas, which didn't keep all that this needs. Simulate it again")
+    if "events" in read.more:
+        return read
+    data, ask, so = read.more["data"], {k: v for k, v in read.facts["ask"].items() if v is not None}, f"Run {read.facts['run']} is from an older version of Atlas, so it is simulated again"
+    tell(so)
+    result = simulate(data, Design.from_data(data).params, tell=lambda text: tell(f"{so}: {text}"), **{"show": read.facts.get("show"), **ask})
+    return runs.reader(root, keep(root, data, result, ask))
 
 
 def episode(read: runs.Reader, fps: int) -> dict:
     """A run as rows for each frame: {feature: (names, values)}, how long it is, and what to know about it."""
-    movement(read)
     if (read.facts["ask"].get("drops") or 1) > 1:
         raise CommandError(f"run {read.facts['run']} is a series of drops, which nothing drives")
     more, at = read.more, np.array(read.more["at"], float)
@@ -169,7 +173,7 @@ def save(root, design, name: str = "", runs_: list[int] = (), tries: int = 0, ta
 def _sources(root, runs_, tries: int, skipped: list[str], tell):
     if not tries:
         for n in dict.fromkeys(runs_ or [0]):
-            read = runs.reader(root, int(n))
+            read = movement(root, runs.reader(root, int(n)), tell)
             yield read.facts["run"], read, {}
         return
     sets = trials.every(root)

@@ -2,12 +2,14 @@
 import json
 import math
 import sys
+import time
 from pathlib import Path
 
 import mujoco
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+CATCHES_UP = 40         # 1/s, as Atlas's motors do when they are behind
 FIRM = (.99, .999, .001, .5, 2)     # how firmly a joint is held to a path
 
 
@@ -21,6 +23,9 @@ def load(job, here, change=None):
         if c != "off" and c.get("hold"):
             e = spec.add_equality(name=f"{name}_held", type=mujoco.mjtEq.mjEQ_JOINT, name1=name, solref=[soft, 1], solimp=FIRM)
             e.data[:5] = 0
+        elif c != "off" and "most" in c:        # Atlas's motor goes as fast as it is told, with up to all of its push. So does friction that rubs against that speed
+            t = spec.add_tendon(name=f"{name}_drives", frictionloss=c["most"], solref_friction=[soft, 1], solimp_friction=FIRM)
+            t.wrap_joint(name, 1)
     m = spec.compile()
     m.actuator_ctrllimited[:] = 0       # a full battery gives a motor more than its rated volts
     if change == "rests":
@@ -34,7 +39,21 @@ def load(job, here, change=None):
     return m, soft
 
 
-def replay(job, here=HERE, change=None):
+class Goals:
+    """Where the driven joints should be at a time, all at once."""
+
+    def __init__(self, plans):
+        self.t = np.unique(np.concatenate([np.concatenate([np.subtract(t, 1e-9), t]) for t, _ in plans]))
+        self.y = np.array([np.interp(self.t, t, y) for t, y in plans]).T
+
+    def at(self, t):
+        i = np.searchsorted(self.t, t, "right")
+        if i == 0 or i == len(self.t):
+            return self.y[max(i - 1, 0)]
+        return self.y[i - 1] + (self.y[i] - self.y[i - 1]) * (t - self.t[i - 1]) / (self.t[i] - self.t[i - 1])
+
+
+def replay(job, here=HERE, change=None, tell=None):
     m, soft = load(job, here, change)
     d = mujoco.MjData(m)
     find = lambda kind, name: mujoco.mj_name2id(m, getattr(mujoco.mjtObj, f"mjOBJ_{kind}"), name)
@@ -45,25 +64,33 @@ def replay(job, here=HERE, change=None):
         b = find("BODY", name)
         k, R = m.jnt_dofadr[m.body_jntadr[b]], d.xmat[b].reshape(3, 3)
         d.qvel[k:k + 3], d.qvel[k + 3:k + 6] = np.array(v) + np.cross(w, d.xpos[b] - d.xipos[b]), R.T @ np.array(w)
-    drives, held = [], []
+    drives, held, driven, plans = [], [], [], []
     for name, c in job["commands"].items():
         if c != "off" and c.get("hold"):        # what is held to a moving path trails it by twice the time that the hold takes
             held.append((find("EQUALITY", f"{name}_held"), np.array(c["t"]), np.array(c["to"]), 2 * FIRM[1] * soft, m.qpos0[m.jnt_qposadr[find("JOINT", name)]]))
             continue
+        if c != "off" and "most" in c:
+            driven.append((find("TENDON", f"{name}_drives"), m.jnt_qposadr[find("JOINT", name)]))
+            plans.append((c["t"], c["to"]))
+            name, c = c["off"], "off"
+            if not name:
+                continue
         a = find("ACTUATOR", name)
         if c == "off":
             m.actuator_gainprm[a] = m.actuator_biasprm[a] = 0
         elif "volts" in c:
-            drives.append((a, np.array(c["t"]), np.array(c["volts"]), 0.0))
-        elif c.get("plain"):
-            drives.append((a, np.array(c["t"]), np.array(c["to"]), 0.0))
-        else:               # what a place is held with trails behind a moving goal by its damping, so ask for as much more
-            drives.append((a, np.array(c["t"]), np.array(c["to"]), -m.actuator_biasprm[a, 2] / m.actuator_gainprm[a, 0]))
+            drives.append((a, np.array(c["t"]), np.array(c["volts"])))
+        else:
+            drives.append((a, np.array(c["t"]), np.array(c["to"])))
+    if driven:
+        goals, (tendons, places) = Goals(plans), np.array(driven).T
+        which = np.zeros(m.ntendon, int)
+        which[tendons] = np.arange(len(tendons))
     pushes = [(find("BODY", p["on"]), np.array(p["at"]), np.array(p["force"]), p["from"], p["to"]) for p in job.get("push", [])]
     watch = {k: (find("BODY", w["body"]), np.array(w["at"]), np.array(w["turn"]).reshape(3, 3)) for k, w in job["watch"].items()}
     joints = {k: m.jnt_qposadr[find("JOINT", k)] for k in job["joints"]}
     times, out, at = np.array(job["times"]), {"parts": {k: [] for k in watch}, "joints": {k: [] for k in joints}}, 0
-    dt = m.opt.timestep
+    dt, said = m.opt.timestep, time.time()
     while at < len(times):
         if times[at] <= d.time + dt / 2:
             for k, (b, p, R) in watch.items():
@@ -73,9 +100,8 @@ def replay(job, here=HERE, change=None):
                 out["joints"][k].append(float(d.qpos[q]))
             at += 1
             continue
-        for a, t, y, ahead in drives:
-            now, soon = np.interp([d.time, d.time + dt], t, y)
-            d.ctrl[a] = now + ahead * (soon - now) / dt
+        for a, t, y in drives:
+            d.ctrl[a] = np.interp(d.time, t, y)
         for e, t, y, ahead, zero in held:
             now, soon = np.interp([d.time, d.time + dt], t, y)
             m.eq_data[e, 0] = now + ahead * (soon - now) / dt - zero
@@ -84,7 +110,16 @@ def replay(job, here=HERE, change=None):
             if start <= d.time < end:
                 d.xfrc_applied[b, :3] += f
                 d.xfrc_applied[b, 3:] += np.cross(d.xpos[b] + d.xmat[b].reshape(3, 3) @ p - d.xipos[b], f)
-        mujoco.mj_step(m, d)
+        mujoco.mj_step1(m, d)
+        if driven:
+            rows = np.flatnonzero(d.efc_type == mujoco.mjtConstraint.mjCNSTR_FRICTION_TENDON)
+            now = goals.at(d.time)
+            wanted = (goals.at(d.time + dt) - now) / dt + CATCHES_UP * (now - d.qpos[places])
+            d.efc_aref[rows] += d.efc_KBIP[rows, 1] * wanted[which[d.efc_id[rows]]]
+        mujoco.mj_step2(m, d)
+        if tell and time.time() - said > 2:
+            said = time.time()
+            tell(d.time)
     return {**out, "version": mujoco.__version__, "steps": dt, "warnings": [mujoco.mjtWarning(i).name for i, w in enumerate(d.warning) if w.number]}
 
 
@@ -111,6 +146,10 @@ def compare(job, got):
 if __name__ == "__main__":
     file = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "atlas_run.json"
     job = json.loads(file.read_text(encoding="utf-8"))
+    if len(sys.argv) > 3:       # for Atlas, which does several at once
+        got = replay(job, file.resolve().parent, sys.argv[3] or None, lambda t: print(f"at {t:.6g}", flush=True))
+        Path(sys.argv[2]).write_text(json.dumps({"version": got["version"], "warnings": got["warnings"], "gaps": compare(job, got), **({} if sys.argv[3] else {"parts": got["parts"], "joints": got["joints"]})}), encoding="utf-8")
+        sys.exit()
     got = replay(job, file.resolve().parent)
     got["gaps"] = compare(job, got)
     got["tries"] = {k: compare(job, replay(job, file.resolve().parent, k)) for k in ("rests", "hard", "steps")}

@@ -114,6 +114,7 @@ class Robot:
     lift: float                     # how far up everything goes so that it stands on z = 0
     collision: str
     notes: list[str]
+    lost: list = field(default_factory=list)        # those of the notes that make it move otherwise in MuJoCo
     place: object = None            # the scanned room round it, if that was exported too
     plain: object = None            # and only the floor
 
@@ -562,13 +563,14 @@ def _remarks(r: Robot, around):
         notes.append(f"The limits of {_some(zero)} leave out 0, where Gazebo and RViz start. ros2_control starts it where the design has it.")
     if loose := [a.name for a in r.axes if a.teeth and a.teeth[2] or _loose(a)]:
         notes.append(f"The play in what turns {_some(loose)} is in the MuJoCo file only. URDF and SDF can't hold it.")
-    notes.append("MuJoCo has one grip for each pair of surfaces, so it gets the one while they slide. The harder grip until they slip is left out, and so is how much things bounce.")
+    r.lost.append("MuJoCo has one grip for each pair of surfaces, so it gets the one while they slide. The harder grip until they slip is left out, and so is how much things bounce.")
     if stuck := [j.id for j in (*r.joints, *r.loops) if r.model.joints[_of(r, j)].data.get("rest_friction")]:
-        notes.append(f"The extra friction in {_some(stuck)} until it moves isn't in the files.")
+        r.lost.append(f"The extra friction in {_some(stuck)} until it moves isn't in the files.")
     if any(comps[c].get("physics", {}).get("magnet") for c in mine):
-        notes.append("Magnets aren't in the files.")
+        r.lost.append("Magnets aren't in the files.")
     if around.density > 100:
-        notes.append(f"The files leave out that things float in {around.medium}.")
+        r.lost.append(f"The files leave out that things float in {around.medium}.")
+    notes += r.lost
     if any(s.kind == "sonar" for s in r.sensors):
         notes.append(f"A distance sensor is a fan of rays {2 * CONE:g}° wide; the nearest of them is what it would measure, less those that only skim the floor, which echo away from it in reality.")
     if any(s.kind == "imu" for s in r.sensors):

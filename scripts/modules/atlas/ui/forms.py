@@ -462,6 +462,8 @@ def draw(la, context):
         r = la.row()
         r.label(text=f"Working for {jobs.long(time.time() - a['since'])}", icon="SORTTIME")
         r.operator("atlas.form_stop", text="Stop", icon="CANCEL").job = a.get("job", 0)
+        if a.get("doing"):
+            paragraphs(la, context, a["doing"])
         return
     r = la.row()
     r.scale_y = 1.4
@@ -567,6 +569,7 @@ def _follow():
         redraw()
         j = next((j for j in jobs.every(Now.root) if j["id"] == a["job"]), None)
         if j and j["state"] == "working":
+            a["doing"] = j.get("doing", "")
             continue
         a["ended"] = time.time()
         said = byhand.plain(byhand.readable(j["said"]), FORMS[name]) if j else "The answer is gone."

@@ -6,6 +6,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -389,9 +390,50 @@ def test_a_plan_a_formula_and_what_cant_be_done_again():
         block = make(part("block", {"type": "box", "size": [40, 40, 40]}), put("block", ground=True))
         kept(block, t, .5, lift=20, drops=2, release=True)
         refused("only do one drop", second.check, t)
-        old = runs.reader(t)
-        del old.more["events"]
-        refused("older version of Atlas", episodes.episode, old, 30)
+
+
+def test_a_run_from_an_older_atlas_is_simulated_again():
+    """The same movement comes out, as a run of its own, and the answer says so."""
+    d = design(*arm(friction=.001), around(medium="vacuum", floor=False))
+    with tempfile.TemporaryDirectory() as t:
+        _, n = kept(d, t, .3, release=False, drive={"lift": [[0, 0], [.3, 20]]})
+        file, said, read = runs.reader(t, n), [], runs.reader
+        now = np.array(file.more["joints"]["lift"][1])
+        assert episodes.movement(t, file, said.append) is file and not said
+        del file.more["events"]
+        new = episodes.movement(t, file, said.append)
+        assert new.facts["run"] == n + 1 and "events" in new.more and np.allclose(new.more["joints"]["lift"][1], now) and "older version" in said[0]
+        if not python("MUJOCO"):
+            return
+        runs.reader = lambda root, k=0: file if k in (0, n) else read(root, k)
+        try:
+            r = second.check(t, tell=said.append)
+        finally:
+            runs.reader = read
+        assert r["run"] == n + 2 and any(f"kept as run {n + 2}" in x for x in second.words(r)) and gap(r, "lift")["end"] < .2, r["notes"]
+
+
+def test_what_mujoco_lacks_is_said_with_its_opinion():
+    if not python("MUJOCO"):
+        return
+    d = stand((700, 2500))
+    d.data["assembly"]["components"]["block"].setdefault("physics", {})["magnet"] = [0, 0, .01]
+    r = checked(d, .1)
+    assert any("Magnets" in x for x in second.words(r)) and any("one grip for each pair" in x for x in second.words(r))
+
+
+def test_mujoco_going_wrong_stops_the_rest():
+    if not python("MUJOCO"):
+        return
+    with tempfile.TemporaryDirectory() as t:
+        kept(stand((700, 2500)), t, .1)
+        was, second.training.KIT = second.training.KIT, Path(t)
+        for name in ("vary.py", "replay.py"):
+            (Path(t) / name).write_text("raise SystemExit('no such thing')")
+        try:
+            refused("no such thing", second.check, t)
+        finally:
+            second.training.KIT = was
 
 
 PLAY = """import mujoco, numpy as np
@@ -500,3 +542,41 @@ def test_volts_and_pulses_are_actions():
         assert e["units"] == {"l.volts": "V", "r.volts": "V"} and 5 < e["rows"]["action"][1][-3, 0] < 6.6, e["rows"]["action"][1][:, 0]
         kept(stand((2100, 1000)), t, .2)
         refused("nothing drives a joint", episodes.episode, runs.reader(t), 30)
+
+
+def test_a_job_says_how_far_it_is():
+    """Started as a program, the way that Atlas does."""
+    import runpy
+    from atlas import jobs
+    from atlas.agent import server
+    with tempfile.TemporaryDirectory() as t:
+        file, seen = jobs._folder(t) / "00001.json", []
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps({"id": 1, "tool": "slow_thing", "args": {}, "state": "working", "begun": 0}))
+        jobs.doing("nobody waits for this")
+
+        def slow_thing():
+            jobs.doing("In MuJoCo, 12% done")
+            seen.append(jobs.line(jobs.every(t)[0]))
+            return "done"
+        was, argv = (server.design, server.IN_JOB), sys.argv
+        server.slow_thing, server.design, sys.argv = slow_thing, lambda: design(part("block", {"type": "box", "size": [40, 40, 40]}), put("block", ground=True)), ["jobs", t, "1"]
+        try:
+            runpy.run_module("atlas.jobs", run_name="__main__")
+        finally:
+            (server.design, server.IN_JOB), sys.argv = was, argv
+            del server.slow_thing
+            jobs._told.update(file=None, at=0.0)
+        after = jobs.every(t)[0]
+        assert "(In MuJoCo, 12% done)" in seen[0] and after["state"] == "done" and "doing" not in after and not file.with_suffix(".doing").exists(), (seen, after)
+
+
+def test_a_motor_that_lifts_a_load_pulls_with_all_it_has_in_mujoco_too():
+    """An arm that needs 4/5 of its motor's torque keeps up with its plan in both, and one that needs 1.2 times as much sinks in both."""
+    if not python("MUJOCO"):
+        return
+    needs = .0031 * G * .05        # 3.1 g of PLA, 50 mm out
+    for share, goes in ((1.25, 30), (.83, None)):
+        r = checked(design(*arm(torque_nm=needs * share), around(medium="vacuum", floor=False)), 1.0, release=False, drive={"lift": [[0, 0], [1, -30]]})
+        g = gap(r, "lift")
+        assert g["end"] < 1 and (abs(g["net_there"] + 30) < .5 if goes else g["net_there"] > 5), (share, g)
