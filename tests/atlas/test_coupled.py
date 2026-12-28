@@ -1,5 +1,6 @@
 """The circuit, its programs and the assembly on one clock, against answers worked out by hand."""
 import math
+import re
 import sys
 import time
 
@@ -93,6 +94,57 @@ def test_reversed_it_turns_the_other_way():
     d = design(*wheel(), VOID, *POWER, spin={"M1": {**SET, "reverse": True}})
     _, a = trace(simulate(d.data, d.params, .2, ["spin"]), "spin")
     assert a[-1] < -50
+
+
+HOLDS = .0031 * G * .05     # what the bar of arm() needs to stay level, in N m
+RAISED = [[0, 90], [1, 90], [2, 20], [3, 20], [4, 90]]
+
+
+def raised(share, plan=RAISED, seconds=6, two=False, limits=None, **k):
+    """The arm hangs, is told to go up and come back down, and has this share of the strength to hold it level. Returns what is said about its motors, and where it was."""
+    joint = {"value": 90, "torque_nm": HOLDS * share, "friction": 0, **({"limits": limits} if limits else {})}
+    d = design(*arm(**joint), around(medium="vacuum", floor=False))
+    if two:
+        d.data["assembly"]["joints"]["other"] = dict(d.data["assembly"]["joints"]["lift"])
+    r = simulate(d.data, d.params, seconds, ["lift"], drive={j: plan for j in ("lift", "other")[:1 + two]}, **k)
+    return [x for x in r["over"] if "motor" in x], trace(r, "lift")
+
+
+def test_a_motor_that_falls_behind_and_catches_up_is_said():
+    """It can only lift the arm to where cos(angle) is its share, and is back in place at the end."""
+    said, (t, y) = raised(.7)
+    assert abs(y[-1] - 90) < 3 and y.min() > 30, (y[-1], y.min())
+    late = np.abs(np.interp(t, *zip(*RAISED)) - y)
+    worst = int(late.argmax())
+    assert len(said) == 1 and said[0].startswith(f"The motor on lift fell {late[worst]:.0f}° behind, ") and "at its full strength" in said[0] and "is too weak" in said[0], said
+    near(float(re.search(r"([\d.]+) s in", said[0])[1]), t[worst], .01)
+
+
+def test_two_motors_on_one_hinge_are_said_once():
+    said, _ = raised(.35, two=True)
+    assert len(said) == 1 and said[0].startswith("The motors on lift and other fell ") and "N·m each is too weak" in said[0], said
+    said, (t, y) = raised(.35, [[0, 90], [1, 90], [2, 20]], 4, two=True)
+    assert len(said) == 1 and said[0].startswith("The motors on lift and other are ") and "at the end: " in said[0], said
+
+
+def test_a_motor_that_keeps_up_is_not_said():
+    """Nor one that is told to jump, to be elsewhere at once or to swing fast, and gets there as soon as it can, nor one that comes free after a jam."""
+    assert raised(1.2)[0] == []
+    assert raised(5, [[0, 90], [1, 90], [1, 0]], 2)[0] == []
+    assert raised(5, [[0, 20], [1, 20]], 2)[0] == []
+    assert raised(12, {"follow": "90 + 20 * sin(1800 * t)"}, 2)[0] == []
+    assert raised(5, jam={"lift": [1.2, 1.5]})[0] == []
+
+
+def test_a_motor_that_swings_too_fast_for_it_is_said():
+    """It passes where it should be twice a swing, which isn't catching up."""
+    said, _ = raised(1.2, {"follow": "90 + 20 * sin(1800 * t) * (t < 2)"}, 5)
+    assert len(said) == 1 and "at its full strength" in said[0], said
+
+
+def test_a_joint_held_by_its_limits_is_not_blamed_on_the_motor():
+    said, _ = raised(5, limits=[50, 120])
+    assert len(said) == 1 and "30° behind" in said[0] and "limits stop it at 50°" in said[0] and "too weak" not in said[0], said
 
 
 def test_a_motor_that_is_too_weak_stands_still_and_says_so():

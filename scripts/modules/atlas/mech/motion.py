@@ -316,6 +316,23 @@ TURNS = .1      # rad/s, around which the friction of a joint that turns falls f
 
 # ---- joints
 
+LASTS = .25         # s that a joint has to be off before its motor fell behind. Even a strong one needs a moment after a jump in what it is told
+PASSES = .05        # s that a joint can be in place on its way through without having caught up
+
+
+@dataclass
+class Lag:
+    """A while that a joint isn't where its motor should have it, and the worst of it."""
+    since: float
+    last: float
+    drop: int = 1
+    by: float = 0.0
+    at: float = 0.0
+    now: float = 0.0
+    used: float = 0.0           # in N or N m
+    against: tuple = ()         # what touched its bodies
+
+
 @dataclass
 class Hinge:
     """A joint while it moves. What the design calls its value, in metres or radians, and the motor or friction on it."""
@@ -338,6 +355,10 @@ class Hinge:
     rule: Rule | None = None
     powered: bool = False       # a motor of the circuit turns it
     stuck: float | None = None  # where it jammed
+    limits: list | None = None
+    pair: tuple = ()            # the two bodies it is between at first. Joints with the same two share a hinge
+    lag: Lag | None = None
+    worst: Lag | None = None    # of the lags that lasted
 
     @property
     def slides(self) -> bool:
@@ -346,6 +367,14 @@ class Hinge:
     @property
     def direction(self) -> int:
         return 2 if self.slides else 5
+
+    @property
+    def off(self) -> bool:
+        """Whether it is clearly not where its motor should have it."""
+        return abs(self.late) > (.002 if self.slides else math.radians(3))
+
+    def says(self, v: float) -> str:
+        return fmt(v, "m") if self.slides else f"{math.degrees(v):.0f}°"
 
     def speed(self, state, R) -> float:
         """How fast its value changes, in m or rad a second."""
@@ -395,7 +424,7 @@ def _hinges(m: Model, drive) -> list[Hinge]:
         Rb, pb = B[:, :3] @ flip, B[:, 3] / 1000
         local = lambda c, R, p: (c, _mat(m.components[c].loc)[:, :3].T @ R, _mat(m.components[c].loc)[:, :3].T @ (p - _mat(m.components[c].loc)[:, 3] / 1000))
         most = j.data.get("torque_nm") if not slides else j.data.get("force_n")
-        h = Hinge(j.id, j.type, (local(ca, Ra, pa), local(cb, Rb, pb)), middle, value, most, j.data.get("friction", 0.0), j.data.get("rest_friction", 0.0), now=value)
+        h = Hinge(j.id, j.type, (local(ca, Ra, pa), local(cb, Rb, pb)), middle, value, most, j.data.get("friction", 0.0), j.data.get("rest_friction", 0.0), now=value, limits=lim)
         if j.id in drive:
             plan = drive[j.id]
             if isinstance(plan, dict):
@@ -712,6 +741,7 @@ class Run:
             if None in ends or ends[0][0] == ends[1][0]:
                 continue
             (h.a, *h.in_a), (h.b, *h.in_b) = ends
+            h.pair = h.pair or (h.slides, *sorted((h.a, h.b)))
             h.index = w.joint(h.a, h.b, _pose(*h.in_a), _pose(*h.in_b), _ranges(h, self.data))
             self.live.append(h)
         for x in self.teeth:
@@ -726,6 +756,25 @@ class Run:
         f, turn = self.world.effort(h.index)
         axis = (self.turned[h.a] @ h.in_a[0])[:, 2]
         return float(f @ axis if h.slides else (turn - np.cross(self.turned[h.b] @ h.in_b[1], f)) @ axis)
+
+    def against(self, h: Hinge, who: np.ndarray) -> tuple:
+        """What else touches the two bodies of a joint. who: the contacts."""
+        name = lambda i, k: self._other(i, k) if i >= len(self.bodies) else self.bodies[i].name
+        mine = who[np.isin(who[:, :2], (h.a, h.b)).any(1)]
+        return tuple(sorted({name(x, k) for a, b, i, j in mine.tolist() for x, k in ((a, i), (b, j)) if x not in (h.a, h.b)}))
+
+    def _watch(self, h: Hinge, who: np.ndarray):
+        """Note how far the joint is from where its motor should have it, after a step."""
+        if h.stuck is not None or not h.off:
+            return
+        if h.lag is None or self.t - h.lag.last > PASSES or h.lag.drop != len(self.rows) + 1:
+            h.lag = Lag(self.t, self.t, len(self.rows) + 1)
+        lag, by = h.lag, abs(h.late)
+        lag.last = self.t
+        if by > lag.by:
+            lag.by, lag.at, lag.now, lag.used, lag.against = by, self.t, h.now, abs(self.effort(h)), self.against(h, who)
+        if lag.last - lag.since > LASTS and (h.worst is None or lag.by > h.worst.by):
+            h.worst = lag
 
     def sees(self, p: np.ndarray, rays: np.ndarray, but: str) -> float:
         """How far it is from a point to the nearest surface along any of these rays, past the component it is on."""
@@ -960,6 +1009,8 @@ class Run:
                     self.build(self.was)
                     before = set()
                     continue
+            for h in self.live:
+                self._watch(h, who)
             self.met |= set(map(tuple, self.world.met()))
             before, again = now, 0
             self.damage.moment()
@@ -1449,6 +1500,49 @@ def _tips(t, lean) -> float:
     return float(t[min(np.flatnonzero(lean <= 45)[-1] + 1, len(t) - 1)]) if (lean <= 45).any() else float(t[0])
 
 
+def _why(hinges: list[Hinge], lags: list[Lag], was: bool) -> tuple[bool, str]:
+    """Whether the motors on a hinge gave all they have, and what kept them from where they should be."""
+    h, lag = hinges[0], lags[0]
+    unit, near = ("N", .0005) if h.slides else ("N·m", math.radians(.5))
+    full = all(k.most is not None and x.used > .95 * k.most for k, x in zip(hinges, lags))
+    if full:
+        each = list(dict.fromkeys(f"{k.most:g}" for k in hinges))
+        why = f"{' and '.join(each)} {unit} {'each ' * (len(hinges) > 1 and len(each) == 1)}{'are' if len(each) > 1 else 'is'} too weak"
+    elif stop := next((v for v in h.limits or () if abs(lag.now - v * (.001 if h.slides else math.radians(1))) < near), None) if not lag.against else None:
+        return full, f"its limits stop it at {stop:g}{' mm' if h.slides else '°'}"
+    else:
+        why = f"something {'held' if was else 'holds'} it"
+    return full, why + (f", or {in_words(list(lag.against))} {'was' if was else 'is'} in the way" if lag.against else "")
+
+
+def _behind(run: Run) -> list[str]:
+    """What motors didn't keep up with, at the end or on the way. One sentence for all that turn the same hinge."""
+    out, shared = [], defaultdict(list)
+    for h in run.hinges:
+        shared[h.pair].append(h)
+    who, *_ = run.world.contacts()
+    for hinges in shared.values():
+        short = sorted((h for h in hinges if h in run.live and h.off and not h.powered), key=lambda h: -abs(h.late))
+        fell = sorted((h for h in hinges if h.worst), key=lambda h: -h.worst.by)
+        names = lambda some: f"The motor{'s' * (len(some) > 1)} on {in_words([h.id for h in some])}"
+        when = lambda x: f"{fmt(x.at, 's')} in" + f", on drop {x.drop}" * (run.asked["drops"] > 1)
+        strength = lambda full: f"{'' if full else 'not '}at {'their' if len(fell) > 1 else 'its'} full strength"
+        if fell:
+            worst = fell[0].worst
+            full, why = _why(fell, [h.worst for h in fell], True)
+        if short:
+            h = short[0]
+            ends = [Lag(run.t, run.t, by=abs(x.late), now=x.now, used=abs(run.effort(x)), against=run.against(x, who)) for x in short]
+            said = f"{names(short)} {'are' if len(short) > 1 else 'is'} {h.says(abs(h.late))} away from where {'they' if len(short) > 1 else 'it'} should be at the end: {_why(short, ends, False)[1]}."
+            if fell and worst.by > 1.25 * abs(h.late):
+                said += f" The most was {h.says(worst.by)}, {when(worst)}, {strength(full)}."
+            out.append(said)
+        elif fell:
+            later = ", and caught up later" * all(h in run.live and h.stuck is None for h in fell)
+            out.append(f"{names(fell)} fell {fell[0].says(worst.by)} behind, {when(worst)}{later}. {'It was' if len(fell) == 1 else 'They were'} {strength(full)} then: {why}.")
+    return out
+
+
 def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
     around, asked, touches = run.around, run.asked, run.touches
     over, notes = _damage_story(run) if asked["damage"] else ([], [])
@@ -1470,14 +1564,8 @@ def _story(run: Run, probe: _Probe) -> tuple[list[str], list[str]]:
                     notes.append(f"{b} doesn't land the way it started: it ends up turned {lean[-1]:.0f}°.")
                 else:
                     over.append(f"{b} tips over {fmt(_tips(probe.t, lean), 's')} in: it leans {lean[-1]:.0f}° at the end.")
+    over += _behind(run)
     for h in run.live:
-        if (h.plan or h.rule or h.most is not None) and not h.powered and abs(h.late) > (.002 if h.slides else math.radians(3)):
-            short = fmt(abs(h.late), "m") if h.slides else f"{math.degrees(abs(h.late)):.0f}°"
-            who, *_ = run.world.contacts()
-            name = lambda i, k: run._other(i, k) if i >= len(run.bodies) else run.bodies[i].name
-            against = sorted({name(x, k) for a, b, i, j in who.tolist() for x, k in ((a, i), (b, j)) if {h.a, h.b} & {a, b} and x not in (h.a, h.b)})
-            weak = f"{h.most:g} {'N' if h.slides else 'N·m'} is too weak" if h.most is not None else "something holds it"
-            over.append(f"The motor on {h.id} is {short} away from where it should be at the end: {weak}{f', or {in_words(against)} is in the way' if against else ''}.")
         if h.rule and h.most is None and h.rule.way in ("follow", "speed"):
             notes.append(f"{h.id} has no motor strength, so it moved as if nothing could stop it. Set {'force_n' if h.slides else 'torque_nm'}.")
         if h.plan and h.most is None:
