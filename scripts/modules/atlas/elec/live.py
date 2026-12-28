@@ -2,17 +2,18 @@
 If one of its inputs changes on the way there, the program goes back to that moment and carries on from what it sees then."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
 from ..doc import CommandError, real
-from . import mcu, programs
+from . import esp, mcu, programs
 from .circuit import Circuit
 from .library import fmt
 from .spice import ALWAYS, FULL, RUNNING, Netlist, Probe, _n, _raw, ngspice, out_of_memory
@@ -21,6 +22,7 @@ from .solve import Element, Solver
 AHEAD = .01             # s a program may run before the circuit catches up, even if nothing happens
 FINEST = 20e-6          # s, the longest step of a circuit with a program, so that it sees its inputs change in time
 OHM_PIN, OHM_PULL, OHM_OUT, PIN_FARADS = 25., 35e3, 100., "10p"
+OHM_ANALOG = 500.       # of the analog outputs of an ESP32. Espressif gives no figure; it is meant for light loads
 HIGH_ABOVE, LOW_BELOW = .52, .42        # shares of the supply; ATmega328P datasheet, figures for the input thresholds at 5 V
 RESET_BELOW = .15
 MOST_EDGES = 200_000    # of one pin that are kept with a run
@@ -58,7 +60,7 @@ class LiveNetlist(Netlist):
         self.boards, self.moved, self.controls, self.watched, self.levels = boards, dict(moved or {}), {}, {}, {}
         self.by_hand: list[tuple[float, str, float | bytes]] = []       # (when, a pot and its new position, or a board and what is sent to its serial port)
         super().__init__(ckt, drive, seconds, start, celsius=celsius)
-        self.notes = [n for n in self.notes if not n.startswith("Your Arduino code") or any(m[0] == "MCU" and r not in boards for r, dev in ckt.devices.items() if dev for m in dev.model)]
+        self.notes = [n for n in self.notes if not n.startswith("Your Arduino code") or any(m[0] == "MCU" and r not in (*boards, *programs.unrunnable(ckt)) for r, dev in ckt.devices.items() if dev for m in dev.model)]
         if self.moved and not any(e.kind == "MOTOR" and e.ref not in self.moved for e in self.sv.els):
             self.notes = [n for n in self.notes if not n.startswith("Motors are taken")]
 
@@ -136,6 +138,8 @@ class LiveNetlist(Netlist):
     def _element(self, e: Element):
         if e.kind in ("IO", "PIN") and e.ref in self.boards:
             return
+        if e.kind == "LOAD" and e.ref in self.boards and (own := _kind(self.ckt.devices[e.ref])) is not Board:
+            e = replace(e, p={**e.p, "v_min": own.BROWN_OUT})      # it draws its current for as long as it runs, which is longer than its maker promises
         if e.ref in self.moved and e.kind in ("SW", "R", "LOAD"):
             n = [self.pin(q, i) for q, i in zip(e.pins, e.nodes)]
             self._limits(e, n)
@@ -162,12 +166,17 @@ class LiveNetlist(Netlist):
         self.add("E", y, n[1], c, "0", "1")
         self.add("C", *n, "100p")
 
-    def drive_pin(self, name: str, pin: str, vcc: str, gnd: str):
-        """A pin of a chip that a program sets, through three voltages that are 0 or 1: drive it high, drive it low, and pull it up."""
+    def drive_pin(self, name: str, pin: str, vcc: str, gnd: str, ohms=(OHM_PIN, OHM_PIN, OHM_PULL), sinks=False, analog=False):
+        """A pin of a chip that a program sets, through voltages that are 0 or 1: drive it high, drive it low, pull it up and, with sinks, pull it down.
+        With analog there is one more: the share of the supply that it puts out, or less than 0 for nothing. ohms: when driven high, when driven low, and of its pull resistors."""
         p = self.pin(pin, self.sv.points[pin])
         up, down, pull = (self.control(f"{name}{way}", 0.0) for way in "^_~")
-        self.add("B", vcc, p, f"I=(V({up})/{OHM_PIN:g}+V({pull})/{OHM_PULL:g})*{self.v(vcc, p)}")
-        self.add("B", p, gnd, f"I=V({down})/{OHM_PIN:g}*{self.v(p, gnd)}")
+        self.add("B", vcc, p, f"I=(V({up})/{ohms[0]:g}+V({pull})/{ohms[2]:g})*{self.v(vcc, p)}")
+        low = f"V({down})/{ohms[1]:g}" + (f"+V({self.control(f'{name}!', 0.0)})/{ohms[2]:g}" if sinks else "")
+        self.add("B", p, gnd, f"I={f'({low})' if sinks else low}*{self.v(p, gnd)}")
+        if analog:
+            c = self.control(f"{name}=", -1.0)
+            self.add("B", p, gnd, f"I=V({c})<0?0:({self.v(p, gnd)}-V({c})*{self.v(vcc, gnd)})/{OHM_ANALOG:g}")
         self.add("C", p, gnd, PIN_FARADS)
         self.watch(name, p, gnd)
         self.level(name, f"{self.v(p, gnd)}/max({self.v(vcc, gnd)},0.5)")
@@ -263,16 +272,20 @@ class Stuck(Exception):
 
 @dataclass
 class Bus:
-    """A part that answers on the I2C pins. begin(chip) sets its registers when the chip starts, and fill(chip, t) puts in what it measures now."""
+    """A part that answers on the I2C pins, whose names on the board are in pins: data, clock. begin(chip) sets its registers when the chip starts, and fill(chip, t) puts in what it measures now."""
     ref: str
     address: int
     fill: object = None
     plain: bool = False
     begin: object = None
+    pins: tuple[str, str] = ("", "")
 
 
 class Board:
-    """A chip that runs its program."""
+    """A chip that runs its program: that of an Arduino Uno, or the same chip by itself."""
+    BROWN_OUT, BROWN_BACK, RESET, RESET_BELOW = BROWN_OUT, BROWN_BACK, "RESET", RESET_BELOW
+    PIN = {}                # how its pins drive and pull, for drive_pin
+    ANALOG = ()             # pins that can also put out a voltage
 
     def __init__(self, net: LiveNetlist, ref: str, build: programs.Build, buses: list[Bus] = ()):
         self.ref, self.build, self.buses = ref, build, {b.address: b for b in buses}
@@ -285,13 +298,13 @@ class Board:
             for p in {self.vcc, *(net.at(f"{ref}.{r[2]}") for r in dev.model if r[0] == "REG")} - {self.gnd}:
                 net.add("C", p, self.gnd, "100n")       # every such board has them next to its chip and regulators
         wired = lambda p: len(ckt.pins_on(ckt.net_of[f"{ref}.{p}"])) > 1
-        self.bits = {mcu.BITS[p]: f"{ref}.{p}" for p in m[3] if wired(p)}
-        for name in self.bits.values():
-            net.drive_pin(name, name, self.vcc, self.gnd)
+        self.bits = {bit: f"{ref}.{p}" for p, bit in self.codes(dev, m[3]).items() if wired(p)}
+        for bit, name in self.bits.items():
+            net.drive_pin(name, name, self.vcc, self.gnd, **self.PIN, analog=bit in self.ANALOG)
         net.watch(f"{ref}:vcc", self.vcc, self.gnd)
         net.level(f"{ref}:vcc", net.v(self.vcc, self.gnd))
         self.reset, self.aref = None, None
-        for p, use in (("RESET", "reset"), ("AREF", "aref")):
+        for p, use in ((self.RESET, "reset"), ("AREF", "aref")):
             if dev.pin(p) and wired(p):
                 setattr(self, use, f"{ref}:{use}")
                 node = net.at(f"{ref}.{p}")
@@ -300,7 +313,7 @@ class Board:
                     net.level(self.reset, f"{net.v(node, self.gnd)}/max({net.v(self.vcc, self.gnd)},0.5)")
                     net.add("R", node, self.vcc, "35k" if self.bare else "10k")
         self.live = sum(1 << b for b in self.bits)
-        self.chip: mcu.Mcu | None = None
+        self.chip: mcu.Mcu | esp.Esp | None = None
         self.base = self.levels = self.starts = 0
         self.pending: tuple[int, float] | None = None
         self.wake, self.crashed, self.crashes, self.dips, self.unheard = 0.0, "", [], [], 0
@@ -309,6 +322,10 @@ class Board:
         self.spare = None
         self.mail = b""         # what is sent to its serial port now
         self.missed: list[float] = []
+
+    @staticmethod
+    def codes(dev, pins) -> dict[str, int]:
+        return {p: mcu.BITS[p] for p in pins}
 
     def close(self):
         if self.chip:
@@ -340,9 +357,9 @@ class Board:
     def marks(self) -> dict[str, tuple[str, float]]:
         """What the circuit must stop for: an input that changes, the supply giving way or coming back, the reset pin."""
         on = self.chip is not None
-        out = {f"{self.ref}:vcc": ("<", BROWN_OUT) if on else (">", BROWN_BACK)} if on != (self.volts < BROWN_OUT) else {}
+        out = {f"{self.ref}:vcc": ("<", self.BROWN_OUT) if on else (">", self.BROWN_BACK)} if on != (self.volts < self.BROWN_OUT) else {}
         if self.reset and on:
-            out[self.reset] = ("<", RESET_BELOW)
+            out[self.reset] = ("<", self.RESET_BELOW)
         if on and not self.crashed:
             out.update({name: ("<", LOW_BELOW) if self.levels >> bit & 1 else (">", HIGH_ABOVE) for bit, name in self.bits.items() if not self.chip.driven >> bit & 1})
         return out
@@ -350,22 +367,18 @@ class Board:
     def meet(self, t: float, seen: dict[str, float], pipe: Pipe):
         """The circuit has got here: hand over what it shows, and take what the program did."""
         self.volts = volts = seen[f"{self.ref}:vcc"]
-        held = self.reset and seen[self.reset] < RESET_BELOW * max(volts, .5)
+        held = self.reset and seen[self.reset] < self.RESET_BELOW * max(volts, .5)
         mail, self.mail = self.mail, b""
-        if mail and (self.chip is None or self.crashed or volts < BROWN_OUT or held):
+        if mail and (self.chip is None or self.crashed or volts < self.BROWN_OUT or held):
             self.missed.append(t)
         if self.chip is None:
-            if volts > BROWN_BACK and not held:
-                if self.wake <= t:
-                    self._start(t)
-            elif self.starts:
-                self.wake = t + (BOOTLOADER if held and not self.bare else WAKE)
+            self._wait(t, seen, volts > self.BROWN_BACK and not held, held, pipe)
             return
-        if volts < BROWN_OUT or held:
+        if volts < self.BROWN_OUT or held:
             self.dips.append((t, "its reset pin went low" if held else f"its supply fell to {fmt(volts, 'V')}"))
             self.close()
-            self.wake, self.pending = t + (BOOTLOADER if held and not self.bare else WAKE), None
-            self._pins(pipe, 0, 0, 0)
+            self.wake, self.pending = self._rest(t, held), None
+            self._pins(pipe)
             return
         if self.crashed:
             return
@@ -381,11 +394,9 @@ class Board:
         if mail:
             self.chip.tell(mail)
         if why == mcu.PIN:
-            self._pins(pipe, self.chip.driven, self.chip.high, self.chip.pulled)
+            self._pins(pipe)
         if why == mcu.LOST:
-            spot = self.build.spot(self.chip.lost_at() * 2)
-            self.crashed = f"{self.chip.lost()}{f', near {spot}' if spot else ''}"
-            self.crashes.append((t, self.crashed))
+            self._lost(t)
             return
         if why == mcu.VOLTS:
             self._convert(seen, volts)
@@ -398,6 +409,26 @@ class Board:
         self.meets += 1
         if self.meets % 500 == 0:
             self._listen()
+
+    def _wait(self, t, seen, ready, held, pipe):
+        """It isn't running. Starts it once it has power and isn't held in reset."""
+        if ready:
+            if self.wake <= t:
+                self._start(t)
+        elif self.starts:
+            self.wake = self._rest(t, held)
+
+    def _rest(self, t, held) -> float:
+        return t + (BOOTLOADER if held and not self.bare else WAKE)
+
+    def _lost(self, t):
+        spot = self.build.spot(self.chip.lost_at() * 2)
+        self.crashed = f"{self.chip.lost()}{f', near {spot}' if spot else ''}"
+        self.crashes.append((t, self.crashed))
+
+    def tells(self) -> list[str]:
+        """What else there is to say about how its program ran."""
+        return []
 
     def _listen(self):
         self.said += [(self.base + t, b) for t, b in self.chip.heard()]
@@ -417,11 +448,132 @@ class Board:
         name = self.bits.get(8 + which)
         self.chip.volts(seen[name] if name else 0.0, volts, seen[self.aref] if self.aref else volts)
 
-    def _pins(self, pipe, driven, high, pulled):
+    def _pins(self, pipe):
+        """Puts what the program does with its pins into the circuit. Without a running program they are left alone."""
+        driven, high, pulled = (self.chip.driven, self.chip.high, self.chip.pulled) if self.chip else (0, 0, 0)
         for bit, name in self.bits.items():
             on, up = driven >> bit & 1, high >> bit & 1
             for way, want in (("^", on and up), ("_", on and not up), ("~", not on and pulled >> bit & 1)):
                 pipe.set(f"{name}{way}", float(bool(want)))
+
+
+class EspBoard(Board):
+    """The ESP32 of a DevKitC, with its real start-up code, crashes and restarts."""
+    BROWN_OUT, BROWN_BACK, RESET, RESET_BELOW = 2.43, 2.55, "EN", .6 / 3.3      # the supply's level is the one that Espressif's own start-up code sets
+    PIN = {"ohms": (33., 24.75, 45e3), "sinks": True}       # datasheet, table 5-3: 3.3 - 2.64 V and 0.495 V at the usual 20 mA, and its pull resistors
+    ANALOG = (25, 26)
+    WAKE = .0015            # s from power to the first instruction: the resistor and capacitor at EN
+    AT_REST = (1 << 0 | 1 << 1 | 1 << 3 | 1 << 5 | 1 << 14 | 1 << 15, 1 << 2 | 1 << 4 | 1 << 12 | 1 << 13)      # which pins it pulls up and down before a program runs
+
+    def __init__(self, net, ref, build, buses=()):
+        super().__init__(net, ref, build, buses)
+        self.wake, self.kept, self.lacks, self.restarts, self.waits, self.begun = math.inf, None, [], [], [], False
+
+    @staticmethod
+    def codes(dev, pins) -> dict[str, int]:
+        return {p: int(dev.pin(p).code) for p in pins}
+
+    def run(self, until: float) -> float:
+        return min(until, self.wake) if self.chip is None else super().run(until)
+
+    def marks(self):
+        out = super().marks()
+        if self.reset and self.chip is None and self.wake == math.inf:
+            out[self.reset] = (">", self.RESET_BELOW)
+        return out
+
+    def _rest(self, t, held):
+        return math.inf
+
+    def close(self):
+        if self.chip:
+            self._listen()
+            self.lacks = list(dict.fromkeys([*self.lacks, *self.chip.missing()]))
+            self.unheard |= self.chip.unheard
+            self.begun |= self.chip.begun
+            self.kept = self.chip.flash()
+            self.chip.close()
+            self.chip = None
+
+    def _wait(self, t, seen, ready, held, pipe):
+        if not ready:
+            self.wake = math.inf
+            self._pins(pipe)
+        elif self.wake == math.inf:
+            self.wake = t + self.WAKE
+        elif self.wake <= t + 1e-9:
+            self._start(t, seen)
+            self._pins(pipe)
+
+    def _start(self, t, seen):
+        self.chip, self.base, self.pending, self.crashed = esp.Esp(self.kept or self.build.program, self.build.elf), t, None, ""
+        self.starts += 1
+        self.levels = 0
+        self._levels(seen, self.volts)
+        if self.live & 1 and not self.levels & 1:
+            self.waits.append((t, "its pin 0 was low as it started, and then it waits for new code over USB"))
+        elif self.levels >> 12 & 1:
+            self.waits.append((t, "its pin 12 was high as it started, and then its flash memory gets 1.8 V instead of 3.3 V, so a real one can't start"))
+        self.chip.wire(self.live)
+        self.chip.see(self.levels, self.live)
+        for b in self.buses.values():
+            self.chip.slave(b.address, *(self.pin_of(p) for p in b.pins), b.plain)
+            if b.begin:
+                b.begin(self.chip)
+        self.chip.boot()
+
+    def pin_of(self, name: str) -> int:
+        return next(bit for bit, pin in self.bits.items() if pin == f"{self.ref}.{name}")
+
+    def _lost(self, t):
+        self.crashed = self.chip.lost()
+        if not self.waits:
+            self.crashes.append((t, self.crashed))
+
+    def _listen(self):
+        super()._listen()
+        for kind, when, *what in self.chip.story():
+            t = self.base + when
+            if kind == "restart":
+                self.restarts.append((t, what[0], bool(self.crashes) and t - self.crashes[-1][0] < 5 and not any(r[0] > self.crashes[-1][0] for r in self.restarts)))
+            elif not self.crashes or t - self.crashes[-1][0] > 1e-3:       # both cores tell of the same one
+                why, _, places = what
+                spot = self.build.spot(*places) if len(self.crashes) < 5 else ""
+                self.crashes.append((t, f"{esp.CRASHES.get(why, 'it did something the chip does not allow')}{f', near {spot}' if spot else ''}"))
+
+    def _convert(self, seen, volts):
+        name = self.bits.get(self.chip.asked)
+        self.chip.volts(seen[name] if name else 0.0)
+
+    def _pins(self, pipe):
+        if self.chip is None:
+            driven, high, (up, down), analog = 0, 0, self.AT_REST, {}
+        else:
+            driven, high, up, down, analog = self.chip.driven, self.chip.high, self.chip.pulled, self.chip.sunk, self.chip.analog
+        for bit, name in self.bits.items():
+            on, one = driven >> bit & 1 and bit not in analog, high >> bit & 1
+            for way, want in (("^", on and one), ("_", on and not one), ("~", up >> bit & 1), ("!", down >> bit & 1)):
+                pipe.set(f"{name}{way}", float(bool(want)))
+            if bit in self.ANALOG:
+                pipe.set(f"{name}=", analog[bit] / 255 if bit in analog else -1.0)
+
+    def tells(self) -> list[str]:
+        out = [f"The program of {self.ref} uses {what}, which Atlas can't simulate. {LACKS.get(what, 'That part of it did nothing here.')}" for what in self.lacks]
+        out += [f"{self.ref} didn't run its program at {fmt(t, 's')}: {why}." for t, why in self.waits[:3]]
+        if self.starts and not (self.begun or self.waits or self.crashes):
+            out.append(f"This was over before the program of {self.ref} began. An ESP32 takes 0.1 to 0.4 s to start, so simulate for longer.")
+        for t, why, after_crash in self.restarts[:8]:
+            if why != esp.WOKE and not after_crash:
+                out.append(f"The program of {self.ref} restarted the chip itself at {fmt(t, 's')}." if why in esp.ASKED else f"{self.ref} restarted at {fmt(t, 's')}, because {esp.RESETS.get(why, 'its chip was reset')}.")
+        return out
+
+
+LACKS = {"Wi-Fi": "It gets an error when it switches Wi-Fi on, and never connects.", "Bluetooth": "It gets an error when it switches Bluetooth on, and never connects.",
+         "touch pins": "They read 0 here.", "the chip's own temperature sensor": "What it reads there means nothing."}
+
+
+def _kind(dev) -> type[Board]:
+    return EspBoard if dev.board and dev.board["fqbn"].startswith("esp32:") else Board
 
 
 @dataclass
@@ -453,7 +605,7 @@ class Live:
         from .answer import around
         self.net = LiveNetlist(ckt, list(builds), drive, seconds, start, celsius, moved)
         self.answers, buses = around(ckt, list(builds), self.net.celsius)
-        self.boards = [Board(self.net, ref, b, buses.get(ref, ())) for ref, b in builds.items()]
+        self.boards = [_kind(ckt.devices[ref])(self.net, ref, b, buses.get(ref, ())) for ref, b in builds.items()]
         for a in self.answers.values():
             a.wire(self.net)
         for pin in watch:
@@ -502,10 +654,13 @@ class Live:
         """What went wrong with the programs, and what they sent over their serial ports."""
         notes, told = [], {}
         for b in self.boards:
-            notes += [f"The program of {b.ref} crashed at {fmt(t, 's')}: {why}." for t, why in b.crashes]
+            notes += [f"The program of {b.ref} crashed at {fmt(t, 's')}: {why}." for t, why in b.crashes[:5]]
+            if len(b.crashes) > 5:
+                notes.append(f"It crashed {len(b.crashes) - 5} more times after that, because the chip starts again after each crash.")
+            notes += b.tells()
             notes += [f"{b.ref} restarted at {fmt(t, 's')}, because {why}." for t, why in b.dips[:5]]
             if not b.starts:
-                notes.append(f"{b.ref} never got the {BROWN_BACK} V it needs to run its program.")
+                notes.append(f"{b.ref} never got the {b.BROWN_BACK} V it needs to run its program.")
             notes += [f"{b.ref} wasn't running its program at {fmt(t, 's')}, so what was sent to it then was lost." for t in b.missed[:5]]
             if b.unheard:
                 notes.append(f"{b.ref} asked for a part at I2C address {b.unheard & 0x7F:#04x}, and none answered.")
@@ -518,7 +673,7 @@ class Live:
 
 def upsets(notes: list[str]) -> list[str]:
     """Those of a story that say a program crashed, restarted, never ran, or missed what was sent to it."""
-    return [n for n in notes if re.match(r"The program of \w+ crashed at |\w+ restarted at |\w+ never got the |\w+ wasn't running its program at ", n)]
+    return [n for n in notes if re.match(r"The program of \w+ crashed at |\w+ restarted at |\w+ never got the |\w+ wasn't running its program at |\w+ didn't run its program at ", n)]
 
 
 def edges(net: LiveNetlist, volts, t) -> dict[str, list]:

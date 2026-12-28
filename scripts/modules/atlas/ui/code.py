@@ -57,7 +57,7 @@ def tick():
 
 
 class ATLAS_OT_program(bpy.types.Operator):
-    """Open the program of this board. Simulations run it on an Arduino Uno or a bare ATmega328P"""
+    """Open the program of this board. Simulations run it on an Arduino Uno, a bare ATmega328P or an ESP32-DevKitC"""
     bl_idname, bl_label, bl_options = "atlas.program", "Program", {"INTERNAL"}
     ref: StringProperty(options={"SKIP_SAVE"})
     file: StringProperty(options={"SKIP_SAVE"})

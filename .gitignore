@@ -93,5 +93,6 @@ blendcache_*
 /atlas_deps/site/
 /atlas_deps/ngspice/
 /atlas_deps/yosys/
+/atlas_deps/esp-rom-elfs/
 /build/
 /build_tools_venv/

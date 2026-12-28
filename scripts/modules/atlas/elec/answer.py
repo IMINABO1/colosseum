@@ -141,8 +141,8 @@ class MotionSensor(Answer):
         self.pull, self.turn = np.array([0., 0., 1.]), np.zeros(3)      # g and degrees a second, along its own axes
         self.noise, self.filter = np.random.default_rng(address), 0
 
-    def bus(self, board: str) -> Bus:
-        return Bus(self.ref, self.address, self.fill, begin=self.begin)
+    def bus(self, pins: tuple[str, str]) -> Bus:
+        return Bus(self.ref, self.address, self.fill, begin=self.begin, pins=pins)
 
     def begin(self, chip: mcu.Mcu):
         chip.fill(self.address, 0x75, bytes([0x68]))
@@ -170,6 +170,16 @@ def _joined(ckt, *pins) -> bool:
     return len({ckt.net_of.get(p) for p in pins}) == 1 and pins[0] in ckt.net_of
 
 
+def _bus_pins(ckt, ref: str, board: str) -> tuple[str, str] | None:
+    """The pins of a board that a part's I2C wires go to. An ESP32 can use any of its pins, the chip of an Uno only two."""
+    dev = ckt.devices[board]
+    own = (("PC4",), ("PC5",)) if dev.board is None else (("A4",), ("A5",))
+    if dev.board and dev.board["fqbn"].startswith("esp32:"):
+        own = (next(m[3] for m in dev.model if m[0] == "MCU"),) * 2
+    found = [next((p for p in names if _joined(ckt, f"{ref}.{wire}", f"{board}.{p}")), None) for wire, names in zip(("SDA", "SCL"), own)]
+    return tuple(found) if all(found) else None
+
+
 def around(ckt, boards, celsius: float) -> tuple[dict[str, Answer], dict[str, list[Bus]]]:
     """The answering parts of a circuit by name, and which motion sensors hang on which board's I2C pins."""
     out, buses = {}, {}
@@ -185,10 +195,9 @@ def around(ckt, boards, celsius: float) -> tuple[dict[str, Answer], dict[str, li
         elif kind == "MPU6050":
             it = MotionSensor(ref, 0x69 if _joined(ckt, f"{ref}.AD0", f"{ref}.VCC") else 0x68, celsius)
             for b in boards:
-                sda, scl = ("PC4", "PC5") if ckt.devices[b].board is None else ("A4", "A5")
-                if _joined(ckt, f"{ref}.SDA", f"{b}.{sda}") and _joined(ckt, f"{ref}.SCL", f"{b}.{scl}"):
+                if pins := _bus_pins(ckt, ref, b):
                     out[ref] = it
-                    buses.setdefault(b, []).append(it.bus(b))
+                    buses.setdefault(b, []).append(it.bus(pins))
     return out, buses
 
 

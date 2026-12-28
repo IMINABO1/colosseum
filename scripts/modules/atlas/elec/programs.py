@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -20,8 +21,9 @@ from .circuit import Circuit
 from .firmware import board_of, pins_file
 
 MOST = 400_000          # characters in one file
-RUNS = {"arduino:avr:uno": "ATmega328P"}        # what can be run in a simulation, by what it is compiled for
-WAIT = 600
+RUNS = {"arduino:avr:uno": "ATmega328P", "esp32:esp32:esp32": "ESP32"}        # what can be run in a simulation, by what it is compiled for
+ABLE = "an Arduino Uno, a bare ATmega328P or an ESP32-DevKitC"
+WAIT = 1800             # s; the first program for an ESP32 also compiles all that comes with the board, once
 
 
 def _pins_name(board: dict) -> str:
@@ -54,7 +56,7 @@ def _board(d: Design, ref: str) -> Circuit:
     get(d.data["circuit"]["symbols"], ref, "symbol")
     ckt = Circuit(d.data)
     if ckt.devices[ref] is None or board_of(ckt.devices[ref]) is None:
-        raise CommandError(f"{ref} doesn't run a program; that takes a board such as ARDUINO_UNO, or an ATMEGA328P")
+        raise CommandError(f"{ref} doesn't run a program; that takes a board such as ARDUINO_UNO or ESP32_DEVKITC, or an ATMEGA328P")
     return ckt
 
 
@@ -62,7 +64,7 @@ def _board(d: Design, ref: str) -> Circuit:
 def set_code(d: Design, ref: str, files: dict):
     """Write the program of a board or microcontroller, such as {"main.ino": "..."}. It stays with the design and its history. The files given are added or replaced; the others stay.
     An Arduino or ESP32 takes .ino, .h, .cpp and .c, a Raspberry Pi or Jetson .py. #include "pins.h" gives a name to every wired pin, from the schematic; atlas_code shows it.
-    atlas_check compiles it, and atlas_simulate and atlas_motion run it with the circuit when the board is an Arduino Uno or a bare ATmega328P."""
+    atlas_check compiles it, and atlas_simulate and atlas_motion run it with the circuit when the board is an Arduino Uno, a bare ATmega328P or an ESP32-DevKitC."""
     ckt = _board(d, ref)
     if not isinstance(files, dict) or not files:
         raise CommandError('files looks like {"main.ino": "void setup() {}\\nvoid loop() {}\\n"}')
@@ -129,6 +131,7 @@ class Build:
     flash: tuple[int, int] = (0, 0)     # bytes used and there
     memory: tuple[int, int] = (0, 0)
     elf: bytes = b""
+    main: str = "main.ino"
 
     @property
     def ok(self) -> bool:
@@ -139,16 +142,18 @@ class Build:
         known = _symbols(self.elf)
         return max(known.get(k, 0) for k in ("__heap_start", "_end", "__bss_end")) - 0x800000 if known else 0x100
 
-    def spot(self, at: int) -> str:
-        """The place in the program that an address belongs to, as file:line, if the tools can tell."""
-        tool = next(iter(sorted((_data() / "packages/arduino/tools/avr-gcc").glob("*/bin/avr-addr2line*"))), None) if _data() else None
+    def spot(self, *at: int) -> str:
+        """The place in the program that an address belongs to, as file:line, if the tools can tell. Of several, the first that is in one of the program's own files."""
+        where = "esp32/tools/esp-x32/*/bin/xtensa-esp32-elf-addr2line*" if self.fqbn.startswith("esp32:") else "arduino/tools/avr-gcc/*/bin/avr-addr2line*"
+        tool = next(iter(sorted((_data() / "packages").glob(where))), None) if _data() else None
         if tool is None or not self.elf:
             return ""
         with tempfile.TemporaryDirectory(prefix="atlas_code_") as t:
             Path(t, "p.elf").write_bytes(self.elf)
-            said = _call([str(tool), "-e", "p.elf", hex(at)], cwd=t).stdout.strip().split(" ")[0]
-        file, _, line = said.replace("\\", "/").rpartition("/")[2].partition(":")
-        return f"{file}:{line}" if line.isdigit() and line != "0" else ""
+            said = [ln.split(" ")[0].replace("\\", "/") for ln in _call([str(tool), "-e", "p.elf", *map(hex, at)], cwd=t).stdout.splitlines()]
+        own = [ln for ln in said if "/program/" in ln] or said[:1]
+        file, _, line = (own or [""])[0].rpartition("/")[2].partition(":")
+        return f"{self.main if file == 'program.ino' else file}:{line}" if line.isdigit() and line != "0" else ""
 
 
 def _symbols(elf: bytes) -> dict[str, int]:
@@ -220,7 +225,7 @@ def build(ckt: Circuit, ref: str) -> Build:
     if not (kept / "done.json").is_file():
         _compile(exe, files, pins, board["fqbn"], kept)
     facts = json.loads((kept / "done.json").read_text(encoding="utf-8"))
-    out = Build(ref, board["fqbn"], b"", [Mistake(*m) for m in facts["mistakes"]], tuple(facts["flash"]), tuple(facts["memory"]))
+    out = Build(ref, board["fqbn"], b"", [Mistake(*m) for m in facts["mistakes"]], tuple(facts["flash"]), tuple(facts["memory"]), main=main_of(files) or "main.ino")
     if not out.mistakes:
         out.program, out.elf = (kept / "program.bin").read_bytes(), (kept / "program.elf").read_bytes()
     return out
@@ -250,8 +255,10 @@ def main_of(files: dict) -> str | None:
 def _compile(exe: Path, files: dict, pins: tuple[str, str], fqbn: str, kept: Path):
     if (main := main_of(files)) is None:
         raise CommandError("there is no .ino file, which is where the program starts")
-    with tempfile.TemporaryDirectory(prefix="atlas_code_", ignore_cleanup_errors=True) as t:
+    with _workshop(fqbn) as t:
         sketch, out = Path(t, "program"), Path(t, "out")
+        if sketch.exists():
+            shutil.rmtree(sketch)
         sketch.mkdir()
         for name, text in {**files, pins[0]: pins[1]}.items():
             (sketch / ("program.ino" if name == main else name)).write_text(text, encoding="utf-8", newline="\n")
@@ -266,9 +273,47 @@ def _compile(exe: Path, files: dict, pins: tuple[str, str], fqbn: str, kept: Pat
         sizes = {s["name"]: (s["size"], s["max_size"]) for s in result.get("executable_sections_size") or []}
         kept.mkdir(parents=True, exist_ok=True)
         if not mistakes:
-            _put(kept / "program.bin", from_hex((out / "program.ino.hex").read_text()))
+            _put(kept / "program.bin", _image(out))
             _put(kept / "program.elf", (out / "program.ino.elf").read_bytes())
         _put(kept / "done.json", json.dumps({"mistakes": [[m.file, m.line, m.text] for m in mistakes], "flash": sizes.get("text", (0, 0)), "memory": sizes.get("data", (0, 0))}).encode())
+
+
+@contextmanager
+def _workshop(fqbn: str):
+    """A folder to compile in. For an ESP32 it is used again, because what the compiler makes of the board's own code stays there, and that is most of the work."""
+    if fqbn.startswith("esp32:"):
+        for k in range(4):
+            folder = Path(tempfile.gettempdir()) / "atlas_code" / f"{fqbn.replace(':', '_')}_{k}"
+            folder.mkdir(parents=True, exist_ok=True)
+            with open(folder / "in_use", "a+b") as f:
+                if _taken(f):
+                    continue
+                yield str(folder)
+                return
+    with tempfile.TemporaryDirectory(prefix="atlas_code_", ignore_cleanup_errors=True) as t:
+        yield t
+
+
+def _taken(f) -> bool:
+    """Whether another program has this file. If not, it is ours until it is closed."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+
+
+def _image(out: Path) -> bytes:
+    """What goes into the chip. An ESP32's has its start-up program and its table of contents in front."""
+    if (whole := out / "program.ino.merged.bin").is_file():
+        return whole.read_bytes().rstrip(b"\xff")
+    return from_hex((out / "program.ino.hex").read_text())
 
 
 def _put(path: Path, body: bytes):
@@ -319,6 +364,11 @@ def told(result: dict, most: int = 14) -> list[str]:
 def runnable(ckt: Circuit) -> dict[str, dict]:
     """The boards whose program a simulation can run."""
     return {ref: files for ref, files in of(ckt.data).items() if ref in ckt.devices and (board_of(ckt.devices[ref]) or {}).get("fqbn") in RUNS}
+
+
+def unrunnable(ckt: Circuit) -> list[str]:
+    can = runnable(ckt)
+    return [ref for ref in of(ckt.data) if ref not in can and ckt.devices.get(ref)]
 
 
 def loaded(ckt: Circuit) -> dict[str, Build]:

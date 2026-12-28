@@ -132,7 +132,10 @@ class Netlist:
         kinds = {dev.type for dev in ckt.devices.values() if dev}
         if "CRYSTAL" in kinds:
             self.notes.append("The crystal is left out.")
-        if any(m[0] == "MCU" for dev in ckt.devices.values() if dev for m in dev.model):
+        from . import programs
+        cannot = programs.unrunnable(ckt)
+        self.notes += [f"Atlas can't simulate the program of {r}, because it has no model of the chip on the {ckt.devices[r].title} yet. Its pins do what the design or this simulation sets." for r in cannot]
+        if any(m[0] == "MCU" for r, dev in ckt.devices.items() if dev and r not in cannot for m in dev.model):
             self.notes.append("Your Arduino code isn't run; its pins do what the design or this simulation sets.")
         if any(e.kind == "MOTOR" for e in self.sv.els):
             self.notes.append(f"Motors are taken to need {MOTOR_SPIN_UP * 1000:g} ms to speed up.")

@@ -121,7 +121,7 @@ class _Names:
             raise CommandError(f"{where}: there is no {ref}{_near(ref, self.live)}")
         if ref not in self.coded:
             raise CommandError(f"{where}: {ref} has no program")
-        raise CommandError(f"{where}: the program of {ref} can't be run in a simulation yet, only that of an Arduino Uno or a bare ATmega328P")
+        raise CommandError(f"{where}: the program of {ref} can't be run in a simulation yet, only that of {programs.ABLE}")
 
     def pin(self, name: str, where: str) -> str:
         """The pin of a running board that sets this point."""
