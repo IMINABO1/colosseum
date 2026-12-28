@@ -558,6 +558,7 @@ def test_a_job_says_how_far_it_is():
         def slow_thing():
             jobs.doing("In MuJoCo, 12% done")
             seen.append(jobs.line(jobs.every(t)[0]))
+            seen.append(open(file.with_suffix(".doing")))       # a form that reads it just as the job ends
             return "done"
         was, argv = (server.design, server.IN_JOB), sys.argv
         server.slow_thing, server.design, sys.argv = slow_thing, lambda: design(part("block", {"type": "box", "size": [40, 40, 40]}), put("block", ground=True)), ["jobs", t, "1"]
@@ -566,9 +567,10 @@ def test_a_job_says_how_far_it_is():
         finally:
             (server.design, server.IN_JOB), sys.argv = was, argv
             del server.slow_thing
+            seen[1].close()
             jobs._told.update(file=None, at=0.0)
         after = jobs.every(t)[0]
-        assert "(In MuJoCo, 12% done)" in seen[0] and after["state"] == "done" and "doing" not in after and not file.with_suffix(".doing").exists(), (seen, after)
+        assert "(In MuJoCo, 12% done)" in seen[0] and after["state"] == "done" and "doing" not in after, (seen, after)
 
 
 def test_a_motor_that_lifts_a_load_pulls_with_all_it_has_in_mujoco_too():
@@ -580,3 +582,24 @@ def test_a_motor_that_lifts_a_load_pulls_with_all_it_has_in_mujoco_too():
         r = checked(design(*arm(torque_nm=needs * share), around(medium="vacuum", floor=False)), 1.0, release=False, drive={"lift": [[0, 0], [1, -30]]})
         g = gap(r, "lift")
         assert g["end"] < 1 and (abs(g["net_there"] + 30) < .5 if goes else g["net_there"] > 5), (share, g)
+
+
+def test_two_motors_on_one_hinge_pull_together_in_mujoco_too():
+    """As between two tiles that each hook into the other: one joint closes a loop, and neither motor can lift it alone. It comes back down, so only the way there tells."""
+    if not python("MUJOCO"):
+        return
+    half = dict(torque_nm=.0031 * G * .05 * .7)
+    d = design(*arm(**half), around(medium="vacuum", floor=False))
+    j = d.data["assembly"]["joints"]
+    j["other"] = dict(j["lift"])
+    there = {"drive": {"lift": [[0, 0], [1, -30], [2, 0]], "other": [[0, 0], [1, -30], [2, 0]]}}
+    r = checked(type(d).from_data(d.data), 1.0, release=False, drive={k: v[:2] for k, v in there["drive"].items()})
+    assert abs(gap(r, "lift")["net_there"] + 30) < .5 and abs(gap(r, "other")["net_there"] + 30) < .5 and gap(r, "lift")["end"] < .5, r["gaps"]
+    assert not any("On the way" in x for x in second.words(r))
+
+
+def test_a_gap_that_closes_again_is_said():
+    row = lambda name, end, most: {"name": name, "unit": "mm", "went": 40.0, "net": 0.0, "net_there": 0.0, "end": end, "most": most, "at": 4.5}
+    r = {"version": "4", "run": 1, "called": "a run", "warnings": [], "notes": [], "gaps": [row("tip", .1, 24), row("wrist", .1, 20), row("base", .2, .3)], "tries": {"hard": [row("tip", .1, 5)], "steps": [row("tip", .1, 24)]}}
+    said = "\n".join(second.words(r))
+    assert "further apart: tip by 24 mm, 4.5 s in, and 1 more" in said and "harder contacts, which sink in less: 5 mm apart at most instead of 24 mm" in said and "half as long" not in said, said

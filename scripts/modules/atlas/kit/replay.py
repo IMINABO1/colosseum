@@ -11,6 +11,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 CATCHES_UP = 40         # 1/s, as Atlas's motors do when they are behind
 FIRM = (.99, .999, .001, .5, 2)     # how firmly a joint is held to a path
+SURE = (.9999, .9999, .001, .5, 2)  # and a motor to its speed, also where it turns only the light body that closes a loop
 
 
 def load(job, here, change=None):
@@ -24,7 +25,7 @@ def load(job, here, change=None):
             e = spec.add_equality(name=f"{name}_held", type=mujoco.mjtEq.mjEQ_JOINT, name1=name, solref=[soft, 1], solimp=FIRM)
             e.data[:5] = 0
         elif c != "off" and "most" in c:        # Atlas's motor goes as fast as it is told, with up to all of its push. So does friction that rubs against that speed
-            t = spec.add_tendon(name=f"{name}_drives", frictionloss=c["most"], solref_friction=[soft, 1], solimp_friction=FIRM)
+            t = spec.add_tendon(name=f"{name}_drives", frictionloss=c["most"], solref_friction=[soft, 1], solimp_friction=SURE)
             t.wrap_joint(name, 1)
     m = spec.compile()
     m.actuator_ctrllimited[:] = 0       # a full battery gives a motor more than its rated volts

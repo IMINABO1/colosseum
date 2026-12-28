@@ -284,7 +284,7 @@ def _safe(name: str) -> str:
 
 def _plain_name(r, a) -> str:
     """The name of the axis that the design's value of a joint is about."""
-    e = next(e for e in r.joints if a in e.axes)
+    e = next(e for e in (*r.joints, *r.loops) if a in e.axes)
     return e.id
 
 

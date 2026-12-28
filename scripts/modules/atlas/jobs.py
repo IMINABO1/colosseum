@@ -198,7 +198,10 @@ def main(root: str, n: int):
         if not isinstance(e, ValueError) and type(e).__name__ != "ToolError":
             traceback.print_exc()
         end = {"state": "failed", "said": str(e) or type(e).__name__}
-    _told["file"].unlink(missing_ok=True)
+    try:
+        _told["file"].unlink(missing_ok=True)
+    except OSError:     # Windows, while a form reads it. Nobody looks at it once the job has ended
+        pass
     if (_read(f) or j)["state"] == "working":
         _write(f, {**j, **end, "ended": time.time()})
 

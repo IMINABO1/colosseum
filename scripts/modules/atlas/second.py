@@ -150,7 +150,7 @@ def job(root, n: int, folder: Path, tell) -> tuple[runs.Reader, robot.Robot, dic
             raise CommandError(f"{c} doesn't start where the design has it, which the files can't do")
         watch[c] = {"body": k.name, "at": (B[:3, :3] @ centre + B[:3, 3]).tolist(), "turn": B[:3, :3].ravel().tolist(), "path": path.round(9).tolist()}
     things = _things(place, more, keep, up) if place else {}
-    axes = {a.name: a for a in r.axes if a.name == training._plain_name(r, a)}
+    axes = {a.name: a for e in (*r.joints, *robot._closing(r)) for a in e.axes if a.name == training._plain_name(r, a)}
     commands = dict(c for a in axes.values() if (c := moves.of(a)))
     pushes = []
     for p in ask.get("push") or []:
@@ -282,6 +282,13 @@ def _worst(r: dict) -> dict | None:
     return max(parts or joints, key=lambda g: g["end"], default=None)
 
 
+def _midway(r: dict) -> dict | None:
+    """The part that was furthest apart on the way, if the end hides that, as when everything comes back to where it began."""
+    g = _worst(r)
+    far = max((x for x in r["gaps"] if not x.get("joint")), key=lambda x: x["most"], default=None)
+    return far if g and far and far["most"] > max(1, 2 * g["end"] if g["unit"] == far["unit"] else 1) else None
+
+
 def _say(v: float, unit: str) -> str:
     return f"{v:.3g}{'°' if unit == '°' else ' ' + unit}"
 
@@ -292,6 +299,9 @@ def _share(g: dict) -> str:
 
 def words(r: dict) -> list[str]:
     out = [f"MuJoCo {r['version']} against run {r['run']} in Atlas, {r['called']}. {headline(r)}."]
+    if g := _midway(r):
+        more = sum(x["most"] > g["most"] / 2 for x in r["gaps"] if x["unit"] == g["unit"] and not x.get("joint")) - 1
+        out.append(f"On the way they are further apart: {g['name']} by {_say(g['most'], g['unit'])}, {g['at']:.2g} s in" + (f", and {more} more by over half of that" if more > 0 else "") + ".")
     for g in sorted(r["gaps"], key=lambda g: (bool(g.get("joint")), -g["end"]))[:12]:
         out.append(f"  {g['name']}: {_say(g['net'], g['unit'])} from where it started in Atlas and {_say(g['net_there'], g['unit'])} in MuJoCo. They end {_say(g['end'], g['unit'])} apart{_share(g)}, and are at most {_say(g['most'], g['unit'])} apart, {g['at']:.2g} s in." + (f" Turned {g['turned']:.2g}° apart." if g.get("turned", 0) > .05 else ""))
     if len(r["gaps"]) > 12:
@@ -309,11 +319,13 @@ def why(r: dict) -> list[str]:
     """What makes the difference, by trying it: MuJoCo did it again with one thing changed at a time."""
     if (g := _worst(r)) is None:
         return []
-    out, small = [], g["end"] < (.5 if g["unit"] == "mm" else .1)
+    way = "most" if (far := _midway(r)) else "end"
+    g = far or g
+    out, small = [], g[way] < (.5 if g["unit"] == "mm" else .1)
     for k, said in TRIES.items():
-        now = next((x["end"] for x in r["tries"].get(k, []) if x["name"] == g["name"]), None)
-        if now is not None and not small and abs(now - g["end"]) > SAME * g["end"]:
-            out.append(f"  {said}: {_say(now, g['unit'])} apart instead of {_say(g['end'], g['unit'])}")
+        now = next((x[way] for x in r["tries"].get(k, []) if x["name"] == g["name"]), None)
+        if now is not None and not small and abs(now - g[way]) > SAME * g[way]:
+            out.append(f"  {said}: {_say(now, g['unit'])} apart{' at most' * bool(far)} instead of {_say(g[way], g['unit'])}")
     if out:
         return ["What moves them closer or further apart, tried one at a time in MuJoCo:", *out]
     return [] if small else ["The grip until things slip, how hard contacts are and shorter steps in MuJoCo change little about that. What is left is how each works out contacts, joints and motors."]
