@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, bench, browse, code_tests, drafts, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, takeover, trials
+from atlas import advise, alerts, bench, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, second, takeover, trials
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -49,7 +49,7 @@ Work from the ground up, like an engineer:
    Turn what they asked for into goals (add_goal), such as "end('gap(a, b)') < 0.5" or "highest('V(OUT)') < 5.25", and don't call it done until atlas_goals says they are met by a run of the design as it is now. Simulations may take minutes or hours; that is normal, so never simplify one to save time. If the answer to one is cut off because you stopped waiting, it is still being worked out and will be kept: don't run it again, call atlas_runs with wait until it is there, then atlas_read.
    When they have measured the real thing (an oscilloscope, a logic analyser, an Arduino's log, a phone, a video), load the file with atlas_measured. It lays it over a simulation, says how much of the difference is real, and can find the values that would explain it. Never read such a file yourself, and ask before you change the design to match it.
    When it has to work in a real place, atlas_room brings in a scan of it from a phone. Every movement then runs in that room, against its walls and furniture. Weights and materials there are guesses until the person says otherwise: name them as such in your answer. For "will it work there?" run atlas_trials, which tries many values for all that nobody knows exactly, instead of trusting one run.
-   atlas_robot writes the assembly for ROS 2, Gazebo and MuJoCo, without the scanned room.
+   atlas_robot writes the assembly for ROS 2, Gazebo, MuJoCo and Isaac, with the scanned room and between what every value may vary. atlas_second_opinion does a simulated movement again in MuJoCo and says how far apart they are and why: use it when a decision rests on one. atlas_dataset saves movements as a LeRobot dataset.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
    If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno, a bare ATmega328P or an ESP32-DevKitC, but without its Wi-Fi and Bluetooth: say so to the person when their program uses them. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_board puts the program on a real Arduino Uno, reads what it prints and runs those tests on it; the person says yes to each of these, so ask for one only when they want it on the real board. atlas_camera shows what a camera on a part sees.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
@@ -659,14 +659,36 @@ def atlas_read(what: list[str], run: int = 0, compare: list[int] = [], at: list[
 
 
 @tool
-def atlas_robot(what: list[str] = [], base: str = "", free: list[str] = [], held: bool | None = None, geared: dict = {}, name: str = "", collision: str = "pieces") -> str:
+def atlas_robot(what: list[str] = [], base: str = "", free: list[str] = [], held: bool | None = None, geared: dict = {}, name: str = "", collision: str = "pieces", room: bool | None = None) -> str:
     """Export the assembly for robot simulators: a ROS 2 package with URDF, Gazebo's SDF, MuJoCo's MJCF, meshes, controllers and launch files, in export/NAME. Parts that are fixed together become one link with their exact mass and inertia; joints keep their limits, friction, torque and the motors, servos and sensors tied to them. Joints tied with gear_joints follow each other.
     what: components, patterns such as "arm_*" or groups to take; empty takes everything. base: the part the rest hangs from, needed when several things aren't joined to each other. free: rigid joints that only park something, as in atlas_motion.
     held: True fixes the base to the world, False lets it move; left out, it is held if the design grounds it. geared: {"wheel_spin": ["motor_spin", -0.25]} for joints that follow another some other way, such as by a belt, in degrees or mm for each of the leader's.
-    collision: "pieces" (convex pieces, to 0.4 % of each part's volume), "rough" (3 %, for many parts), "hull" or "none". Exporting everything later brings the package up to date. The answer says what a format can't hold, such as loops in URDF: pass on what matters."""
+    collision: "pieces" (convex pieces, to 0.4 % of each part's volume), "rough" (3 %, for many parts), "hull" or "none".
+    room: the scanned room goes along where there is one: mjcf/NAME_in_room.xml for MuJoCo and isaac/room.usda for Isaac, with what stands still, what can be pushed, weights, grip and where the robot starts. False leaves it out. train/ranges.json has between what each value may lie, from atlas_trials and set_range, and train/vary.py sets them in MuJoCo.
+    Exporting everything later brings the package up to date. The answer says what a format can't hold, such as loops in URDF: pass on what matters."""
     with _working("the robot's files"):
-        r, files = robot.save(design(), what=what, base=base, free=free, held=held, geared=geared, name=name, collision=collision)
-    return "\n".join([*robot.words(r), f"{len(files)} files in {here() / 'export' / r.name}. README.md there says how to start it. They haven't been opened in ROS or Gazebo here."])
+        r, files = robot.save(design(), what=what, base=base, free=free, held=held, geared=geared, name=name, collision=collision, room=room)
+    return "\n".join([*robot.words(r), f"{len(files)} files in {here() / 'export' / r.name}. README.md there says how to start it. They haven't been opened in ROS, Gazebo or Isaac here."])
+
+
+@tool
+def atlas_second_opinion(run: int = 0, python: str = "") -> str:
+    """Does a simulated movement again in MuJoCo, a simulator that shares no code with Atlas's own, and says how far apart every part and joint ends, and what makes the difference. The robot, the scanned room, pushes, throws, planned joints and what the circuit gave the motors all go along. Use it before a decision rests on one simulation. Pass on what it says is different in MuJoCo.
+    run: a kept movement from atlas_runs; 0 is the last. It must be of a design drop or movement as it stands, not of a set of drops.
+    python: the python.exe that has MuJoCo, needed once if Atlas doesn't find one by itself. MuJoCo is the person's to install: ask them, never install it yourself."""
+    with _working("the same movement in MuJoCo"):
+        r = second.check(here(), run, python)
+    return "\n".join([*second.words(r), f"The files are in {r['folder']}."])
+
+
+@tool
+def atlas_dataset(name: str = "", runs: list[int] = [], tries: int = 0, task: str = "", fps: int = 30) -> str:
+    """Save simulated movements as a LeRobot dataset (v3.0), in export/dataset_NAME: for every moment where the joints are and how fast, where the robot and loose things are, and what was asked of the motors. There are no camera pictures in it, so it suits policies that work from positions. It is simulated, not measured, and says so.
+    runs: kept movements from atlas_runs, an episode each; empty takes the last. tries: instead, so many runs of the last atlas_trials set, each with other values and marked with whether it worked. That simulates most of them again, so use atlas_start for many.
+    task: what the robot does, in a few words. fps: moments a second."""
+    with _working("the dataset"):
+        r = episodes.save(here(), design(), name, runs, tries, task, fps)
+    return "\n".join(episodes.words(r))
 
 
 @tool

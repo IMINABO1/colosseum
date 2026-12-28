@@ -58,6 +58,12 @@ class Servo(Play):
         self.strong = s.get("stall_n", 10.) if slides else s.get("stall_nm", .17)
         self.stall, self.rated = s.get("stall_amps", .7), props_of(ckt.devices[ref], ckt.symbols[ref])["v_min"]
         self.share = self.amps = self.most = 0.0
+        self.sent = []      # from when on its pulses send it where, in degrees or mm. None while it gets none
+
+    def send(self, t: float, goal: float | None):
+        goal = None if goal is None else round(goal / (.001 if self.hinge.slides else math.radians(1)), 4)
+        if not self.sent or self.sent[-1][1] != goal:
+            self.sent.append([round(t, 5), goal])
 
     def goal(self, pulse: float) -> float:
         a, b = self.ends
@@ -175,6 +181,7 @@ class Coupled:
             level = min(level, 1.3)
             strong, fast = s.strong * level, s.fast * level
             rubs = h.rub(self.run.state, self.run.turned)
+            s.send(self.t, None if pulse is None else s.goal(pulse))
             if pulse is None:       # its gears hold back a little
                 if s.play:
                     w.rotor(h.index, h.direction, 0, max(1e-3 * s.strong * dt / s.fast, 1e-12), .1 * s.strong, rubs, s.gap(dt))

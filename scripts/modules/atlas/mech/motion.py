@@ -1086,7 +1086,7 @@ class Run:
         powered = {}
         if self.circuit:
             more, said, told = self.circuit.story()
-            over, notes, powered = over + more, notes + said, {"signals": self.circuit.signals(), **({"told": told} if told else {})}
+            over, notes, powered = over + more, notes + said, {"signals": self.circuit.signals(), "sent": {s.ref: s.sent for s in self.circuit.servos}, **({"told": told} if told else {})}
         out = {"kind": "motion", "title": "how it moves", "seconds": float(ts[-1]), "drive": self.drive, "show": show, **self.asked, "x": {"log": False, "low": 0.0, "high": float(ts[-1]), "unit": "s"},
                "traces": traces, "over": over, "notes": notes, "events": self.events, "hits": [[*two, round(first, 5), round(speed, 5), round(when, 5)] for two, (first, speed, when) in self.hits.items()], "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "joints": probe.joints(pick), "pieces": self.shapes, "cracks": self.cracks,
                "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "room": self.scene.film(self.log, pick) if self.scene else None, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions(), **self._bent_shapes(), **powered}

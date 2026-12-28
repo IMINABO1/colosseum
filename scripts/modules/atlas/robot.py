@@ -31,7 +31,7 @@ ANY_SPEED = {False: 100.0, True: 10.0}      # rad/s and m/s, where URDF wants a 
 ANY_REACH = 100.0       # m, where URDF wants an end for a slide that has none
 MOST_FACES = 200000     # MuJoCo reads no larger STL
 DETAIL = ("pieces", "rough", "hull", "none")
-SETTINGS = ("what", "base", "free", "held", "geared", "name", "collision")
+SETTINGS = ("what", "base", "free", "held", "geared", "name", "collision", "room")
 MANIFEST = ".atlas_robot.json"
 KEPT = "robots.json"
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0])
@@ -51,6 +51,8 @@ class Axis:
     fast: float | None = None       # and how quickly, in rad/s or m/s
     motor: tuple | None = None      # (kind, name, numbers)
     follows: tuple | None = None    # (another axis, multiplier, offset)
+    teeth: tuple | None = None      # (the axis whose teeth turn it, how far it goes for each unit of that, the play between them in its own unit)
+    play: float = 0.0               # between it and its motor
     sensors: list[tuple[str, str]] = field(default_factory=list)
 
     @property
@@ -112,6 +114,8 @@ class Robot:
     lift: float                     # how far up everything goes so that it stands on z = 0
     collision: str
     notes: list[str]
+    place: object = None            # the scanned room round it, if that was exported too
+    plain: object = None            # and only the floor
 
     @property
     def axes(self) -> list[Axis]:
@@ -317,6 +321,8 @@ def _drives(data: dict, main: dict[str, Axis], notes: list[str]):
         kind, dev = wired.kind_of(ckt.devices.get(ref)), ckt.devices.get(ref)
         a = main[jid]
         size = .001 if a.slides else math.radians(1)
+        if kind in ("MOTOR", "SERVO"):
+            a.play = s.get("play", 0.0) * size
         if kind == "MOTOR":
             n = wired.motor(ckt, ref, s)
             volts, ohm, idle = (float(_val(x, props_of(dev, ckt.symbols[ref]))) for x in next(k for k in dev.model if k[0] == "MOTOR")[3:6])
@@ -335,30 +341,28 @@ def _drives(data: dict, main: dict[str, Axis], notes: list[str]):
             a.motor = ("ideal", a.joint, {})
 
 
-def _meshing(m: Model, by_joint: dict[str, Axis], notes: list[str]) -> list[tuple[Axis, Axis, float]]:
-    """Pairs of joints that gears tie together: (one, the other, how much the other moves for each unit of the first)."""
+def _meshing(m: Model, by_joint: dict[str, Axis], notes: list[str]) -> list[tuple[Axis, Axis, float, float]]:
+    """Pairs of joints that gears tie together: (one, the other, how much the other moves for each unit of the first, how far the other can move by itself)."""
     out = []
     size = lambda a: .001 if a.slides else math.radians(1)
     for x in m.meshes.values():
         a, b = by_joint.get(x.a), by_joint.get(x.b)
         if a and b:
-            out.append((a, b, x.ratio * size(b) / size(a)))
+            out.append((a, b, x.ratio * size(b) / size(a), x.loose / abs(x.pace) * size(b) if x.loose > 1e-4 else 0.0))
         elif a or b:
             notes.append(f"{(a or b).joint} is geared to {x.b if a else x.a}, which isn't one of the joints in the files, so {(a or b).name} moves by itself there.")
     if wrong := {k: why for k, why in m.mesh_errors.items() if k in by_joint}:
         raise CommandError(f"fix the gears of {in_words(sorted(wrong)[:4])} first: {next(iter(wrong.values()))}")
-    if out:
-        notes.append("The play between the gears' teeth isn't in the files.")
     return out
 
 
-def _tie(axes: list[Axis], pairs: list[tuple[Axis, Axis, float]], notes: list[str]):
+def _tie(axes: list[Axis], pairs: list[tuple[Axis, Axis, float, float]], notes: list[str]):
     """Turns pairs that move together into followers of one leader each: the one with a motor, or else the one that the design has lead."""
-    follow = {b.name for _, b, _ in pairs}
+    follow = {b.name for _, b, *_ in pairs}
     near: dict[str, list] = {}
-    for a, b, k in pairs:
-        near.setdefault(a.name, []).append((b, k))
-        near.setdefault(b.name, []).append((a, 1 / k))
+    for a, b, k, play in pairs:
+        near.setdefault(a.name, []).append((b, k, play))
+        near.setdefault(b.name, []).append((a, 1 / k, play / abs(k)))
     done = set()
     for lead in sorted((a for a in axes if a.name in near), key=lambda a: (a.motor is None or a.motor[0] == "ideal", a.motor is None, a.name in follow)):
         if lead.name in done:
@@ -369,10 +373,11 @@ def _tie(axes: list[Axis], pairs: list[tuple[Axis, Axis, float]], notes: list[st
         todo = [(lead, 1.0)]
         while todo:
             at, so_far = todo.pop()
-            for b, k in near[at.name]:
+            for b, k, play in near[at.name]:
                 if b.name in done:
                     continue
                 done.add(b.name)
+                b.teeth = (at, k, play)
                 k *= so_far
                 b.follows = (lead, k, b.rest - k * lead.rest)
                 if b.motor:
@@ -380,7 +385,7 @@ def _tie(axes: list[Axis], pairs: list[tuple[Axis, Axis, float]], notes: list[st
                 todo.append((b, k))
 
 
-def _asked_ties(geared, by_joint: dict[str, Axis]) -> list[tuple[Axis, Axis, float]]:
+def _asked_ties(geared, by_joint: dict[str, Axis]) -> list[tuple[Axis, Axis, float, float]]:
     out = []
     if not isinstance(geared, dict):
         raise CommandError('geared looks like {"wheel_spin": ["motor_spin", -0.25]}: the joint that follows, the one that leads, and how many degrees or mm it moves for each of the leader\'s')
@@ -395,7 +400,7 @@ def _asked_ties(geared, by_joint: dict[str, Axis]) -> list[tuple[Axis, Axis, flo
             raise CommandError(f"{f} must follow another joint, with a ratio that isn't 0")
         lead, own = by_joint[v[0]], by_joint[f]
         size = lambda a: .001 if a.slides else math.radians(1)
-        out.append((lead, own, ratio * size(own) / size(lead)))
+        out.append((lead, own, ratio * size(own) / size(lead), 0.0))
     return out
 
 
@@ -555,18 +560,32 @@ def _remarks(r: Robot, around):
         notes.append(f"{_some(out)} stand{'s' * (len(out) == 1)} outside {'its' if len(out) == 1 else 'their'} limits in the design.")
     if zero := [a.name for a in r.axes if a.limits and not a.limits[0] - 1e-9 <= 0 <= a.limits[1] + 1e-9]:
         notes.append(f"The limits of {_some(zero)} leave out 0, where Gazebo and RViz start. ros2_control starts it where the design has it.")
+    if loose := [a.name for a in r.axes if a.teeth and a.teeth[2] or _loose(a)]:
+        notes.append(f"The play in what turns {_some(loose)} is in the MuJoCo file only. URDF and SDF can't hold it.")
+    notes.append("MuJoCo has one grip for each pair of surfaces, so it gets the one while they slide. The harder grip until they slip is left out, and so is how much things bounce.")
+    if stuck := [j.id for j in (*r.joints, *r.loops) if r.model.joints[_of(r, j)].data.get("rest_friction")]:
+        notes.append(f"The extra friction in {_some(stuck)} until it moves isn't in the files.")
     if any(comps[c].get("physics", {}).get("magnet") for c in mine):
         notes.append("Magnets aren't in the files.")
     if around.density > 100:
         notes.append(f"The files leave out that things float in {around.medium}.")
     if any(s.kind == "sonar" for s in r.sensors):
-        notes.append(f"A distance sensor is a fan of rays {2 * CONE:g}° wide; the nearest of them is what it would measure.")
+        notes.append(f"A distance sensor is a fan of rays {2 * CONE:g}° wide; the nearest of them is what it would measure, less those that only skim the floor, which echo away from it in reality.")
     if any(s.kind == "imu" for s in r.sensors):
         notes.append("Motion sensors give m/s² and rad/s here, and g and degrees a second on the real chip.")
     if any(s.kind == "bumper" for s in r.sensors):
         notes.append("The bumper switches are in the MuJoCo and SDF files, not in the URDF, which can't name what they touch with.")
     if any(kind == "SWITCH" for a in r.axes for _, kind in a.sensors):
         notes.append("End switches on joints aren't in the files; compare the joint's position instead.")
+
+
+def _of(r: Robot, e: Edge) -> str:
+    return e.axes[0].joint
+
+
+def _loose(a: Axis) -> bool:
+    """Whether its motor turns something that the joint has play against."""
+    return a.play > 0 and a.moves and a.motor[0] != "ideal"
 
 
 # ---- meshes
@@ -603,7 +622,7 @@ class Meshes:
     """Which file each part's shape and each of its convex pieces is in. Instances of a part share them."""
 
     def __init__(self, r: Robot):
-        self.r, self.names, self.pieces, taken = r, {}, {}, set()
+        self.r, self.names, self.pieces, self.touching, taken = r, {}, {}, None, set()
         for link in r.links:
             for c in link.members:
                 part = r.model.components[c].part
@@ -1016,13 +1035,14 @@ def _seen_from(T: np.ndarray, link: Link) -> tuple[np.ndarray, np.ndarray]:
 
 # ---- MuJoCo
 
-def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes") -> str:
-    """The robot as MJCF, standing as it is designed. Every joint reads as it does in the design, in rad and m."""
+def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes", place=None) -> str:
+    """The robot as MJCF, standing as it is designed. Every joint reads as it does in the design, in rad and m. place: a training.Place with what is round it and how its surfaces grip."""
     around, rest = surroundings(r.data), r.rest()
     top = _el(None, "mujoco", model=r.name)
     _el(top, "compiler", angle="radian", meshdir=where, autolimits="true")
     dt = _pace(r)
-    _el(top, "option", timestep=dt, integrator="implicitfast", gravity=[0, 0, -around.gravity], density=around.density, viscosity=around.viscosity, wind=around.wind, magnetic=np.array(around.magnetic_ut) * 1e-6)
+    # With the usual pyramids and impratio 1, wheels creep: a 30 mm one that turns once a second goes 183.7 mm instead of 188.5. With these it goes 186.5.
+    _el(top, "option", timestep=dt, integrator="implicitfast", cone="elliptic", impratio=10, gravity=[0, 0, -around.gravity], density=around.density, viscosity=around.viscosity, wind=around.wind, magnetic=np.array(around.magnetic_ut) * 1e-6)
     default = _el(top, "default")
     for name, more in (("seen", {"contype": "0", "conaffinity": "0", "group": "2"}), ("hit", {"group": "3", "priority": "1"})):
         _el(_el(default, "default", class_=name), "geom", type="mesh", **more)
@@ -1031,34 +1051,47 @@ def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes") -> str:
     for f in sorted(files):
         _el(asset, "mesh", name=f.removesuffix(".stl"), file=f)
     _el(world, "light", pos="0 0 3", dir="0 0 -1", directional="true")
-    if around.floor:
+    if around.floor and place is None:
         _el(world, "geom", name="floor", type="plane", size="0 0 0.05", quat=_quat(_tilt(around.floor_tilt)), friction=[around.grip(around.floor_material, around.floor_material), .005, .0001], rgba="0.55 0.5 0.45 1")
     stiff = {"solref": [4 * dt, 1], "solimp": [.99, .999, .001]}
-    equal, actuators, sensors, contact = (_el(None, k) for k in ("equality", "actuator", "sensor", "contact"))
+    equal, actuators, sensors, contact, tendons = (_el(None, k) for k in ("equality", "actuator", "sensor", "contact", "tendon"))
     children, extra, taken = {}, {}, {}
     for e in r.joints:
         children.setdefault(e.parent.name, []).append(e)
-    closing = [e for e in r.loops if e.type != "ball" and not (e.type == "revolute" and not e.axes[0].limits and not e.axes[0].friction and not e.axes[0].motor)]
+    closing = _closing(r)
     for e in closing:
         extra.setdefault(e.parent.name, []).append(e)
         taken[e.child.name] = taken.get(e.child.name, 0) + 1
 
-    def moves(body, e: Edge):
+    def within(name: str, middle: float, play: float, **joints):
+        """Keeps a sum of joints within a play."""
+        t = _el(tendons, "fixed", name=name, range=[middle - play / 2, middle + play / 2], solreflimit=stiff["solref"], solimplimit=stiff["solimp"])
+        for k, times in joints.items():
+            _el(t, "joint", joint=k, coef=times)
+
+    def moves(up, body, e: Edge):
         """MuJoCo turns and slides the body from where it is drawn, so each axis is given as it lies there."""
         if e.type == "ball":
             _el(body, "joint", name=e.id, type="ball")
             return
         end, T = _back(e.reach({a.name: a.rest for a in e.axes})), e.zero
         for a in e.axes:
-            here = end @ T
-            _el(body, "joint", name=a.name, type="slide" if a.slides else "hinge", pos=None if a.slides else here[:3, 3], axis=here[:3, :3] @ a.way, ref=a.rest, range=a.limits, frictionloss=(a.friction + (a.motor[2]["rubs"] if a.moves and a.motor[0] == "motor" else 0)) or None,
-                armature=a.motor[2]["rotor"] if a.moves and a.motor[0] == "motor" else None, damping=a.most / a.fast if a.moves and a.motor[0] == "servo" else None)
+            here, kind = end @ T, "slide" if a.slides else "hinge"
+            rotor = dict(armature=a.motor[2]["rotor"] if a.moves and a.motor[0] == "motor" else None, damping=a.most / a.fast if a.moves and a.motor[0] == "servo" else None)
+            rubs = a.motor[2]["rubs"] if a.moves and a.motor[0] == "motor" else 0
+            if _loose(a):       # what the motor turns is a body of its own, and the joint has the play to it. Much lighter than what its damping does in a step, a servo's would shake itself to pieces
+                w = _el(up, "body", name=f"{a.name}_rotor", pos=T[:3, 3], quat=_quat(T[:3, :3]))
+                _el(w, "inertial", pos="0 0 0", mass=1e-6, diaginertia="1e-12 1e-12 1e-12")
+                _el(w, "joint", name=f"{a.name}_rotor", type=kind, axis=a.way, ref=a.rest, frictionloss=rubs or None, **{**rotor, "armature": rotor["armature"] or dt * a.most / a.fast})
+                within(f"{a.name}_play", 0.0, a.play, **{a.name: 1, f"{a.name}_rotor": -1})
+                rotor, rubs = {}, 0
+            _el(body, "joint", name=a.name, type=kind, pos=None if a.slides else here[:3, 3], axis=here[:3, :3] @ a.way, ref=a.rest, range=a.limits, frictionloss=(a.friction + rubs) or None, **rotor)
             T = T @ _step(a, a.rest)
 
     def body_(up, link: Link, T, e: Edge | None):
         b = _el(up, "body", name=link.name, pos=T[:3, 3], quat=_quat(T[:3, :3]))
         if e:
-            moves(b, e)
+            moves(up, b, e)
         elif not r.held:
             _el(b, "freejoint", name=_free_name(r, "free"))
         keep, I = 1 - SHARE * taken.get(link.name, 0), link.inertia
@@ -1067,8 +1100,8 @@ def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes") -> str:
             C = _back(link.at) @ _metres(r.model.components[c].loc)
             pose = dict(pos=C[:3, 3], quat=_quat(C[:3, :3]))
             _el(b, "geom", class_="seen", name=c, mesh=meshes.visual(c).removesuffix(".stl"), rgba=_colour(r, c), **pose)
-            for f in meshes.solid(c):
-                _el(b, "geom", class_="hit", mesh=f.removesuffix(".stl"), friction=[_grip(r, c), .005, .0001], **pose)
+            for k, f in enumerate(meshes.solid(c)):
+                _el(b, "geom", class_="hit", name=f"{c}_hit{k + 1}", mesh=f.removesuffix(".stl"), friction=[_grip(r, c), .005, .0001], **(place.meets(c, f"{c}_hit{k + 1}") if place else {}), **pose)
         for s in r.sensors:
             if s.link is link:
                 _mj_sensor(b, sensors, r, s)
@@ -1081,7 +1114,7 @@ def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes") -> str:
         for x in extra.get(link.name, []):
             near = x.reach({a.name: a.rest for a in x.axes})
             g = _el(b, "body", name=f"{x.id}_end", pos=near[:3, 3], quat=_quat(near[:3, :3]))
-            moves(g, x)
+            moves(b, g, x)
             centre, I = _seen_from(_back(x.parent.at @ near) @ x.child.at, x.child)
             _el(g, "inertial", pos=centre, mass=x.child.mass * SHARE, fullinertia=[I[0, 0], I[1, 1], I[2, 2], I[0, 1], I[0, 2], I[1, 2]])
         for x in children.get(link.name, []):
@@ -1097,19 +1130,30 @@ def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes") -> str:
                 _el(equal, "connect", name=f"{x.id}_{k + 1}", site1=f"{x.id}_a{k + 1}", site2=f"{x.id}_b{k + 1}", **stiff)
     for a in [a for e in (*r.joints, *closing) if e.type != "ball" for a in e.axes]:
         if a.follows:
-            lead, k, off = a.follows
-            _el(equal, "joint", name=f"{a.name}_follows", joint1=a.name, joint2=lead.name, polycoef=[k * rest.get(lead.name, 0) + off - a.rest, k, 0, 0, 0], **stiff)
+            by, k, play = a.teeth
+            if play:
+                within(f"{a.name}_follows", a.rest - k * by.rest, play, **{a.name: 1, by.name: -k})
+            else:
+                _el(equal, "joint", name=f"{a.name}_follows", joint1=a.name, joint2=by.name, polycoef=[0, k, 0, 0, 0], **stiff)
         elif a.motor:
             _mj_motor(actuators, a)
         for ref, kind in a.sensors:
             if kind != "SWITCH":
                 _el(sensors, "jointpos", name=ref, joint=a.name)
-    for one, other in _touching(r, meshes):
+    meshes.touching = _touching(r, meshes) if meshes.touching is None else meshes.touching
+    for one, other in meshes.touching:
         _el(contact, "exclude", body1=one, body2=other)
-    for e in (contact, equal, actuators, sensors):
+    if place:
+        place.fill(asset, world)
+    for e in (contact, tendons, equal, actuators, sensors):
         if len(e):
             top.append(e)
     return _written(top, r, f"{r.title}, written by Atlas for MuJoCo. Metres, kilograms, seconds and radians. Motors take volts, and servos and joints with only a torque take a position.")
+
+
+def _closing(r: Robot) -> list[Edge]:
+    """The joints that close a loop with a body of their own in the MuJoCo file. The others are held by points."""
+    return [e for e in r.loops if e.type != "ball" and not (e.type == "revolute" and not e.axes[0].limits and not e.axes[0].friction and not e.axes[0].motor)]
 
 
 def _grips(e: Edge) -> list[np.ndarray]:
@@ -1118,6 +1162,11 @@ def _grips(e: Edge) -> list[np.ndarray]:
         return [np.zeros(3)]
     wide = max(.001, 2 * math.sqrt(max(np.linalg.eigvalsh(e.child.inertia)) / e.child.mass))
     return [np.array([0, 0, -wide / 2]), np.array([0, 0, wide / 2])]
+
+
+def _heavy(j: Edge, a: Axis) -> float:
+    """What the link behind a joint weighs along it, in kg or kg m2."""
+    return j.child.mass if a.slides else float(a.way @ (j.child.inertia + j.child.mass * _shift(j.child.centre)) @ a.way)
 
 
 def _pace(r: Robot) -> float:
@@ -1130,22 +1179,22 @@ def _pace(r: Robot) -> float:
                 if a.fast:
                     dt = min(dt, .2 * soft / a.fast)
                     continue
-                heavy = j.child.mass if a.slides else a.way @ (j.child.inertia + j.child.mass * _shift(j.child.centre)) @ a.way
-                dt = min(dt, math.sqrt(heavy * soft / (4 * a.most)))
+                dt = min(dt, math.sqrt(_heavy(j, a) * soft / (4 * a.most)))
     return float(f"{max(dt, 2e-5):.1g}")
 
 
 def _mj_motor(up, a: Axis):
     kind, ref, n = a.motor
+    joint = f"{a.name}_rotor" if _loose(a) else a.name
     if kind == "motor":
         # The torque from the volts, less what the turning motor makes against them. What rubs is in the joint.
         k = n["push"] * (1 - n["lost"]) / n["ohm"]
-        _el(up, "general", name=ref, joint=a.name, gaintype="fixed", biastype="affine", gainprm=k * n["way"], biasprm=[0, 0, -k * n["push"]], ctrlrange=[-n["volts"], n["volts"]])
+        _el(up, "general", name=ref, joint=joint, gaintype="fixed", biastype="affine", gainprm=k * n["way"], biasprm=[0, 0, -k * n["push"]], ctrlrange=[-n["volts"], n["volts"]])
         return
     # A servo's push falls evenly with its speed. That part is the joint's damping, so that it still holds when the push is at its most.
     soft = SOFT if not a.slides else .002
     low, high = _reach(a)
-    _el(up, "position", name=ref, joint=a.name, kp=a.most / soft, ctrlrange=None if low is None else [low, high], forcerange=[-a.most, a.most], dampratio=None if a.fast else 1.0)
+    _el(up, "position", name=ref, joint=joint, kp=a.most / soft, ctrlrange=None if low is None else [low, high], forcerange=[-a.most, a.most], dampratio=None if a.fast else 1.0)
 
 
 def _mj_sensor(body, sensors, r: Robot, s: Sensor):
@@ -1219,7 +1268,7 @@ project({r.name})
 
 find_package(ament_cmake REQUIRED)
 
-install(DIRECTORY config launch meshes mjcf sdf urdf worlds
+install(DIRECTORY config launch meshes mjcf sdf train urdf worlds{" isaac" if r.place else ""}
   DESTINATION share/${{PROJECT_NAME}})
 
 ament_package()
@@ -1316,7 +1365,7 @@ def _launches(r: Robot, controllers: list[str]) -> dict[str, str]:
                                  ["from launch.actions import IncludeLaunchDescription"], ", ' gazebo:=true hardware:=gz_ros2_control/GazeboSimSystem'")}
 
 
-def _readme(r: Robot, controllers: list[str]) -> str:
+def _readme(r: Robot, controllers: list[str], place=None) -> str:
     drives = "\n".join(f"- `{a.name}`: {_command(a)} in {('m' if a.slides else 'rad') + ('/s' if _command(a) == 'velocity' else '')}" + (f", by {a.motor[1]}" if a.motor[0] != "ideal" else "") for a in r.axes if a.moves) or "- none: no joint has a motor"
     return f"""# {r.name}
 
@@ -1338,9 +1387,25 @@ Without ROS: `gz sim sdf/{r.name}.sdf`, or open `mjcf/{r.name}.xml` in MuJoCo.
 Joints with a motor:
 {drives}
 
+{_training(r, place)}
 Fill in the maintainer and the licence in `package.xml` before you share it. For the real motors, give `control.launch.py` your board's ros2_control driver as `hardware`.
 
 {chr(10).join('- ' + n for n in r.notes)}
+"""
+
+
+def _training(r: Robot, place) -> str:
+    vary = "`train/ranges.json` has between what everything may lie that nobody knows exactly, and where each range comes from. `train/vary.py` gives MuJoCo a new set of values for each run of a training. Run it to see them."
+    if place is None:
+        return vary + "\n"
+    at = _move(p=[0, 0, r.lift]) @ r.links[0].at
+    p, q = at[:3, 3], _quat(at[:3, :3])
+    return f"""In the scanned room {place.room.spec['file']}:
+
+- MuJoCo: open `mjcf/{r.name}_in_room.xml`. The robot starts where it stands in the design.
+- Isaac Sim and Isaac Lab: load `isaac/room.usda`, import `urdf/{r.name}.urdf` with {'a fixed' if r.held else 'a moving'} base, and put the robot at {_n(p)} m, turned by the quaternion {_n(q)} (w x y z). The room is in the same axes. Set gravity to {_n(place.around.gravity)} m/s². {place.isaac_note()} `isaac` in `train/ranges.json` has the same ranges as events for Isaac Lab. This hasn't been opened in Isaac.
+
+{vary}
 """
 
 
@@ -1348,13 +1413,31 @@ def export(design, folder: Path, **settings) -> tuple[Robot, list[Path]]:
     """Writes the ROS 2 package with every file in it, to a folder named after the robot. Files from an earlier time that it no longer has are removed, unless they were changed."""
     if strange := [k for k in settings if k not in SETTINGS]:
         raise CommandError(f"there is no setting {', '.join(strange)}; there is {', '.join(SETTINGS)}")
+    from . import training
+    room = settings.pop("room", None)
     r = robot(design, **settings)
     own, shapes = Path(folder) / r.name, Meshes(r)
     out = shapes.write(own / "meshes")
-    model = mjcf(r, shapes)             # first, because it finds what overlaps, which the other files mention
+    found = training.around(r) if room is not False else None
+    if room and not found:
+        raise CommandError("there is no scanned room round this design" if not r.data.get("room") else "there is no floor now, so the scanned room is left out. Set the surroundings to have a floor")
+    places = {f"{r.name}.xml": training.Place(r, None, None)}
+    models = {f"mjcf/{r.name}.xml": mjcf(r, shapes, place=places[f"{r.name}.xml"])}      # first, because it finds what overlaps, which the other files mention
+    inside = None
+    if found:
+        inside = places[f"{r.name}_in_room.xml"] = training.Place(r, *found)
+        r.notes += inside.notes()
+        if r.held and settings.get("held") is None:
+            r.notes.append(f"{r.links[0].name} is held still, because the design grounds it. If it should drive or walk about, export it with a base that can move.")
+        models[f"mjcf/{r.name}_in_room.xml"] = mjcf(r, shapes, place=inside)
+        models |= {f"meshes/{k}": text for k, text in inside.files.items()} | {"isaac/room.usda": training.usda(r, inside)}
+    unsure = training.ranges(design, r, places)
+    r.notes += training.untaken(unsure)
+    r.place, r.plain = inside, places[f"{r.name}.xml"]
+    models |= {"train/ranges.json": json.dumps(unsure, indent=1), "train/vary.py": (training.KIT / "vary.py").read_text(encoding="utf-8")}
     yaml, controllers = _controllers(r)
-    texts = {"package.xml": _package_xml(r), "CMakeLists.txt": _cmake(r), "README.md": _readme(r, controllers), "config/controllers.yaml": yaml, "config/bridge.yaml": _bridge(r), "config/view.rviz": _rviz(r),
-             f"urdf/{r.name}.urdf": urdf(r, shapes), f"urdf/{r.name}.urdf.xacro": urdf(r, shapes, f"package://{r.name}/meshes/", ros=True), f"mjcf/{r.name}.xml": model,
+    texts = {"package.xml": _package_xml(r), "CMakeLists.txt": _cmake(r), "README.md": _readme(r, controllers, inside), "config/controllers.yaml": yaml, "config/bridge.yaml": _bridge(r), "config/view.rviz": _rviz(r),
+             f"urdf/{r.name}.urdf": urdf(r, shapes), f"urdf/{r.name}.urdf.xacro": urdf(r, shapes, f"package://{r.name}/meshes/", ros=True), **models,
              f"sdf/{r.name}.sdf": sdf(r, shapes), f"worlds/{r.name}.sdf": sdf(r, shapes, model=False), **{f"launch/{k}": v for k, v in _launches(r, controllers).items()}}
     for name, text in texts.items():
         out.append(own / name)
@@ -1426,5 +1509,6 @@ def words(r: Robot) -> list[str]:
         return f"{a.name} ({', '.join(said)})"
     base = r.links[0]
     return [f"{r.name}: {len(r.links)} links, {len(r.axes)} joints, {r.mass * 1000:.4g} g. {base.name} is the base, {'fixed to the world' if r.held else 'free to move'}.",
+            *([r.place.words()] if r.place else []),
             *(["Joints: " + "; ".join(of(a) for a in r.axes[:20]) + (f"; and {len(r.axes) - 20} more" if len(r.axes) > 20 else "")] if r.axes else ["It has no joints that move."]),
             *(["Sensors: " + ", ".join(f"{s.ref} on {s.component}" for s in r.sensors)] if r.sensors else []), *r.notes]

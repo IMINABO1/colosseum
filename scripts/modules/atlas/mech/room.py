@@ -535,6 +535,12 @@ class Room:
         """What each number of the tags from fixed() is called."""
         return ["the floor", "the wall", "the ceiling", "something in the room", *self.things]
 
+    def surfaces(self, other: dict = {}) -> list[tuple | None]:
+        """What each of names() is made of and how it grips, as motion._meet takes it. None for the floor. other: as in motion.simulate."""
+        walls = self.spec["walls"].get("material", "plaster")
+        same, things = (None, None, None, other.get("grip", {}).get("walls", 1.0)), other.get("thing_grip", {})
+        return [None, (walls, *same), (walls, *same), ("unknown", None, None, None, 1.0), *((x.material, x.spec.get("friction"), x.spec.get("bounce"), x.spec.get("rest_friction"), things.get(k, 1.0)) for k, x in self.things.items())]
+
     def fixed(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Everything that stays where it is: corners, triangles and which of names() each belongs to. The floor is only in it where it has drops."""
         keep, tag = self.label != FLOOR, np.minimum(self.label, REST)
@@ -694,10 +700,7 @@ class Scene:
         self.up, self.low = tilt[:, 2], float(self.T[:3, 3] @ tilt[:, 2])
         v, f, self.tag = room.fixed()
         self.v, self.f = v @ self.T[:3, :3].T + self.T[:3, 3], f
-        walls = room.spec["walls"].get("material", "plaster")
-        same, things = (None, None, None, other.get("grip", {}).get("walls", 1.0)), other.get("thing_grip", {})
-        kinds = [None, (walls, *same), (walls, *same), ("unknown", None, None, None, 1.0), *((x.material, x.spec.get("friction"), x.spec.get("bounce"), x.spec.get("rest_friction"), things.get(k, 1.0)) for k, x in room.things.items())]
-        of = []
+        kinds, of = room.surfaces(other), []
         for k in kinds:
             if k and k not in surfaces:
                 surfaces.append(k)

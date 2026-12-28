@@ -400,9 +400,11 @@ def test_gears_tie_their_joints():
             near(turns("wheel") / turns("pinion"), -1 / 3, 1e-9)
     k = got["urdf"].joints["slow"]["mimic"][1]
     near(float(got["sdf"].joints["slow"]["e"].find("axis/mimic/multiplier").text), k, 1e-9)
-    near(nums(got["mjcf"].top.find("equality/joint"), "polycoef")[1], k, 1e-9)
+    held = got["mjcf"].top.find("tendon/fixed[@name='slow_follows']")        # it follows within the play between the teeth
+    near(-float(held.find("joint[@joint='fast']").get("coef")), k, 1e-9)
+    near(np.diff(nums(held, "range"))[0], math.radians(m.meshes["slow"].loose / abs(m.meshes["slow"].pace)), 1e-6)
     near(k, m.meshes["slow"].ratio, 1e-9)
-    assert any("teeth" in n for n in r.notes)
+    assert any("play in what turns slow is in the MuJoCo file only" in n for n in r.notes)
     assert not files(chain())[0].axes[0].follows
 
 
@@ -422,12 +424,13 @@ def test_what_gears_turn_has_no_motor_of_its_own():
     assert abs(q["slow"] - float(e.get("multiplier")) * q["fast"] - float(e.get("offset"))) < 1e-9 and abs(q["fast"] - math.radians(12)) < 1e-9
     assert "slow" not in robot._controllers(r)[0] and any("slow has a torque of its own" in n for n in r.notes)
     top = ET.fromstring(robot.mjcf(r, robot.Meshes(r)))
-    assert [a.get("joint") for a in top.find("actuator")] == ["fast"] and top.find("equality/joint").get("joint1") == "slow"
+    assert [a.get("joint") for a in top.find("actuator")] == ["fast"] and top.find("tendon/fixed").get("name") == "slow_follows"
     d.data["assembly"]["joints"]["fast"].pop("torque_nm")       # only the wheel has a motor now, so it leads
     r = robot.robot(d, collision="none")
     assert [a.name for a in r.axes if a.follows] == ["fast"] and any("slow leads" in n for n in r.notes)
     r = robot.robot(d, collision="none", geared={"fast": ["slow", -5]})       # what was asked for counts more than the teeth
     near(next(a for a in r.axes if a.follows).follows[1], -5, 1e-9)
+    assert ET.fromstring(robot.mjcf(r, robot.Meshes(r))).find("equality/joint").get("joint1") == "fast"      # nobody said it has play
     d.data["parts"]["wheel"]["features"][0]["module"] = 1.25
     refused("fix the gears of slow", robot.robot, d)
 
