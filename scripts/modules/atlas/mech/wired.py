@@ -1,4 +1,4 @@
-"""What ties the assembly to the circuit: the motor that turns a joint, the switch or encoder that a joint moves, and the sensors that a component carries."""
+"""What ties the assembly to the circuit: the motor that turns a joint, the switch or encoder that a joint moves, and the sensors and cameras that a component carries."""
 from __future__ import annotations
 
 import math
@@ -39,6 +39,11 @@ def links(data: dict) -> list[tuple[str, str, dict]]:
 def carried(data: dict) -> list[tuple[str, str, dict]]:
     """(component, sensor, where on it) for each sensor that rides on a component."""
     return [(cid, ref, s) for cid, c in data["assembly"]["components"].items() for ref, s in c.get("carries", {}).items()]
+
+
+def seeing(data: dict) -> list[tuple[str, dict]]:
+    """(component, camera) for each camera whose board runs a program."""
+    return [(cid, s) for cid, c in data["assembly"]["components"].items() for s in c.get("cameras", ()) if s["board"] in data.get("code", {})]
 
 
 def _settled(kind: str, slides: bool, given: dict) -> dict:
@@ -109,10 +114,7 @@ def mount_sensor(d: Design, part: str, component: str, at: list = [0, 0, 0], fac
         raise CommandError(f"{part} is a {kind}; what can be mounted is {', '.join(f'{k}, {v}' for k, v in SENSORS.items())}")
     if any(r == part for _, r, _ in links(d.data)):
         raise CommandError(f"{part} is tied to a joint; release it first with unwire_joint")
-    z = _unit(numbers(facing, 3, "facing"), "facing")
-    y = numbers(up, 3, "up") if up is not None else [0, 1, 0] if abs(z[1]) < .9 else [0, 0, 1]
-    along = sum(a * b for a, b in zip(y, z))
-    y = _unit([a - along * b for a, b in zip(y, z)], "up")
+    z, y = _ways(facing, up, [0, 1, 0])
     unmount(d.data, part)
     c.setdefault("carries", {})[part] = {"at": numbers(at, 3, "at"), "facing": z, "up": y}
 
@@ -122,6 +124,50 @@ def unmount_sensor(d: Design, part: str):
     """Take a sensor off the component it is on."""
     if not unmount(d.data, part):
         raise CommandError(f"{part} isn't mounted on anything")
+
+
+@command
+def set_camera(d: Design, board: str, component: str, at: list, facing: list, angle: float, up: list | None = None, number: int = 0, size: list = [640, 480], fps: float = 30):
+    """Give a Raspberry Pi or Jetson a camera on a component, for its program to see through in simulations: picamera2 or cv2.VideoCapture get the picture of that very moment. Replaces the board's camera with the same number.
+    at: where the lens is, in mm from the component's origin. facing: which way it looks, and up: which way is up in its picture, all along the component's own axes. angle: how wide it sees from left to right, in degrees. size: its picture in pixels, and fps: how many it takes a second. Take angle, size and fps from the camera's datasheet; a program can ask for a smaller picture. atlas_camera shows what it sees."""
+    get(d.data["circuit"]["symbols"], board, "symbol")
+    dev = Circuit(d.data).devices[board]
+    if not (dev and dev.board and dev.board["language"] == "python"):
+        raise CommandError(f"{board} is a {dev.title if dev else 'part without a device'}; only a Raspberry Pi or Jetson can have a camera")
+    c = get(d.data["assembly"]["components"], component, "component")
+    number = int(real(number, "number", least=0, most=9))
+    z, y = _ways(facing, up, [0, 0, 1])
+    pixels = [int(v) for v in numbers(size, 2, "size")]
+    if not all(16 <= v <= 4096 for v in pixels):
+        raise CommandError("size is width and height in pixels, each from 16 to 4096")
+    new = {"board": board, "number": number, "at": numbers(at, 3, "at"), "facing": z, "up": y, "angle": real(angle, "angle", least=5, most=170), "size": pixels, "fps": real(fps, "fps", over=0, most=240)}
+    _drop_cameras(d.data, board, number)
+    c.setdefault("cameras", []).append(new)
+
+
+@command
+def delete_camera(d: Design, board: str, number: int = 0):
+    """Take a camera of a Raspberry Pi or Jetson away again."""
+    if not _drop_cameras(d.data, board, number):
+        raise CommandError(f"{board} has no camera {number}")
+
+
+def _drop_cameras(data: dict, board: str, number: int | None = None) -> bool:
+    found = False
+    for c in data["assembly"]["components"].values():
+        if gone := [s for s in c.get("cameras", ()) if s["board"] == board and number in (None, s["number"])]:
+            found, c["cameras"] = True, [s for s in c["cameras"] if s not in gone]
+            if not c["cameras"]:
+                del c["cameras"]
+    return found
+
+
+def _ways(facing, up, usual: list) -> tuple[list[float], list[float]]:
+    """Which way something looks, and the up that is square to it. usual: up, if nothing is said and it doesn't look along it."""
+    z = _unit(numbers(facing, 3, "facing"), "facing")
+    y = numbers(up, 3, "up") if up is not None else usual if abs(sum(a * b for a, b in zip(usual, z))) < .9 else [0, 0, 1] if usual[1] else [0, 1, 0]
+    along = sum(a * b for a, b in zip(y, z))
+    return z, _unit([a - along * b for a, b in zip(y, z)], "up")
 
 
 def _unit(v, what) -> list[float]:
@@ -147,10 +193,15 @@ def renamed(data: dict, ref: str, to: str):
         for x in table.values():
             if ref in x.get(key, {}):
                 x[key] = {to if k == ref else k: v for k, v in x[key].items()}
+    for c in data["assembly"]["components"].values():
+        for s in c.get("cameras", ()):
+            if s["board"] == ref:
+                s["board"] = to
 
 
 def deleted(data: dict, ref: str):
     unmount(data, ref)
+    _drop_cameras(data, ref)
     for j in data["assembly"]["joints"].values():
         if j.get("wired", {}).pop(ref, None) is not None and not j["wired"]:
             del j["wired"]

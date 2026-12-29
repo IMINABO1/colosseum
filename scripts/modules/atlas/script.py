@@ -782,7 +782,7 @@ class _Check:
         for k in self.changed("assembly", "components"):
             path, c = ("assembly", "components", k), comps[k]
             self.at(path, check_id, k)
-            self.fields(path, ("part", "ground", "at", "rot", "physics", "carries"), c)
+            self.fields(path, ("part", "ground", "at", "rot", "physics", "carries", "cameras"), c)
             for f in ("at", "rot"):
                 if f in c:
                     c[f] = self.at(path, C._three, d, c[f], f)

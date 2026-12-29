@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import runs
+from .consent import NotAllowed
 from .doc import CommandError, Design, check_id, command, get
 from .elec import cells, programs, spice
 from .elec.circuit import Circuit
@@ -660,11 +661,12 @@ def run(root, data: dict, names=(), which: str = "changed", processes: int | Non
     rows = standing(root, data)
     todo = list(names) if names else [r["name"] for r in rows if r["state"] != "wrong" and (which == "all" or which == "changed" and r["state"] != "passed")]
     if todo:
-        for ref in programs.runnable(Circuit(data)):       # once, so that the tests don't all compile the same program
-            try:
-                programs.build(Circuit(data), ref)
-            except CommandError:
-                pass
+        try:        # once, so that the tests don't all compile the same program, or all ask whether it may run
+            programs.loaded(Circuit(data))
+        except NotAllowed:
+            raise
+        except CommandError:
+            pass
         with ThreadPoolExecutor(processes or max(1, min(4, (os.cpu_count() or 4) // 3))) as pool:
             got = list(pool.map(lambda n: aside("atlas.code_tests", {"root": str(root), "data": data, "name": n}, python or sys.executable), todo))
         if lost := next((g["refused"] for g in got if "refused" in g), None):

@@ -1,4 +1,4 @@
-"""The programs of the boards and microcontrollers in the design: kept in it, compiled for the board they are for, and never run on this computer itself."""
+"""The programs of the boards and microcontrollers in the design: kept in it, and compiled for the board they are for. A simulation runs those of the smaller chips on a copy of the chip, and the Python of a Raspberry Pi or Jetson on this computer itself, once the person has allowed that."""
 from __future__ import annotations
 
 import ast
@@ -16,13 +16,14 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from ..doc import CommandError, Design, command, get
+from ..doc import CommandError, Design, command, get, real
 from .circuit import Circuit
 from .firmware import board_of, pins_file
 
 MOST = 400_000          # characters in one file
 RUNS = {"arduino:avr:uno": "ATmega328P", "esp32:esp32:esp32": "ESP32"}        # what can be run in a simulation, by what it is compiled for
-ABLE = "an Arduino Uno, a bare ATmega328P or an ESP32-DevKitC"
+PYTHON = ("Raspberry Pi", "Jetson Orin Nano")      # and which computers, by their model
+ABLE = "an Arduino Uno, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano"
 WAIT = 1800             # s; the first program for an ESP32 also compiles all that comes with the board, once
 
 
@@ -64,7 +65,8 @@ def _board(d: Design, ref: str) -> Circuit:
 def set_code(d: Design, ref: str, files: dict):
     """Write the program of a board or microcontroller, such as {"main.ino": "..."}. It stays with the design and its history. The files given are added or replaced; the others stay.
     An Arduino or ESP32 takes .ino, .h, .cpp and .c, a Raspberry Pi or Jetson .py. #include "pins.h" gives a name to every wired pin, from the schematic; atlas_code shows it.
-    atlas_check compiles it, and atlas_simulate and atlas_motion run it with the circuit when the board is an Arduino Uno, a bare ATmega328P or an ESP32-DevKitC."""
+    atlas_check compiles it, and atlas_simulate and atlas_motion run it with the circuit when the board is an Arduino Uno, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano.
+    A Raspberry Pi or Jetson starts with main.py. In a simulation it reaches its pins with gpiozero, lgpio, RPi.GPIO, Jetson.GPIO, smbus2, spidev or pyserial and its cameras (set_camera) with picamera2 or cv2.VideoCapture, as on the real board, and time.sleep and time.time go by simulated time. It runs on the person's own computer, so Atlas asks them first, and again after each change: get it right before you simulate."""
     ckt = _board(d, ref)
     if not isinstance(files, dict) or not files:
         raise CommandError('files looks like {"main.ino": "void setup() {}\\nvoid loop() {}\\n"}')
@@ -81,6 +83,39 @@ def edit_code(d: Design, ref: str, file: str, old: str, new: str):
     if (n := text.count(old)) != 1 or not old:
         raise CommandError(f"old is in {file} {n} times; give a piece that is in it once" if n else f"old isn't in {file}; read it again with atlas_code")
     files[file] = _checked(d, ref, file, text.replace(old, new), _board(d, ref))
+
+
+@command
+def set_code_time(d: Design, ref: str, function: str, seconds: float):
+    """Say how long a function in the Python program of a Raspberry Pi or Jetson takes on the real board, such as one that asks an AI model what to do. Simulations then let that much time pass in each call; everything else that the program works out takes none. 0 takes it off again.
+    function is its name, or Class.name. Measure it on the board if you can, and say so if it is a guess."""
+    board = board_of(_board(d, ref).devices[ref])
+    kept = get(d.data.get("code", {}), ref, "program for")
+    if board["language"] != "python":
+        raise CommandError(f"{ref} runs its program on a copy of its own chip, which already takes its real time")
+    seconds = real(seconds, "seconds", least=0, most=3600)
+    if seconds and function not in (there := _functions(kept["files"])):
+        raise CommandError(f"there is no function {function!r} in the program of {ref}; there is {', '.join(there) or 'none'}")
+    takes = {**kept.get("takes", {}), function: seconds}
+    kept["takes"] = {k: v for k, v in takes.items() if v}
+    if not kept["takes"]:
+        del kept["takes"]
+
+
+def _functions(files: dict) -> list[str]:
+    out = []
+
+    def walk(node, inside):
+        for x in ast.iter_child_nodes(node):
+            if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.append(inside + x.name)
+            walk(x, f"{inside}{x.name}." if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else inside)
+    for text in files.values():
+        try:
+            walk(ast.parse(text), "")
+        except (SyntaxError, ValueError):
+            continue
+    return list(dict.fromkeys(out))
 
 
 @command
@@ -132,10 +167,16 @@ class Build:
     memory: tuple[int, int] = (0, 0)
     elf: bytes = b""
     main: str = "main.ino"
+    files: dict[str, str] = field(default_factory=dict)     # for Python, from here on
+    pins: str = ""
+    takes: dict[str, float] = field(default_factory=dict)   # how long its functions take, as the person said
+    python: str = ""                                        # what runs it here
+    asks_for: list[str] = field(default_factory=list)       # settings of the computer that it looks up, and those it may have
+    passed: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return bool(self.program)
+        return bool(self.program or self.files) and not self.mistakes
 
     def floor(self) -> int:
         """Where the memory begins that no variable of the program uses."""
@@ -216,7 +257,11 @@ def build(ckt: Circuit, ref: str) -> Build:
     board = board_of(ckt.devices[ref])
     pins = _pins_name(board), ckt.data["code"][ref].get("pins") or pins_file(ckt, ref)
     if board["language"] == "python":
-        return Build(ref, "", mistakes=[m for name, text in files.items() for m in _python(name, text)])
+        from . import pi
+        mistakes = [m for name, text in files.items() for m in _python(name, text)]
+        if (main := pi.main_of(files)) is None:
+            mistakes.append(Mistake("main.py", 0, "this file isn't there, and it is where the program starts"))
+        return Build(ref, "", mistakes=mistakes, main=main or "main.py", files=dict(files), pins=pins[1], takes=ckt.data["code"][ref].get("takes", {}))
     exe = compiler()
     if exe is None:
         raise CantCompile("programs are compiled with arduino-cli, which isn't on this computer. Install the Arduino IDE from arduino.cc, open it once, and check again")
@@ -346,7 +391,7 @@ def in_words(b: Build) -> str:
     if b.mistakes:
         return "; ".join(f"{m.file}{f' line {m.line}' if m.line else ''}: {m.text}" for m in b.mistakes[:6])
     if not b.fqbn:
-        return "reads as Python; what it does isn't checked"
+        return "reads as Python; what it does shows when it is simulated"
     return f"compiles, and takes {b.flash[0]:,} of {b.flash[1]:,} bytes for the program and {b.memory[0]:,} of {b.memory[1]:,} for variables"
 
 
@@ -363,19 +408,37 @@ def told(result: dict, most: int = 14) -> list[str]:
 
 def runnable(ckt: Circuit) -> dict[str, dict]:
     """The boards whose program a simulation can run."""
-    return {ref: files for ref, files in of(ckt.data).items() if ref in ckt.devices and (board_of(ckt.devices[ref]) or {}).get("fqbn") in RUNS}
+    can = lambda board: board.get("fqbn") in RUNS or board["language"] == "python" and board.get("model") in PYTHON
+    return {ref: files for ref, files in of(ckt.data).items() if ref in ckt.devices and (board := board_of(ckt.devices[ref])) and can(board)}
 
 
 def unrunnable(ckt: Circuit) -> list[str]:
     can = runnable(ckt)
-    return [ref for ref in of(ckt.data) if ref not in can and ckt.devices.get(ref)]
+    return [ref for ref in of(ckt.data) if (ref not in can or ref in ckt.left_out) and ckt.devices.get(ref)]
 
 
-def loaded(ckt: Circuit) -> dict[str, Build]:
-    """The compiled programs a simulation runs. Refuses if one doesn't compile."""
+def loaded(ckt: Circuit, without=False) -> dict[str, Build]:
+    """The programs a simulation runs, ready to go. Refuses if one doesn't compile, or may not run on this computer.
+    without: the person can also choose to go on without such a program."""
     out = {}
     for ref in runnable(ckt):
         out[ref] = b = build(ckt, ref)
         if b.mistakes:
-            raise CommandError(f"the program of {ref} doesn't compile. {in_words(b)}")
+            raise CommandError(f"the program of {ref} doesn't {'compile' if b.fqbn else 'run'}. {in_words(b)}")
+        if b.files and not _permitted(ckt, ref, b, without):
+            ckt.left_out.add(ref)
+            del out[ref]
     return out
+
+
+def _permitted(ckt: Circuit, ref: str, b: Build, without: bool) -> bool:
+    from .. import consent
+    from . import pi
+    b.python = pi.python_for(ref, b.files)
+    if (passed := consent.allowed(b.files)) is None:
+        said = consent.ask(ref, ckt.devices[ref].title, ckt.data.get("name", "this design"), b.files, without)
+        if said == consent.WITHOUT:
+            return False
+        passed = consent.allowed(b.files) or []
+    b.asks_for, b.passed = [k for k in consent.settings(b.files) if k in os.environ], passed
+    return True

@@ -19,7 +19,7 @@ from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from atlas.doc import PAUSED, CommandError, Design, describe_commands
+from atlas.doc import PAUSED, CommandError, Design, describe_commands, get
 from atlas.elec import analyses, arrange, board, boards, circuit, place, programs, spice  # noqa: F401
 from atlas.elec.library import DEVICES, device, props_of
 from atlas.mech import commands  # noqa: F401
@@ -52,7 +52,7 @@ Work from the ground up, like an engineer:
    When it has to work in a real place, atlas_room brings in a scan of it from a phone. Every movement then runs in that room, against its walls and furniture. Weights and materials there are guesses until the person says otherwise: name them as such in your answer. For "will it work there?" run atlas_trials, which tries many values for all that nobody knows exactly, instead of trusting one run.
    atlas_robot writes the assembly for ROS 2, Gazebo, MuJoCo and Isaac, with the scanned room and between what every value may vary. atlas_second_opinion does a simulated movement again in MuJoCo and says how far apart they are and why: use it when a decision rests on one. atlas_dataset saves movements as a LeRobot dataset.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
-   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno, a bare ATmega328P or an ESP32-DevKitC, but without its Wi-Fi and Bluetooth: say so to the person when their program uses them. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_board puts the program on a real Arduino Uno, reads what it prints and runs those tests on it; the person says yes to each of these, so ask for one only when they want it on the real board. atlas_camera shows what a camera on a part sees.
+   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano, but without Bluetooth and an ESP32's Wi-Fi: say so to the person when their program uses them. The Python of a Raspberry Pi or Jetson runs on the person's own computer, so Atlas shows it to them and waits for their yes, and again after every change; you can't answer for them, so get it right before you simulate. Give the board a camera with set_camera and its program sees the simulated world through it, also to ask an AI model what to do; set_code_time says how long such a call takes on the real board. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_board puts the program on a real Arduino Uno, reads what it prints and runs those tests on it; the person says yes to each of these, so ask for one only when they want it on the real board. atlas_camera shows what a camera on a part sees.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
    Wires off the board: say where the pins of motors, batteries and other bought parts are with place_wire_end, then atlas_harness lays the wires through the model and gives their lengths. Exporting then writes the cut list, connector table and a test sheet to go through before power.
 7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result, close up (names) wherever details matter.
@@ -520,15 +520,19 @@ def atlas_room(file: str = "", unit: str = "", up: str = "", smooth: float = 15,
 
 
 @tool
-def atlas_camera(on: str, at: list[float], facing: list[float], up: list[float] | None = None, angle: float = 60, moments: list[float] = [], run: int = 0) -> list:
+def atlas_camera(on: str, at: list[float] = [], facing: list[float] = [], up: list[float] | None = None, angle: float = 60, moments: list[float] = [], run: int = 0, number: int = 0) -> list:
     """What a camera fixed to a component sees, to choose where it goes and what gets in its way, or to see what a robot sees on the move.
-    on: the component. at: where the lens is, in mm from the component's origin. facing: which way it looks, and up: which way is up in its picture, both along the component's own axes. angle: how wide it sees from left to right, in degrees, from the camera's datasheet.
+    on: the component. Or a board with a camera of its own (set_camera), to see what its program sees; then only moments, run and number, which of its cameras, count. at: where the lens is, in mm from the component's origin. facing: which way it looks, and up: which way is up in its picture, both along the component's own axes. angle: how wide it sees from left to right, in degrees, from the camera's datasheet.
     moments: up to 4 times in seconds of a movement that has been simulated (run: its number, 0 is the last), with the parts where they were then. Left out, it shows the design standing still. The floor has squares of 100 mm. Light, blur and lens distortion are left out."""
     from atlas.draw import camera
+    from atlas.elec.pi import cameras
     if len(moments) > 4:
         raise CommandError("give at most 4 moments at a time")
     d, out = design(), _picture()
-    said = []
+    said, more = [], {}
+    if not at and (own := cameras(d.data, on)):
+        on, spec = get(own, str(number), "camera")
+        at, facing, up, angle, more = spec["at"], spec["facing"], spec["up"], spec["angle"], {"size": tuple(spec["size"])}
     if moments:
         r = runs.reader(here(), run)
         if r.kind != "motion":
@@ -536,10 +540,10 @@ def atlas_camera(on: str, at: list[float], facing: list[float], up: list[float] 
         end = r.more["at"][-1]
         if late := [t for t in moments if not 0 <= t <= end]:
             raise CommandError(f"run {r.facts['run']} goes from 0 to {end:.4g} s, so there is nothing at {late[0]:g} s")
-        seen = [camera.picture(d, on, at, facing, up, angle, r, t) for t in moments]
+        seen = [camera.picture(d, on, at, facing, up, angle, r, t, **more) for t in moments]
         said = [f"Run {r.facts['run']}, from left to right at {', '.join(f'{t:g}' for t in moments)} s."]
     else:
-        seen = [camera.picture(d, on, at, facing, up, angle)]
+        seen = [camera.picture(d, on, at, facing, up, angle, **more)]
     camera.save(seen, out)
     return [Image(path=str(out)), "\n".join([*said, f"Picture: {out}"])]
 

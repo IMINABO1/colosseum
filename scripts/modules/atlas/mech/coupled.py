@@ -7,6 +7,7 @@ from functools import partial
 import numpy as np
 
 from ..doc import CommandError
+from ..draw.camera import Eyes
 from ..elec import answer, programs
 from ..elec.circuit import Circuit
 from ..elec.library import fmt, in_words, props_of
@@ -71,10 +72,8 @@ class Servo(Play):
 
 
 class Coupled:
-    def __init__(self, run, inputs: dict, seconds: float, care: int = 0):
-        self.run, data = run, run.data
-        ckt = self.ckt = Circuit(data)
-        builds = programs.loaded(ckt)
+    def __init__(self, run, ckt: Circuit, builds: dict[str, programs.Build], inputs: dict, seconds: float, care: int = 0):
+        self.run, self.ckt, data = run, ckt, run.data
         self.motors, self.servos, self.switches, self.pots, self.coders, self.carried = [], [], [], [], [], []
         moved, self.t, self.last_touch = {}, 0.0, {}
         hinges = {h.id: h for h in run.hinges}
@@ -109,7 +108,7 @@ class Coupled:
                 self.carried.append((ref, cid, np.array(s["at"], float) / 1000, axes))
         for ref, on in (*self.switches, *self.pots):
             moved[ref] = float(on())
-        self.live = Live(ckt, builds, seconds, "off", inputs, moved=moved, care=care, watch=[m.pin for m in self.motors])
+        self.live = Live(ckt, builds, seconds, "off", inputs, moved=moved, care=care, watch=[m.pin for m in self.motors], eyes=Eyes(data, run))
         known = self.live.answers
         for ref, h, each in self.coders:
             known[ref].at = h.start * each
@@ -272,4 +271,4 @@ class Coupled:
 
 
 def wanted(data: dict) -> bool:
-    return bool(wired.links(data) or wired.carried(data))
+    return bool(wired.links(data) or wired.carried(data) or wired.seeing(data))

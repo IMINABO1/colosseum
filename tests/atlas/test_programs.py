@@ -292,7 +292,7 @@ def test_other_computers():
         assert not check(d, ("code",)).findings
         COMMANDS["set_code"](d, "A1", {"main.py": "while True print(1)\n"})
         assert "main.py line 1" in check(d, ("code",)).errors[0].message
-        assert not programs.runnable(Circuit(d.data))
+        assert list(programs.runnable(Circuit(d.data))) == ["A1"]
 
 
 def test_a_bare_chip_gets_its_pins_file():

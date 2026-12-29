@@ -30,6 +30,7 @@ BROWN_OUT, BROWN_BACK = 2.7, 2.75       # V; an Uno's fuses reset it below 2.7 V
 WAKE = .065             # s from power to the first instruction
 BOOTLOADER = 1.0        # s that an Uno waits for a new program after its reset button
 SERIAL = "serial"       # what comes after a board's name to send it something
+DRAIN_FARADS = "100p"    # between the drain and source of a MOSFET; an AO3400A has about that. Without it a motor's coil moves the drain in no time as it is switched off
 PROBE = 1e10            # ohm, too much to matter to any circuit here
 NEAR = 2e-4             # of a step. ngspice runs past a stop that is less than 1.42e-4 of one after the last (measured from 0.5 µs to 1 ms steps)
 
@@ -55,6 +56,8 @@ def _sent(key, ref, what) -> list[tuple[float, str, bytes]]:
 
 class LiveNetlist(Netlist):
     """The netlist with every pin of a programmed board, and every part that moves with the assembly, open to be set as it runs."""
+    # The usual ones, 1 pA and 1e-14 C, are less than what rounding makes of 5 V across a milliohm, and of the charge on a pin. Now and then a circuit that switches a motor got stuck on that.
+    TOLERANCES = " abstol=1e-11 chgtol=1e-12"
 
     def __init__(self, ckt: Circuit, boards: list[str], drive=None, seconds=0.0, start="off", celsius=None, moved: dict[str, float] | None = None):
         """moved: how the parts that follow a joint begin: {motor: 0, switch: 1 for closed, pot: its position, servo: 0}."""
@@ -139,7 +142,7 @@ class LiveNetlist(Netlist):
     def _element(self, e: Element):
         if e.kind in ("IO", "PIN") and e.ref in self.boards:
             return
-        if e.kind == "LOAD" and e.ref in self.boards and (own := _kind(self.ckt.devices[e.ref])) is not Board:
+        if e.kind == "LOAD" and e.ref in self.boards and issubclass(own := _kind(self.ckt.devices[e.ref]), EspBoard):
             e = replace(e, p={**e.p, "v_min": own.BROWN_OUT})      # it draws its current for as long as it runs, which is longer than its maker promises
         if e.ref in self.moved and e.kind in ("SW", "R", "LOAD"):
             n = [self.pin(q, i) for q, i in zip(e.pins, e.nodes)]
@@ -155,8 +158,14 @@ class LiveNetlist(Netlist):
                 self.add("B", *n, f"I=V({self.control(e.ref, self.moved[e.ref])})*min(max({self.v(*n)},0)/{_n(max(e.p['v_min'] * .3, .05))},1)")
             return
         super()._element(e)
+        if e.kind == "NMOS":
+            self.add("C", *(self.sense[q] for q in e.pins[1:]), DRAIN_FARADS)
 
     def _motor(self, p, n):
+        # Once its current has died out, the coil rings with the little capacitance around it. A real motor's iron and windings damp that, and without it nearly all the work goes into following it.
+        x = self.inner()
+        self.add("R", n[0], x, _n(math.sqrt(p["ohm"] * 5e-4 / 220e-12)))
+        self.add("C", x, n[1], "1n")
         ref = next((r for r in self.moved if f"{r}." in " ".join(k for k, v in self.sense.items() if v == n[0])), None)
         if ref is None:
             return super()._motor(p, n)
@@ -440,6 +449,20 @@ class Board:
     def _listen(self):
         self.said += [(self.base + t, b) for t, b in self.chip.heard()]
 
+    def hear_out(self):
+        """Take in all that it has sent up to now, for whoever is at the other end of its serial port."""
+        if self.chip and self.pending is None:
+            self._listen()
+
+    def port_opened(self, t: float, pipe: Pipe) -> bool:
+        """Something opened its USB port, which starts an Uno again. True if it did."""
+        if self.bare or self.chip is None:
+            return False
+        self.close()
+        self.wake, self.pending = t + BOOTLOADER, None
+        self._pins(pipe)
+        return True
+
     def _levels(self, seen, volts) -> bool:
         """Whether an input has changed since the last time."""
         was = self.levels
@@ -479,6 +502,9 @@ class EspBoard(Board):
     @staticmethod
     def codes(dev, pins) -> dict[str, int]:
         return {p: int(dev.pin(p).code) for p in pins}
+
+    def port_opened(self, t, pipe) -> bool:
+        return False
 
     def run(self, until: float) -> float:
         return min(until, self.wake) if self.chip is None else super().run(until)
@@ -580,6 +606,9 @@ LACKS = {"Wi-Fi": "It gets an error when it switches Wi-Fi on, and never connect
 
 
 def _kind(dev) -> type[Board]:
+    if dev.board and dev.board["language"] == "python":
+        from .pi import PiBoard
+        return PiBoard
     return EspBoard if dev.board and dev.board["fqbn"].startswith("esp32:") else Board
 
 
@@ -607,12 +636,15 @@ class Told:
 class Live:
     """Everything that shares the clock. Whoever moves the assembly calls to() a step at a time."""
 
-    def __init__(self, ckt: Circuit, builds: dict[str, programs.Build], seconds: float, start="off", drive=None, step: float = 1e9, celsius=None, moved=None, care: int = 0, watch=()):
-        """watch: pins whose charge is counted."""
+    def __init__(self, ckt: Circuit, builds: dict[str, programs.Build], seconds: float, start="off", drive=None, step: float = 1e9, celsius=None, moved=None, care: int = 0, watch=(), eyes=None):
+        """watch: pins whose charge is counted. eyes: what the programs see through their cameras."""
         from .answer import around
         self.net = LiveNetlist(ckt, list(builds), drive, seconds, start, celsius, moved)
         self.answers, buses = around(ckt, list(builds), self.net.celsius)
         self.boards = [_kind(ckt.devices[ref])(self.net, ref, b, buses.get(ref, ())) for ref, b in builds.items()]
+        self.boards.sort(key=lambda b: not b.build.files)       # what a computer sends another board gets there in the same moment
+        for b in self.boards:
+            b.eyes, b.peers = eyes, [x for x in self.boards if not x.build.files]
         for a in self.answers.values():
             a.wire(self.net)
         for pin in watch:
@@ -680,7 +712,7 @@ class Live:
 
 def upsets(notes: list[str]) -> list[str]:
     """Those of a story that say a program crashed, restarted, never ran, or missed what was sent to it."""
-    return [n for n in notes if re.match(r"The program of \w+ crashed at |\w+ restarted at |\w+ never got the |\w+ wasn't running its program at |\w+ didn't run its program at ", n)]
+    return [n for n in notes if re.match(r"The program of \w+ (?:crashed|got stuck|was cut off) at |\w+ restarted at |\w+ never got the |\w+ wasn't running its program at |\w+ didn't run its program at ", n)]
 
 
 def edges(net: LiveNetlist, volts, t) -> dict[str, list]:
@@ -707,12 +739,21 @@ def edges(net: LiveNetlist, volts, t) -> dict[str, list]:
     return out
 
 
+def _at_rest(ckt: Circuit, builds):
+    """The cameras of a circuit that is simulated by itself look at the design as it stands."""
+    from ..mech import wired
+    if builds and wired.seeing(ckt.data):
+        from ..draw.camera import Eyes
+        return Eyes(ckt.data)
+    return None
+
+
 def run_time(ckt: Circuit, builds: dict[str, programs.Build], seconds: float, start="off", drive=None, celsius=None) -> tuple[np.ndarray, Probe, tuple]:
     """The circuit and its programs over time."""
     for care in (0, 1, 2):
         live = None
         try:
-            live = Live(ckt, builds, seconds, start, drive, celsius=celsius, care=care)
+            live = Live(ckt, builds, seconds, start, drive, celsius=celsius, care=care, eyes=_at_rest(ckt, builds))
             live.to(seconds)
             t, probe = live.finish()
             return t, probe, live.story()

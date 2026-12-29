@@ -31,6 +31,7 @@ class Circuit:
         self.data = data
         self.c = data["circuit"]
         self.celsius: float = data.get("surroundings", {}).get("temperature", 27.0)
+        self.left_out: set[str] = set()     # boards whose program the person chose to simulate without
         self.symbols: dict = self.c["symbols"]
         self.devices: dict[str, Device] = {r: device(self.c, s["type"]) for r, s in self.symbols.items()}
         for r, s in self.symbols.items():

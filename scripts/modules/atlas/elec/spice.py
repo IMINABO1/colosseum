@@ -134,7 +134,8 @@ class Netlist:
             self.notes.append("The crystal is left out.")
         from . import programs
         cannot = programs.unrunnable(ckt)
-        self.notes += [f"Atlas can't simulate the program of {r}, because it has no model of the chip on the {ckt.devices[r].title} yet. Its pins do what the design or this simulation sets." for r in cannot]
+        self.notes += [f"The program of {r} didn't run, as you chose. Its pins do what the design or this simulation sets." if r in ckt.left_out else
+                       f"Atlas can't simulate the program of {r}, because it has no model of the chip on the {ckt.devices[r].title} yet. Its pins do what the design or this simulation sets." for r in cannot]
         if any(m[0] == "MCU" for r, dev in ckt.devices.items() if dev and r not in cannot for m in dev.model):
             self.notes.append("Your Arduino code isn't run; its pins do what the design or this simulation sets.")
         if any(e.kind == "MOTOR" for e in self.sv.els):
@@ -554,8 +555,12 @@ class Netlist:
             self.add("R", y, n[1], "1e-3")
         else:
             drag = p["ohm"] * (1 - slow) / slow if slow > 0 else 1e9
-            self.add("R", y, n[1], _n(drag))
-            self.add("C", y, n[1], _n(MOTOR_SPIN_UP * (1 / p["ohm"] + 1 / drag)))
+            # Its speed is a voltage on a point of its own, a millionth of the size. As a capacitor of some 10 mF among the windings, its rounding errors swamp the current in short steps, and ngspice gets stuck.
+            spin = self.inner()
+            self.add("G", "0", spin, n[0], x, _n(1e-6 / p["ohm"]))
+            self.add("R", spin, "0", _n(drag * 1e6))
+            self.add("C", spin, "0", _n(MOTOR_SPIN_UP * (1 / p["ohm"] + 1 / drag) * 1e-6))
+            self.add("E", y, n[1], spin, "0", "1")
         self.add("C", *n, "100p")
 
     def _regulator(self, p, n, back=None):
@@ -640,10 +645,12 @@ class Netlist:
 
     # -- the file
 
+    TOLERANCES = ""
+
     def text(self, analysis: str, care=0) -> str:
         """care: 0 is exact, 1 puts a picofarad on every point to calm it, 2 is also less precise."""
         opts = ".options " + ("itl1=500 itl4=60", "itl1=500 itl4=100 cshunt=1e-12", "method=gear reltol=0.005 gmin=1e-10 cshunt=1e-12 itl1=1000 itl4=200")[care]
-        return "\n".join(["* Atlas", *self.lines, *self.models.values(), opts + f" rshunt=1e12 temp={_n(self.celsius)}", analysis, ".end"]) + "\n"
+        return "\n".join(["* Atlas", *self.lines, *self.models.values(), opts + self.TOLERANCES + f" rshunt=1e12 temp={_n(self.celsius)}", analysis, ".end"]) + "\n"
 
 
 # ---- running it
@@ -890,7 +897,7 @@ def over_time(ckt: Circuit, seconds: float, show=None, start: str = "off", drive
     """start: off means everything is switched on at zero; settled means it has been on for a long time."""
     from . import live, programs
     told = {}
-    builds = programs.loaded(ckt)
+    builds = programs.loaded(ckt, without=True)
     if builds or isinstance(drive, dict) and any(live.is_pot(ckt, k) for k in drive):
         seconds = real(seconds, "seconds", over=0)
         if start not in ("off", "settled"):
@@ -978,6 +985,9 @@ def _fingerprint(data: dict, kind: str = "time") -> str:
         core["t"] = warm
     if data.get("code"):
         core["c"] = data["code"]
+    from ..mech import wired
+    if wired.seeing(data):
+        core["seen"] = {k: data.get(k) for k in ("params", "parts", "assembly", "room", "surroundings")}
     return hashlib.sha1(json.dumps(core, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 

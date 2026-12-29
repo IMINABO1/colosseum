@@ -206,6 +206,7 @@ def test(root, data: dict, params: dict, ask: dict, faults: list[dict] | None = 
         names.append(words)
     if (cut := len(jobs) - runs.KEEP) > 0:
         raise CommandError(f"that is {len(jobs) - 1} faults; {runs.KEEP - 1} can be kept at a time, so leave out {cut}")
+    programs.loaded(Circuit(data))      # once, so that they don't all compile the same program, or all ask whether it may run
     with ThreadPoolExecutor(processes or max(1, min(4, (os.cpu_count() or 4) // 3))) as pool:
         got = list(pool.map(lambda j: aside("atlas.faults", j, python or sys.executable), jobs))
     if "refused" in got[0]:

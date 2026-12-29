@@ -18,7 +18,8 @@ import numpy as np
 
 from .. import runs
 from ..doc import CommandError, numbers, real
-from ..elec import spice
+from ..elec import programs, spice
+from ..elec.circuit import Circuit
 from ..elec.library import fmt, in_words
 from ..elec.live import Stuck
 from .coupled import Coupled, wanted
@@ -525,6 +526,9 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
     if seconds is None and (powered or any(isinstance(p, dict) for p in drive.values())):
         seconds = 3.0
     asked.update(circuit=bool(circuit), inputs=inputs or {}, jam=_jams(jam, m.joints), other=other or {})
+    if powered:
+        ckt = Circuit(data)
+        powered = ckt, programs.loaded(ckt, without=True)
     for care in (0, 1, 2) if powered else (0,):
         try:
             return _simulate(m, data, around, drive, asked, seconds, limit, tell, show, powered, care)
@@ -541,7 +545,7 @@ def _simulate(m, data, around, drive, asked, seconds, limit, tell, show, powered
             raise CommandError("everything is held still, by the ground or by rigid joints. Let go of it (release), or add a joint that moves")
         try:
             if powered:
-                run.circuit = Coupled(run, asked["inputs"], seconds, care)
+                run.circuit = Coupled(run, *powered, asked["inputs"], seconds, care)
             for n in range(drops):
                 if not run.drop(n):
                     break

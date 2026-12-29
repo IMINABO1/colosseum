@@ -171,8 +171,11 @@ def _joined(ckt, *pins) -> bool:
 
 
 def _bus_pins(ckt, ref: str, board: str) -> tuple[str, str] | None:
-    """The pins of a board that a part's I2C wires go to. An ESP32 can use any of its pins, the chip of an Uno only two."""
+    """The pins of a board that a part's I2C wires go to. An ESP32 can use any of its pins, the others only certain ones."""
     dev = ckt.devices[board]
+    if dev.board and dev.board["language"] == "python":
+        from .pi import I2C
+        return next((pins for pins in I2C[dev.board["model"]].values() if all(_joined(ckt, f"{ref}.{wire}", f"{board}.{p}") for wire, p in zip(("SDA", "SCL"), pins))), None)
     own = (("PC4",), ("PC5",)) if dev.board is None else (("A4",), ("A5",))
     if dev.board and dev.board["fqbn"].startswith("esp32:"):
         own = (next(m[3] for m in dev.model if m[0] == "MCU"),) * 2

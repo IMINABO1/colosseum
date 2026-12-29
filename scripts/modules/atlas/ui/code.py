@@ -57,7 +57,7 @@ def tick():
 
 
 class ATLAS_OT_program(bpy.types.Operator):
-    """Open the program of this board. Simulations run it on an Arduino Uno, a bare ATmega328P or an ESP32-DevKitC"""
+    """Open the program of this board. Simulations run it"""
     bl_idname, bl_label, bl_options = "atlas.program", "Program", {"INTERNAL"}
     ref: StringProperty(options={"SKIP_SAVE"})
     file: StringProperty(options={"SKIP_SAVE"})
@@ -110,6 +110,10 @@ class ATLAS_MT_program(bpy.types.Menu):
                 on = now and (now["atlas_code"], now["atlas_file"]) == (ref, file)
                 op = self.layout.operator("atlas.program", text=f"{ref}   {file}", icon="CHECKMARK" if on else "BLANK1")
                 op.ref, op.file = ref, file
+        if any(programs.board_of(dev)["language"] == "python" for ref in programs.of(S.data) if (dev := S.ctx.ckt.devices.get(ref)) and programs.board_of(dev)):
+            self.layout.separator()
+            self.layout.operator("atlas.program_python", text="Python for simulations…", icon="FILE_SCRIPT")
+            self.layout.operator("atlas.program_python", text="Find a Python by itself").find = "yes"
 
 
 def _header(self, context):

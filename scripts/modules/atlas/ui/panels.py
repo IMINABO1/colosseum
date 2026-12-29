@@ -17,7 +17,7 @@ from ..elec.library import fmt, parse_value
 from ..mech import motion as mechanics
 from ..mech.commands import _members
 from ..pad import COLORS
-from . import chat, edit3d, forms, groups, history, loom, motion, notes, pad, scene
+from . import allow, chat, edit3d, forms, groups, history, loom, motion, notes, pad, scene
 from .edit3d import num
 from .state import S, VIEW_OF, example, home, redraw, settings, view_of
 
@@ -1245,6 +1245,7 @@ def _explode_buttons(layout, name):
 
 def _simulate(la, icon):
     if S.progress:
+        allow.waiting(la)
         la.operator("atlas.stop", icon="CANCEL")
     else:
         la.operator("atlas.simulate", icon=icon)

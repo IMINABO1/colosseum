@@ -30,7 +30,7 @@ BUILT_IN = Path(__file__).with_name("designs")
 KINDS = ("structure", "mechanism", "circuit", "design")
 MECH = {"add_part", "add_step", "add_feature", "add_bought_part", "add_component", "add_joint", "add_fastener", "add_screw", "set_part", "set_physics", "group"}
 ELEC = {"define_device", "design_chip", "add_symbol", "connect", "branch", "add_label", "add_junction", "set_wire", "mark_unused", "set_footprint", "set_spice_model", "set_limits", "set_props", "arrange"}
-BOTH = {"wire_joint", "mount_sensor"}
+BOTH = {"wire_joint", "mount_sensor", "set_camera"}
 BENCH = {"set_joint", "set_surroundings"}     # also for trying an entry, where they change nothing in the design it goes into
 LIMITS = "limits.json"
 PROBLEMS: dict[str, str] = {}
@@ -471,7 +471,8 @@ def _merge(d: Design, e: Entry, new: dict, prefix: str, values: dict, at, rot, p
     if new.get("solids"):
         data["solids"] = data.get("solids", {}) | copy.deepcopy(new["solids"])
     ours = lambda x, key: {key: {pre(r): s for r, s in x[key].items()}} if key in x else {}
-    placed = {comps[k]: swap(p) | {"part": parts[p["part"]]} | ours(p, "carries") for k, p in new["assembly"]["components"].items()}
+    sees = lambda p: {"cameras": [{**s, "board": pre(s["board"])} for s in p["cameras"]]} if "cameras" in p else {}
+    placed = {comps[k]: swap(p) | {"part": parts[p["part"]]} | ours(p, "carries") | sees(p) for k, p in new["assembly"]["components"].items()}
     asm["components"] |= placed
     for k, j in new["assembly"]["joints"].items():
         asm["joints"][pre(k)] = swap(j) | {x: end(j[x]) for x in ("a", "b", "screw", "into") if j.get(x)} | ({"through": [end(t) for t in j["through"]]} if "through" in j else {}) | ours(j, "wired")
@@ -638,7 +639,7 @@ def save(design: Design, name: str, does: list[str] | str, take: list[str] | Non
 
 
 def _ties(data: dict, comps: list[str], refs: list[str], joints: set[str], notes: list[str]) -> list[dict]:
-    """What joins the assembly to the circuit: motors on joints, and sensors on components."""
+    """What joins the assembly to the circuit: motors on joints, and sensors and cameras on components."""
     out, lost = [], []
     for k, j in data["assembly"]["joints"].items():
         for ref, s in j.get("wired", {}).items():
@@ -652,6 +653,11 @@ def _ties(data: dict, comps: list[str], refs: list[str], joints: set[str], notes
                 out.append({"do": "mount_sensor", "part": ref, "component": k, **s})
             elif k in comps or ref in refs:
                 lost.append(f"{ref} on {k}")
+        for s in c.get("cameras", ()):
+            if k in comps and s["board"] in refs:
+                out.append({"do": "set_camera", "component": k, **s})
+            elif k in comps or s["board"] in refs:
+                lost.append(f"camera {s['number']} of {s['board']} on {k}")
     if lost:
         notes.append(f"{', '.join(lost)}, because only one of the two is kept")
     return out

@@ -951,6 +951,9 @@ def fade_soft():
 
 def _question() -> dict | None:
     """An approval the assistant is waiting for: for a step of its own, or for something on the real board, which "Allow everything" never covers."""
+    from . import allow
+    if q := allow._now["q"]:
+        return {"title": f"May the program of {q['ref']} run on this computer?", "input": "It runs on this computer itself while it is simulated, so read it first. Its window has the buttons.", "options": [{"name": "Read the program", "id": "look"}, {"name": "Don't", "id": "no"}], "allow": True}
     if C.asking:
         return C.asking
     from . import bench as board
@@ -964,7 +967,7 @@ def _ask(region, q, y, W, pad, size, lead, k):
     detail = q["input"] if isinstance(q["input"], str) else json.dumps(q["input"], default=str)
     rows = wrap(str(q["title"]), W - 4 * pad, size)[:3] + wrap(detail, W - 4 * pad, size * .88)[:6]
     x, line, places = 2 * pad, 0, []
-    for name, does in [*((o["name"], f"{'board' if q.get('board') else 'ask'}:{o['id']}") for o in q["options"]), *([] if q.get("board") else [("Allow everything", "permit:all")])]:
+    for name, does in [*((o["name"], f"{'allow' if q.get('allow') else 'board' if q.get('board') else 'ask'}:{o['id']}") for o in q["options"]), *([] if q.get("board") or q.get("allow") else [("Allow everything", "permit:all")])]:
         blf.size(0, size)
         w = blf.dimensions(0, name)[0] + 22 * k
         if places and x + w > W - 2 * pad:
@@ -1004,6 +1007,9 @@ class ATLAS_OT_chat_click(bpy.types.Operator):
         kind, _, what = (name or "").partition(":")
         if kind == "ask":
             C.reply(what)
+        elif kind == "allow":
+            from . import allow
+            allow.show() if what == "look" else allow.answer(what)
         elif kind == "board":
             from .bench import answer
             answer(what == "yes")

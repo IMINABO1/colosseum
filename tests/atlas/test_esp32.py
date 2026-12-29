@@ -151,7 +151,7 @@ def test_what_it_needs_and_what_is_told_without_it():
     assert not programs.runnable(Circuit(d.data))
     notes = spice.over_time(Circuit(d.data), .001)["notes"]
     assert any("can't simulate the program of A1" in n and "ESP32-S3" in n for n in notes) and not any("Your Arduino code" in n for n in notes), notes
-    refused("an Arduino Uno, a bare ATmega328P or an ESP32-DevKitC", add, d, "t", "wait 1 s\ncheck A1.IO4 = low")
+    refused("an Arduino Uno, a bare ATmega328P, an ESP32-DevKitC", add, d, "t", "wait 1 s\ncheck A1.IO4 = low")
 
 
 # ---- with its circuit

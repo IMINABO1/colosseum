@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "modules"))
-from atlas.agent.guard import BOARD, SIMULATOR, VIDEO, strays, wants_video  # noqa: E402
+from atlas.agent.guard import BOARD, PROGRAM, SIMULATOR, VIDEO, strays, wants_video  # noqa: E402
 from atlas.agent.providers import Codex  # noqa: E402
 
 
@@ -71,3 +71,9 @@ def test_the_real_board_is_only_reached_through_atlas():
     for command in ("arduino-cli compile -b arduino:avr:uno x", "ls .atlas/runs", "echo upload the board"):
         assert strays("Bash", {"command": command}) == "", command
     assert strays("mcp__atlas__atlas_board", {"do": "upload"}) == ""
+
+
+def test_the_assistant_cannot_let_a_program_run():
+    for tool, given in (("Bash", {"command": "echo {} > ~/Documents/Atlas/.atlas/allowed_programs/ab.json"}), ("Write", {"file_path": "C:\\Users\\a\\Documents\\Atlas\\.atlas\\allowed_programs\\ab.json", "content": "{}"}),
+                        ("Bash", {"command": "$PY -c 'from atlas.consent import allow'"}), ("PowerShell", {"command": "$env:ATLAS_HOME = 'x'"})):
+        assert strays(tool, given) == PROGRAM, given

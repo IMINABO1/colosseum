@@ -18,7 +18,7 @@ from ..mech import motion, moves
 from ..mech.commands import _members
 from ..mech.model import MATERIALS
 from ..mech.surroundings import DEFAULT, MEDIA, PLACES, SURFACES, edits, fluid, surroundings
-from . import room, scene
+from . import allow, room, scene
 from .edit3d import framing
 from .state import S, on_canvas, redraw, view_of, while_shown
 
@@ -771,7 +771,8 @@ def header(layout, tab=False):
         r = layout.row(align=True)
         if film():
             r.operator("atlas.play", text="", icon="PAUSE" if playing() else "PLAY")
-        r.label(text=S.progress)
+        if not allow.waiting(r):
+            r.label(text=S.progress)
         r.operator("atlas.stop", icon="CANCEL")
     elif tab and film():
         r = layout.row(align=True)

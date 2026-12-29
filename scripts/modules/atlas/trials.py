@@ -617,8 +617,7 @@ def run(root, design, ask: dict, count: int = 50, expect=(), only_goals=False, m
     have = {r["n"] for r in rows(folder) if not r.get("died")}
     left = [n for n in range(count + 1) if n not in have]
     if left and motion.wanted(design.data) and ask.get("circuit", True):
-        for ref in programs.runnable(Circuit(design.data)):       # once, so that the runs don't all compile the same program
-            programs.build(Circuit(design.data), ref)
+        programs.loaded(Circuit(design.data))       # once, so that the runs don't all compile the same program, or all ask whether it may run
     wrong = []
 
     def done(n, fine):

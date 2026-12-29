@@ -76,7 +76,7 @@ def test_what_cannot_work_is_refused_with_its_line():
 
 
 def test_a_program_that_cannot_be_run_yet_is_named():
-    d = coded({"main.py": "print(1)\n"}, sym("SUPPLY", "PS1", volts=5.0), type_="RASPBERRY_PI_5")
+    d = coded({"main.ino": "void setup() {}\nvoid loop() {}\n"}, sym("SUPPLY", "PS1", volts=5.0), type_="ESP32_S3_DEVKITC")
     refused("can't be run in a simulation yet", add, d, "t", 'wait 1 s\ncheck A1 printed "1"')
 
 
