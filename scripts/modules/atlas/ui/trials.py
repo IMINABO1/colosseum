@@ -9,7 +9,7 @@ import traceback
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from .. import goals, jobs, trials
+from .. import goals, jobs, reality, trials
 from ..agent.providers import python_exe
 from ..doc import CommandError, Design
 from ..mech import motion as physics
@@ -18,7 +18,7 @@ from .state import S, redraw
 
 LOOK, LAST = .7, "\n"       # no movement can be called this
 NOTHING = "hits() == 0"
-_now: dict = {"root": None, "for": None, "stamp": None, "set": None, "plan": None, "job": 0, "begun": 0.0, "looked": 0.0, "seen": None, "play": None, "items": [], "working": None}
+_now: dict = {"root": None, "for": None, "stamp": None, "set": None, "plan": None, "job": 0, "begun": 0.0, "looked": 0.0, "seen": None, "play": None, "items": [], "working": None, "real": None, "real_for": None, "comparing": None}
 
 
 # ---- running
@@ -27,7 +27,7 @@ def busy() -> bool:
     return bool(_now["begun"])
 
 
-def start(args: dict, play: int | None = None):
+def start(args: dict, play: int | None = None, tool: str = "atlas_trials"):
     if busy():
         return S.say("The runs are still going.")
     root = S.design.root
@@ -36,7 +36,7 @@ def start(args: dict, play: int | None = None):
 
     def work():
         try:
-            _now["job"] = jobs.start(root, "atlas_trials", args, python=python_exe(), hand=True)
+            _now["job"] = jobs.start(root, tool, args, python=python_exe(), hand=True)
         except Exception as e:
             if not isinstance(e, CommandError):
                 traceback.print_exc()
@@ -94,6 +94,43 @@ def _look_ahead():
     _now["working"].start()
 
 
+def _real_stamp() -> tuple:
+    times = []
+    for f in (S.design.root / ".atlas" / reality.FILE, trials.every(S.design.root)[0] / "lines"):
+        times.append(f.stat().st_mtime_ns if f.exists() else 0)
+    return S.version, _now["stamp"], *times
+
+
+def _compare():
+    """Lay what was really measured over the runs, aside, because it takes a second or two."""
+    if _now["set"] is None or busy() or _now["comparing"] and _now["comparing"].is_alive() or (stamp := _real_stamp()) == _now["real_for"]:
+        return
+    root, data = S.design.root, copy.deepcopy(S.data)
+    if not reality.given(root):
+        _now.update(real=None, real_for=stamp)
+        return redraw()
+
+    def work():
+        from ..draw.display import render_png
+        from ..draw.spread import draw
+        try:
+            got = reality.compare(root, Design.from_data(data))
+            if got["results"]:
+                got["picture"] = root / ".atlas" / "real.png"
+                new = got["picture"].with_name("real.new.png")
+                render_png(draw(got["results"], data["name"]), new, width=1400)
+                new.replace(got["picture"])         # the panel may be reading the old one
+        except Exception as e:
+            if not isinstance(e, CommandError):
+                traceback.print_exc()
+            got = {"refused": str(e)}
+        if S.design and S.design.root == root:
+            _now.update(real=got, real_for=stamp)
+            redraw()
+    _now["comparing"] = threading.Thread(target=work, daemon=True)
+    _now["comparing"].start()
+
+
 def _follow():
     j = next((j for j in jobs.every(_now["root"]) if j["id"] == _now["job"]), None)
     if j and j["state"] == "working":
@@ -116,7 +153,7 @@ def tick():
     if S.design is None:
         return
     if _now["root"] != S.design.root:
-        _now.update({"root": S.design.root, "for": None, "stamp": None, "set": None, "plan": None, "job": 0, "begun": 0.0, "seen": None, "play": None})
+        _now.update({"root": S.design.root, "for": None, "stamp": None, "set": None, "plan": None, "job": 0, "begun": 0.0, "seen": None, "play": None, "real": None, "real_for": None})
     if time.time() - _now["looked"] < LOOK or not (busy() or motion.here()):
         return
     _now["looked"] = time.time()
@@ -125,6 +162,7 @@ def tick():
         _follow()
     if motion.here():
         _look_ahead()
+        _compare()
 
 
 def old() -> bool:
@@ -290,6 +328,61 @@ class ATLAS_OT_trial_range(WithDesign, bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ATLAS_OT_real_forget(WithDesign, bpy.types.Operator):
+    """Forget this measurement. The recording's file stays"""
+    bl_idname, bl_label, bl_options = "atlas.real_forget", "Forget this measurement?", {"INTERNAL"}
+    name: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        try:
+            reality.forget(S.design.root, self.name)
+        except CommandError as e:
+            S.say(str(e), True)
+        return {"FINISHED"}
+
+
+class ATLAS_OT_real_read(WithDesign, bpy.types.Operator):
+    """Do the runs again to read this from them. They come out as they did"""
+    bl_idname, bl_label, bl_options = "atlas.real_read", "Read it from the runs", {"INTERNAL"}
+
+    def execute(self, context):
+        start({}, tool="atlas_reality")
+        return {"FINISHED"}
+
+
+class ATLAS_OT_real_narrow(WithDesign, bpy.types.Operator):
+    """Keep only the part of each range that agrees with what was measured. Undo takes it back"""
+    bl_idname, bl_label = "atlas.real_narrow", "Narrow the ranges"
+
+    @classmethod
+    def poll(cls, context):
+        return S.design is not None and bool((_now["real"] or {}).get("narrow"))
+
+    def invoke(self, context, event):
+        return {"CANCELLED"} if S.refused() else context.window_manager.invoke_props_dialog(self, width=420, confirm_text="Narrow them")
+
+    def draw(self, context):
+        from .panels import paragraphs
+        wide = 420 * context.preferences.system.ui_scale
+        for text in reality.changes(_now["real"]):
+            paragraphs(self.layout, context, text + ".", "DOT", wide=wide)
+        paragraphs(self.layout, context, "Later runs only take values from these. The reason is kept beside each range, and Undo takes it all back.", wide=wide)
+
+    def execute(self, context):
+        if S.refused():
+            return {"CANCELLED"}
+        if _now["real_for"] != _real_stamp():
+            S.say("Something has changed since this was worked out. Look again in a moment.", True)
+            return {"CANCELLED"}
+        them = reality.commands(_now["real"])
+        if S.do(*them, note="ranges narrowed to what was measured") is not None:
+            S.say(f"{len(them)} range{'s' * (len(them) > 1)} narrowed. Run them again to see what is predicted now.")
+        return {"FINISHED"}
+
+
 # ---- the panel
 
 class ATLAS_PT_trials(bpy.types.Panel):
@@ -388,7 +481,51 @@ class ATLAS_PT_trials_vary(bpy.types.Panel):
         la.operator("atlas.form", text="Something else…", icon="ADD").name = "set_range"
 
 
-CLASSES = [ATLAS_OT_trials, ATLAS_OT_trials_more, ATLAS_OT_trials_stop, ATLAS_OT_trial_show, ATLAS_OT_trial_range, ATLAS_MT_trials, ATLAS_PT_trials, ATLAS_PT_trials_vary]
+class ATLAS_PT_trials_real(bpy.types.Panel):
+    bl_idname, bl_label, bl_parent_id, bl_order = "ATLAS_PT_trials_real", "Real versus predicted", "ATLAS_PT_trials", 1
+    bl_space_type, bl_region_type, bl_category, bl_options = "VIEW_3D", "UI", motion.TAB, {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        from . import forms
+        from .panels import paragraphs
+        la, r = self.layout, _now["real"]
+        la.operator_context = "INVOKE_DEFAULT"
+        if _now["set"] is None:
+            return paragraphs(la, context, "Try the movement many times first. Then do it with the real robot and see here whether that was predicted.")
+        if r is None:
+            paragraphs(la, context, "Drive the real robot, then give what you measured: a number, or a recording. This says whether it lies inside what the runs predicted, and what explains it if not.")
+        elif "refused" in r:
+            paragraphs(la, context, r["refused"][:1].upper() + r["refused"][1:] + ".", "ERROR")
+        else:
+            self._result(la, context, r, forms, paragraphs)
+        la.operator("atlas.form", text="Give what you measured…", icon="ADD").name = "atlas_reality"
+
+    def _result(self, la, context, r, forms, paragraphs):
+        if (p := r.get("picture")) and p.is_file():
+            key = f"{p}{p.stat().st_mtime_ns}"
+            la.template_icon((forms.pictures.get(key) or forms.pictures.load(key, str(p), "IMAGE")).icon_id, scale=12)
+            la.operator("wm.path_open", text="Open the picture", icon="IMAGE_DATA").filepath = str(p)
+        for s in r["results"]:
+            box = la.box()
+            row = box.row(align=True)
+            row.alert = s.inside == "outside"
+            row.label(text=f"{s.name}: {reality.VERDICT[s.inside].lower()}", icon={"inside": "CHECKMARK", "outside": "ERROR"}.get(s.inside, "QUESTION"), translate=False)
+            row.operator("atlas.real_forget", text="", icon="X", emboss=False).name = s.name
+            for text in s.said:
+                paragraphs(box, context, text)
+        for name in [*r["wrong"], *r["other"], *(k for k in reality.given(S.design.root) if r["unread"] and k not in r["other"])]:
+            row = la.row(align=True)
+            row.label(text=f"{name}: not compared", icon="QUESTION", translate=False)
+            row.operator("atlas.real_forget", text="", icon="X", emboss=False).name = name
+        for text in reality.about(r):
+            paragraphs(la, context, text, "DOT")
+        if r["unread"]:
+            la.operator("atlas.real_read", icon="FILE_REFRESH")
+        if r["narrow"]:
+            la.operator("atlas.real_narrow", text=f"Narrow {len(r['narrow'])} range{'s' * (len(r['narrow']) > 1)}…", icon="FULLSCREEN_EXIT")
+
+
+CLASSES = [ATLAS_OT_trials, ATLAS_OT_trials_more, ATLAS_OT_trials_stop, ATLAS_OT_trial_show, ATLAS_OT_trial_range, ATLAS_OT_real_forget, ATLAS_OT_real_read, ATLAS_OT_real_narrow, ATLAS_MT_trials, ATLAS_PT_trials, ATLAS_PT_trials_real, ATLAS_PT_trials_vary]
 
 
 def register():

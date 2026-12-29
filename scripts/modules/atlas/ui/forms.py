@@ -12,7 +12,7 @@ import bpy
 import bpy.utils.previews
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, IntProperty, StringProperty
 
-from .. import byhand, drafts, jobs, measured, reuse
+from .. import byhand, drafts, jobs, measured, reality, reuse
 from ..agent.providers import python_exe
 from ..byhand import FORMS, MENUS, Choice, Data, Either, Face, Fixed, Group, List, Many, Num, Place, Plan, Switch, Table, Value, Vec, Words, Wrong
 from ..doc import CommandError
@@ -167,7 +167,7 @@ class More(dict):
     MAKE = {
         "connectors": lambda: [f"{k}.{n}" for k, c in scene.model().components.items() for n in c.built.connectors], "connector": lambda: More.MAKE["connectors"](), "materials": lambda: list(_materials()), "nets": lambda: list(S.ctx.ckt.nets), "net": lambda: list(S.ctx.ckt.nets),
         "pin": lambda: [p for p in S.ctx.ckt.net_of if "." in p], "device": lambda: [*S.data["circuit"]["devices"], *DEVICES], "footprint": lambda: [*FIXED, "PinHeader_1x04", "TerminalBlock_5.08_2", "DIP-14_7.62"], "rule": lambda: list(RULES),
-        "finding": lambda: [f.key for f in S.report.findings], "design": lambda: list(reuse.entries()), "draft": lambda: list(drafts.every(S.design.root)), "measurement": lambda: [m["name"] for m in measured.every(S.design.root)], "movement": lambda: list(moves.load(S.design.root)),
+        "finding": lambda: [f.key for f in S.report.findings], "design": lambda: list(reuse.entries()), "draft": lambda: list(drafts.every(S.design.root)), "measurement": lambda: [m["name"] for m in measured.every(S.design.root)], "movement": lambda: list(moves.load(S.design.root)), "result": lambda: list(reality.given(S.design.root)),
         "chips": lambda: [k for k, v in S.data["circuit"]["devices"].items() if v.get("verilog")], "fragment": lambda: _fragments()}
 
     def __init__(self):

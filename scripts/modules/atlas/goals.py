@@ -1,8 +1,10 @@
 """What a simulation of the design has to show, checked again whenever that simulation is run."""
 from __future__ import annotations
 
+import ast
 import itertools
 import json
+import math
 
 from . import runs
 from .doc import CommandError, Design, check_id, command, get
@@ -55,6 +57,28 @@ def judge(root, n: int, expect: str, params: dict, only_try: bool = False, found
     """Whether a run does what is expected, or None if that can't be told, and what was measured.
     only_try finds out just whether it can be told, because measuring can take longer than a design may be locked. found is given each number that was measured, with its unit."""
     said, found = [], {} if found is None else found
+    try:
+        got = runs.reader(root, n)
+    except CommandError as e:
+        return None, f"{expect} can't be checked: {e}"
+    calls = _calls(got, said, found)
+    if only_try:
+        some = itertools.count(1.25, 1.5)
+        calls = {k: (lambda *a, k=k: (got.hits(*a) if k == "hits" else got.line(a[k == "at"]), next(some))[1]) for k in CALLS}
+    try:
+        ok = evaluate(expect, params, calls)
+    except Never as e:
+        return False, "; ".join([*said, str(e)])
+    except (CommandError, ExprError, IndexError, KeyError, TypeError) as e:
+        return None, f"{expect} can't be checked: {e}"
+    if not isinstance(ok, bool) and type(ok).__name__ != "bool_":
+        return None, f"{expect} is a number; say what it must be, such as {expect} < 1"
+    return bool(ok), "; ".join(dict.fromkeys(said))
+
+
+def _calls(got, said: list[str], found: dict) -> dict:
+    """What CALLS do on a run. Each adds what it read to said, in words, and to found, with its unit."""
+    along = runs.unit_of(got.facts)
 
     def noted(what, q, value, unit):
         said.append(f"{what} {q} is {runs.say(value, unit)}")
@@ -84,23 +108,29 @@ def judge(root, n: int, expect: str, params: dict, only_try: bool = False, found
         return speed
 
     line = lambda q: got.line(q)
-    calls = {"lowest": edge("lowest", "lowest"), "highest": edge("highest", "highest"), "average": lambda q, a=None, b=None: noted("the average", q, line(q).average(a, b), line(q).unit),
+    return {"lowest": edge("lowest", "lowest"), "highest": edge("highest", "highest"), "average": lambda q, a=None, b=None: noted("the average", q, line(q).average(a, b), line(q).unit),
              "start": lambda q: noted("at the start", q, line(q).at(line(q).x[0]), line(q).unit), "end": lambda q: noted("at the end", q, line(q).at(line(q).x[-1]), line(q).unit),
              "at": lambda t, q: noted(f"at {runs.say(t, along)}", q, line(q).at(t), line(q).unit), "first": first, "hits": hits}
-    if only_try:
-        some = itertools.count(1.25, 1.5)
-        calls = {k: (lambda *a, k=k: (got.hits(*a) if k == "hits" else line(a[k == "at"]), next(some))[1]) for k in CALLS}
+
+
+def quantities(expect: str) -> list[str]:
+    """The quantities that a goal reads."""
+    calls = [c for c in ast.walk(ast.parse(expect.strip(), mode="eval")) if isinstance(c, ast.Call) and getattr(c.func, "id", "") in CALLS]
+    return list(dict.fromkeys(a.value for c in calls for a in c.args if isinstance(a, ast.Constant) and isinstance(a.value, str)))
+
+
+def value(got, text: str, params: dict) -> tuple[float, str]:
+    """The number that an expression of CALLS is in a run, and its unit. Not a number if it never passes the level it names."""
+    found = {}
     try:
-        got = runs.reader(root, n)
-        along = runs.unit_of(got.facts)
-        ok = evaluate(expect, params, calls)
-    except Never as e:
-        return False, "; ".join([*said, str(e)])
-    except (CommandError, ExprError, IndexError, KeyError, TypeError) as e:
-        return None, f"{expect} can't be checked: {e}"
-    if not isinstance(ok, bool) and type(ok).__name__ != "bool_":
-        return None, f"{expect} is a number; say what it must be, such as {expect} < 1"
-    return bool(ok), "; ".join(dict.fromkeys(said))
+        v = evaluate(text, params, _calls(got, [], found))
+    except Never:
+        return math.nan, "s"
+    except (ExprError, IndexError, KeyError, TypeError) as e:
+        raise CommandError(f"{text} can't be read: {e}") from None
+    if isinstance(v, bool) or type(v).__name__ == "bool_":
+        raise CommandError(f"{text} is only true or false; give what was measured, such as end('went(base)')")
+    return float(v), next((unit for _, unit in found.values()), "")
 
 
 class Never(Exception):

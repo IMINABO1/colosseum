@@ -20,7 +20,7 @@ FOLDER = "runs"
 KEEP = 20                   # the newest ones; older ones stay only while a goal needs them
 GRAPHED = ("time", "motion", "frequency")
 SETUP = {"time": ("seconds", "start", "drive"), "frequency": ("source", "low", "high", "show")}
-MOVES = {"x": "mm", "y": "mm", "z": "mm", "speed": "m/s", "tilt": "°", "heading": "°", "spin": "rad/s"}
+MOVES = {"x": "mm", "y": "mm", "z": "mm", "went": "mm", "speed": "m/s", "tilt": "°", "heading": "°", "spin": "rad/s"}
 
 
 # ---- keeping
@@ -425,6 +425,8 @@ class Reader:
         R = T[:, :3, :3]
         if what in "xyz":
             y = self._middle(c)[:, "xyz".index(what)]
+        elif what == "went":
+            y = np.linalg.norm(self._middle(c) - self._middle(c)[0], axis=1)
         elif what == "tilt":
             y = np.degrees(np.arccos(np.clip((R @ R[0].T)[:, 2, 2], -1, 1)))
         elif what == "heading":

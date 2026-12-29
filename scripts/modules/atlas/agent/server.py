@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, bench, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reuse, robot, runs, second, takeover, trials
+from atlas import advise, alerts, bench, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reality, reuse, robot, runs, second, takeover, trials
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -48,6 +48,7 @@ Work from the ground up, like an engineer:
    Every simulation is kept, yours and theirs. Never read a value off a picture or guess it from the summary: atlas_read gives any number from any kept run, such as the gap between two parts at 3 s, zooms into part of a graph, and compares runs, so you can say what a change did. atlas_runs lists them. When something didn't work, read the run that shows it before you change anything.
    Turn what they asked for into goals (add_goal), such as "end('gap(a, b)') < 0.5" or "highest('V(OUT)') < 5.25", and don't call it done until atlas_goals says they are met by a run of the design as it is now. Simulations may take minutes or hours; that is normal, so never simplify one to save time. If the answer to one is cut off because you stopped waiting, it is still being worked out and will be kept: don't run it again, call atlas_runs with wait until it is there, then atlas_read.
    When they have measured the real thing (an oscilloscope, a logic analyser, an Arduino's log, a phone, a video), load the file with atlas_measured. It lays it over a simulation, says how much of the difference is real, and can find the values that would explain it. Never read such a file yourself, and ask before you change the design to match it.
+   When they have driven the real robot, or measured by hand how far it got, atlas_reality says whether that lies inside what atlas_trials predicted, and what explains it if not. Inside is no proof, and a wide range that holds it says little: say how wide it is. Never narrow a range to it before they say yes.
    When it has to work in a real place, atlas_room brings in a scan of it from a phone. Every movement then runs in that room, against its walls and furniture. Weights and materials there are guesses until the person says otherwise: name them as such in your answer. For "will it work there?" run atlas_trials, which tries many values for all that nobody knows exactly, instead of trusting one run.
    atlas_robot writes the assembly for ROS 2, Gazebo, MuJoCo and Isaac, with the scanned room and between what every value may vary. atlas_second_opinion does a simulated movement again in MuJoCo and says how far apart they are and why: use it when a decision rests on one. atlas_dataset saves movements as a LeRobot dataset.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
@@ -624,7 +625,7 @@ def _of(d, r: dict, log: dict) -> str:
 @tool
 def atlas_read(what: list[str], run: int = 0, compare: list[int] = [], at: list[float] = [], between: list[float] = [], level: float | None = None, of_faults: bool = False, of_test: str = "", of_trial: int | None = None) -> list:
     """Ask anything of a simulation that has already run, without running it again: the exact numbers, and a graph of just the part you want.
-    what: up to 8 quantities, whether or not they were shown when it ran. Of a movement: a joint "elbow", "gap(t1_body, t2_body)" for the space between two parts, "distance(a, b)" between their middles, "x(lid)", "y(lid)", "z(lid)", "speed(lid)", "tilt(lid)", "heading(lid)" or "spin(lid)".
+    what: up to 8 quantities, whether or not they were shown when it ran. Of a movement: a joint "elbow", "gap(t1_body, t2_body)" for the space between two parts, "distance(a, b)" between their middles, "x(lid)", "y(lid)", "z(lid)", "went(lid)" for how far it got from where it started, "speed(lid)", "tilt(lid)", "heading(lid)" or "spin(lid)".
     Of the circuit: as in atlas_simulate, any net, pin, "V(a, b)", "I(R1)" or "P(R1)". Of other runs: the names of their lines. Lengths are in mm.
     run: its number from atlas_runs; 0 is the last one. compare: other runs to put beside it, to see what a change did; it also says what differs between their designs.
     at: moments such as [3.0] to give the value at. between: [2.9, 3.1] looks only at that stretch and draws it large. level: says when it passes this value. of_faults: the numbers are of runs that atlas_faults made. of_test: the name of a code test, whose own last runs are meant. of_trial: one of the runs that atlas_trials did last, by its number, if it failed or is 0.
@@ -726,6 +727,36 @@ def atlas_measured(file: str = "", name: str = "", time: str = "", every: float 
         m = measured.lay(r.line(compare), line, align, level, rising, offset, scale, sheet.holds)
         said = [f"{line.name} of {sheet.name} against run {r.facts['run']}, {runs.called(r.facts)}:", *measured.words(m)]
     render_png(draw(measured.graph(m), d.data["name"]), out, width=1400)
+    return [Image(path=str(out)), "\n".join([*said, f"Picture: {out}"])]
+
+
+@tool
+def atlas_reality(what: str = "", value: str = "", error: str = "", take: str | float = "end", recording: str = "", columns: list[str] = [], align: str | float = "best", scale: float = 1, offset: float = 0, movement: str = "", name: str = "", remove: str = "") -> list:
+    """Real versus predicted: whether what the real robot did lies inside the spread of the runs that atlas_trials made of the same movement, how wide that spread is, and if it lies outside, which unknown values best explain it and what to measure to tell them apart. With nothing it compares all that was given before.
+    what: what was measured, as in atlas_read: "went(base)" for how far the part got from where it started, "path(base)" for its path seen from above, "speed(base)", "heading(base)", "V(BT1)", "I(BT1)" or "charge(BT1)".
+    A number measured by hand: value, such as "81.2 cm", and error, how far it can be off either way, such as "5 mm". Ask the person for both, never guess. take: "end", "change" from start to end, "highest", "lowest", "average", or a moment in seconds. Or write what as in a goal: "end('went(base)') - at(1.2, 'went(base)')".
+    A recording: a file, or the name of one loaded with atlas_measured, which also says how to read a file that leaves something open. columns: which one, or the x and the y of a path. align: "best" moves each run in time to where it fits best, "as it is", or seconds. scale and offset: what the instrument is known to be out by. error: how far it can be off as a whole.
+    movement: a kept one, if it wasn't the last one tried. name: what to call this result. remove: forget the result with this name.
+    Give each drive as a result of its own; several of the same movement narrow the ranges together. The answer ends with the commands that narrow them. Nothing is changed: ask the person first, then give them all to one atlas_apply, so that one undo takes them back. Afterwards run atlas_trials again, and test it with a new drive, because the old one agrees by itself.
+    Pass on how many runs it rests on, how wide the range is, and every explanation that fits, not only the first. If nothing explains it, say so. Some runs may have to be simulated again to read something new from them, so use atlas_start for that."""
+    from atlas.draw.display import render_png
+    from atlas.draw.spread import draw
+    d = design()
+    if remove:
+        reality.forget(here(), remove)
+    with _working("how the real robot compares"):
+        if what or value or recording:
+            if recording and (ROOT / recording).is_file():
+                recording = measured.load(here(), ROOT / recording).name
+            reality.give(here(), d, what, value, error, take, recording, columns, align, scale, offset, movement, name)
+        r = reality.compare(here(), d, make=True)
+    said = reality.words(r)
+    if r["narrow"]:
+        said.append("To narrow them, once the person agrees: " + json.dumps(reality.commands(r), ensure_ascii=False) if AUTHOR != "you" else "The Will it work? panel on the Simulation tab narrows them with one button, and Undo takes it back.")
+    if not r["results"]:
+        return ["\n".join(said)]
+    out = _picture()
+    render_png(draw(r["results"], d.data["name"]), out, width=1400)
     return [Image(path=str(out)), "\n".join([*said, f"Picture: {out}"])]
 
 

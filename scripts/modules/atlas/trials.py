@@ -5,6 +5,7 @@ import ast
 import copy
 import functools
 import hashlib
+import io
 import json
 import math
 import os
@@ -21,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import goals, runs
+from . import goals, jobs, runs
 from .code_tests import upsets
 from .doc import CommandError, Design, command, numbers, real
 from .elec import analyses, programs
@@ -39,6 +40,7 @@ HOME = "trials"         # under .atlas, a folder for each set of runs, so that t
 SETS = 6                # the newest ones that are kept
 ALIKE = 8               # more joints than this with the same reason are told in one line
 FILMS = 12              # how many of the runs that failed can be watched without working them out again
+LARGEST = 6             # how many things that move by themselves have their lines kept from every run
 MOST = 5000
 ROOM = 1.5               # GB that a run with a circuit and a program needs, about
 RULES = 1               # goes up when the same runs would be judged another way
@@ -399,6 +401,7 @@ def one(folder, n: int, keep: bool = False) -> dict:
         ask = {**s["ask"], "show": []}
         motion.save(where, d.data, result, ask)
         row |= judged(where, s, result, d.params)
+        _keep_lines(folder, n, runs.reader(where, 1), [*measurable(d.data, result), *_also(folder)])
         if row["ok"] and n and not keep:
             shutil.rmtree(where, ignore_errors=True)
     except CommandError as e:
@@ -461,14 +464,101 @@ def _since(reader, expect: str, params: dict, end: float) -> float:
     return end
 
 
+# ---- the lines of every run, for laying what was measured over them. Its film is too large to keep.
+
+def measurable(data: dict, result: dict) -> list[str]:
+    """What people measure first: the way and speed of the largest part of everything that moves by itself, and what its batteries give."""
+    from .mech.model import Model
+    comps, tied = Model.of(Design.from_data(data)).components, {}
+
+    def top(c):
+        while tied.get(c, c) != c:
+            c = tied[c]
+        return c
+    for j in data["assembly"]["joints"].values():
+        a, b = (str(j.get(e, "")).partition(".")[0] for e in "ab")
+        if a in comps and b in comps:
+            tied[top(a)] = top(b)
+    alone = {}
+    for c in result.get("frames") or {}:
+        if c in comps:
+            alone.setdefault(top(c), []).append(c)
+    size = lambda c: comps[c].built.solid.volume
+    large = sorted((max(them, key=size) for them in alone.values()), key=size, reverse=True)[:LARGEST]
+    cells = (result.get("signals") or {}).get("charge", {})
+    return [*(f"{q}({c})" for c in large for q in runs.MOVES), *(f"{q}({ref})" for ref in cells for q in ("charge", "V", "I"))]
+
+
+def _also(folder) -> list[str]:
+    try:
+        return json.loads((Path(folder) / "also.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _keep_lines(folder, n: int, reader, names: list[str]):
+    about, arrays = [], {}
+    for name in dict.fromkeys(names):
+        try:
+            q = reader.line(name)
+            x, y = q.curve()
+        except CommandError as e:
+            about.append([name, None, str(e)])
+            continue
+        arrays |= {f"x{len(about)}": x.astype(np.float32), f"y{len(about)}": np.asarray(y, np.float32)}
+        about.append([name, q.unit, ""])
+    body = io.BytesIO()
+    np.savez_compressed(body, about=np.frombuffer(json.dumps(about).encode(), np.uint8), **arrays)
+    where = Path(folder) / "lines"
+    where.mkdir(parents=True, exist_ok=True)
+    runs._write(where / f"{n:05d}.npz", body.getvalue())
+
+
+@functools.lru_cache(2000)
+def _lines(path: str, stamp: int) -> dict[str, runs.Line | str]:
+    with np.load(path, allow_pickle=False) as z:
+        return {name: wrong or runs.Line(name, unit, z[f"x{i}"], z[f"y{i}"]) for i, (name, unit, wrong) in enumerate(json.loads(bytes(z["about"])))}
+
+
+def lines(folder, n: int) -> dict[str, runs.Line | str]:
+    """What was kept of a run: each quantity as a line, or why it can't be read."""
+    f = Path(folder) / "lines" / f"{n:05d}.npz"
+    try:
+        return _lines(str(f), f.stat().st_mtime_ns)
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def unread(folder, names: list[str]) -> list[int]:
+    """The runs of which these quantities weren't kept."""
+    return [r["n"] for r in rows(folder) if "refused" not in r and not set(names) <= set(lines(folder, r["n"]))]
+
+
+def reread(folder, names: list[str], processes: int | None = None, python: str | None = None):
+    """Work out these quantities for every run. The runs come out as they did, so only those whose film is gone are simulated again."""
+    folder = Path(folder)
+    if left := unread(folder, names):
+        runs._write(folder / "also.json", json.dumps(list(dict.fromkeys([*_also(folder), *names]))).encode())
+        _share_out(folder, left, lambda n, fine: jobs.doing(f"{len(unread(folder, names))} runs left to read again"), processes, python, reading=True)
+        if left := unread(folder, names):
+            raise CommandError(f"{len(left)} of the runs couldn't be done again; try them again with atlas_trials")
+
+
+def _read_again(folder, n: int):
+    where = _film(folder, n)
+    if not where.is_dir():
+        return one(folder, n)
+    _keep_lines(folder, n, runs.reader(where, 1), [*lines(folder, n), *_also(folder)])
+
+
 # ---- running them
 
 class _Worker(threading.Thread):
     """Works runs out one after another in a program of its own, so that what one has built serves the next. If it dies, that run is lost and another program goes on."""
 
-    def __init__(self, folder: Path, todo: queue.SimpleQueue, done, python: str, stop: threading.Event):
+    def __init__(self, folder: Path, todo: queue.SimpleQueue, done, python: str, stop: threading.Event, reading: bool = False):
         super().__init__(daemon=True)
-        self.folder, self.todo, self.done, self.python, self.stopped, self.p = folder, todo, done, python, stop, None
+        self.folder, self.todo, self.done, self.python, self.stopped, self.reading, self.p = folder, todo, done, python, stop, reading, None
 
     def run(self):
         while not self.stopped.is_set():
@@ -488,7 +578,7 @@ class _Worker(threading.Thread):
             self.log = open(self.folder / f"worker_{self.ident}.txt", "w+", encoding="utf-8", errors="replace")
             self.p = subprocess.Popen([self.python, "-m", "atlas.trials", str(self.folder)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
-            self.p.stdin.write(f"{n}\n")
+            self.p.stdin.write(f"{n}{' again' * self.reading}\n")
             self.p.stdin.flush()
             while line := self.p.stdout.readline():
                 if line.strip() == f"done {n}":
@@ -499,7 +589,7 @@ class _Worker(threading.Thread):
         self.log.seek(0)
         last = (self.log.read().strip().splitlines() or [""])[-1]
         self.close()
-        if not self.stopped.is_set():
+        if not self.stopped.is_set() and not self.reading:
             runs._write(self.folder / "rows" / f"{n:05d}.json", json.dumps({"n": n, "values": {}, "refused": f"the simulation stopped by itself. {last}", "died": True}).encode())
         return False
 
@@ -525,24 +615,36 @@ def run(root, design, ask: dict, count: int = 50, expect=(), only_goals=False, m
     runs._write(folder / "aim.json", json.dumps({"count": count}).encode())
     _forget_old(root)
     have = {r["n"] for r in rows(folder) if not r.get("died")}
-    todo = queue.SimpleQueue()
     left = [n for n in range(count + 1) if n not in have]
-    for n in left:
-        todo.put(n)
     if left and motion.wanted(design.data) and ask.get("circuit", True):
         for ref in programs.runnable(Circuit(design.data)):       # once, so that the runs don't all compile the same program
             programs.build(Circuit(design.data), ref)
-    stop, wrong = threading.Event(), []
+    wrong = []
 
     def done(n, fine):
+        _tidy(folder)
         if n == 0 and (r := row(folder, 0)) and "refused" in r:
             wrong.append(r["refused"])
-            stop.set()
-        _tidy(folder)
+        return not wrong
+    _share_out(folder, left, done, processes, python)
+    if wrong or "refused" in (first := row(folder, 0) or {}):
+        shutil.rmtree(folder, ignore_errors=True)
+        raise CommandError(wrong[0] if wrong else first["refused"])
+    return {**s, "folder": str(folder)}
 
+
+def _share_out(folder: Path, left: list[int], done, processes: int | None, python: str | None, reading: bool = False):
+    """Do these runs, a few at a time. done(n, fine) is called after each, and stops it all by returning False."""
     import psutil
+    stop, todo = threading.Event(), queue.SimpleQueue()
+    for n in left:
+        todo.put(n)
+
+    def after(n, fine):
+        if done(n, fine) is False:
+            stop.set()
     fit = int(psutil.virtual_memory().available / 2 ** 30 / ROOM)
-    team = [_Worker(folder, todo, done, python or sys.executable, stop) for _ in range(min(processes or max(1, min(4, (os.cpu_count() or 4) // 3, fit)), len(left)))]
+    team = [_Worker(folder, todo, after, python or sys.executable, stop, reading) for _ in range(min(processes or max(1, min(4, (os.cpu_count() or 4) // 3, fit)), len(left)))]
     for w in team:
         w.start()
     try:
@@ -556,10 +658,6 @@ def run(root, design, ask: dict, count: int = 50, expect=(), only_goals=False, m
         stop.set()
         for w in team:
             w.join(10)
-    if wrong or "refused" in (first := row(folder, 0) or {}):
-        shutil.rmtree(folder, ignore_errors=True)
-        raise CommandError(wrong[0] if wrong else first["refused"])
-    return {**s, "folder": str(folder)}
 
 
 _tidying = threading.Lock()
@@ -831,12 +929,13 @@ def show(root, data: dict, r: dict, n: int, make: bool = False) -> bool:
 def main():
     folder = sys.argv[1]
     for line in sys.stdin:
-        n = int(line)
+        n, again = int(line.split()[0]), "again" in line
         try:
-            one(folder, n)
+            _read_again(folder, n) if again else one(folder, n)
         except Exception as e:
             traceback.print_exc()
-            runs._write(Path(folder) / "rows" / f"{n:05d}.json", json.dumps({"n": n, "values": {}, "refused": f"something in Atlas went wrong: {e}", "died": True}).encode())
+            if not again:
+                runs._write(Path(folder) / "rows" / f"{n:05d}.json", json.dumps({"n": n, "values": {}, "refused": f"something in Atlas went wrong: {e}", "died": True}).encode())
         print(f"done {n}", flush=True)
 
 
