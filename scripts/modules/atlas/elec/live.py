@@ -31,6 +31,7 @@ WAKE = .065             # s from power to the first instruction
 BOOTLOADER = 1.0        # s that an Uno waits for a new program after its reset button
 SERIAL = "serial"       # what comes after a board's name to send it something
 PROBE = 1e10            # ohm, too much to matter to any circuit here
+NEAR = 2e-4             # of a step. ngspice runs past a stop that is less than 1.42e-4 of one after the last (measured from 0.5 µs to 1 ms steps)
 
 
 @dataclass
@@ -190,6 +191,8 @@ class Pipe:
         if exe is None:
             raise CommandError("ngspice isn't installed. Put it in atlas_deps/ngspice, or set ATLAS_NGSPICE to ngspice_con.exe.")
         self.net, self.step, self.seconds, self.now, self.waiting, self.begun = net, step, seconds, 0.0, {}, False
+        self.at = 0.0           # where ngspice itself is, which can be up to `near` from now
+        self.near = max(NEAR * step, 1e-12)
         self.folder = tempfile.TemporaryDirectory(prefix="atlas_spice_", ignore_cleanup_errors=True)
         t = Path(self.folder.name)
         addons = [f"codemodel ../lib/ngspice/{m}.cm" for m in (("spice2poly", "analog") if net.maker else ()) + (("digital",) if net.digital else ())]
@@ -236,8 +239,9 @@ class Pipe:
         t = min(t, self.seconds)
         lines = [f"alter {source} dc = {_n(v)}" for source, v in self.waiting.items()]
         self.waiting = {}
-        if t > self.now + 1e-12:
-            lines += ["delete all", *([f"stop when time = {t:.13g}"] if t < self.seconds else []), *(f"stop when {self.net.levels[k]} {way} {mark:g}" for k, (way, mark) in until.items()), "resume" if self.begun else f"tran {_n(self.step)} {_n(self.seconds)} 0 {_n(self.step)}{' uic' if self.net.start == 'off' else ''}"]
+        if t > self.at + self.near or not self.begun and t > 1e-12:
+            # It also misses a stop right beside an edge of one of the circuit's own sources. The second one catches it at its next point.
+            lines += ["delete all", *([f"stop when time = {t:.13g}", f"stop when time > {t:.13g}"] if t < self.seconds else []), *(f"stop when {self.net.levels[k]} {way} {mark:g}" for k, (way, mark) in until.items()), "resume" if self.begun else f"tran {_n(self.step)} {_n(self.seconds)} 0 {_n(self.step)}{' uic' if self.net.start == 'off' else ''}"]
             self.begun = True
         said = self._ask(*lines, *self.prints)
         if bad := next((s for s in said if re.search(r"aborted|timestep too small|singular|no convergence|too many iterations", s, re.I)), None):
@@ -246,8 +250,11 @@ class Pipe:
         if len(got) != len(self.net.watched):
             raise Stuck(next((s.strip() for s in said if re.search("error|unknown|no such", s, re.I)), "it gave no answer"))
         seen = {name: v * by for (name, (_, by)), v in zip(self.net.watched.items(), got)}
+        self.at = seen["time"]
+        if self.at > t + self.step + 1e-9:
+            raise Stuck(f"it went on to {fmt(self.at, 's')} instead of stopping at {fmt(t, 's')}")
         if t > self.now:
-            self.now = t if seen["time"] > t - 1e-9 else max(seen["time"], self.now)
+            self.now = t if abs(self.at - t) < max(self.near, 1e-9) else max(self.at, self.now)
         return seen
 
     def result(self) -> dict[str, np.ndarray]:

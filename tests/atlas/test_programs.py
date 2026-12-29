@@ -8,7 +8,7 @@ import time
 from test_solve import build, supply, sym, wire
 
 from atlas.doc import COMMANDS, CommandError
-from atlas.elec import mcu, programs, spice
+from atlas.elec import live, mcu, programs, spice
 from atlas.elec.circuit import Circuit
 from atlas.elec.firmware import pins_file
 from atlas.rules import check
@@ -136,6 +136,34 @@ def test_timers_make_the_signals_the_datasheet_says():
     for pin, high, period in (("D3", 128 * 64 * tick, 510 * 64 * tick), ("D5", 65 * 64 * tick, 256 * 64 * tick), ("D6", 201 * 64 * tick, 256 * 64 * tick), ("D11", 2 * 64 * tick, 510 * 64 * tick), ("D9", 1234e-6, .02), ("D8", 5e-4, 1e-3)):
         for got, want in zip(shape(pin, 3), (high, period)):
             assert abs(got - want) < 9e-6, (pin, got, want)
+
+
+def test_the_circuit_stops_where_it_is_told_to():
+    """ngspice runs on to the end when it is told to stop right after its last stop, or right beside an edge of a source."""
+    d, step = build(sym("BATTERY_9V", "BT1"), sym("R", "R1", ohms=1000), sym("C", "C1", farads=1e-6), wire("BT1.+", "R1.1"), wire("R1.2", "C1.1"), wire("C1.2", "BT1.-")), 1e-5
+    ckt, seconds = Circuit(d.data), 2000 * 1e-5
+    for drive, most in ((None, 3e-4 * step), ({"BT1": {"wave": "square", "hz": 1000, "low": 0, "high": 9}}, .11 * step)):
+        x = live.Live(ckt, {}, seconds, drive=drive, step=step)
+        try:
+            for n in range(1, 19):
+                off = (1e-6, 1e-5, 1e-4, 1.36e-4, 1.5e-4, 1e-3)[n % 6] * step
+                for t in (n * 1e-3 + off, n * 1e-3 + 2 * off):
+                    assert abs(x.to(t)["time"] - t) < most and abs(x.t - t) < most, (drive, t, x.t)
+            assert abs(x.to(seconds)["time"] - seconds) < 1e-9
+        finally:
+            x.close()
+    x = live.Live(ckt, {}, seconds, step=step)
+    try:
+        ask = x.pipe._ask
+        x.pipe._ask = lambda *lines: ask(*(q for q in lines if not q.startswith("stop")))
+        try:
+            x.to(1e-3)
+        except live.Stuck as e:
+            assert "instead of stopping at 1 ms" in str(e), e
+        else:
+            raise AssertionError("a circuit that ran past its stop was believed")
+    finally:
+        x.close()
 
 
 def test_the_i2c_bus_the_adc_and_interrupts():
