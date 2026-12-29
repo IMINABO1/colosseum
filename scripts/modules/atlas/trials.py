@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import goals, jobs, runs
+from . import bound, goals, jobs, runs
 from .code_tests import upsets
 from .doc import CommandError, Design, command, numbers, real
 from .elec import analyses, programs
@@ -576,7 +576,7 @@ class _Worker(threading.Thread):
         if self.p is None:
             env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8", "OPENBLAS_NUM_THREADS": "2"}
             self.log = open(self.folder / f"worker_{self.ident}.txt", "w+", encoding="utf-8", errors="replace")
-            self.p = subprocess.Popen([self.python, "-m", "atlas.trials", str(self.folder)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.p = bound.to_me(subprocess.Popen([self.python, "-m", "atlas.trials", str(self.folder)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
         try:
             self.p.stdin.write(f"{n}{' again' * self.reading}\n")
             self.p.stdin.flush()

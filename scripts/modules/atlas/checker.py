@@ -9,7 +9,7 @@ import traceback
 from dataclasses import asdict
 from pathlib import Path
 
-from . import alerts
+from . import alerts, bound
 from .doc import Design
 from .rules import Context, Finding, Report, check
 
@@ -50,7 +50,7 @@ class Checker:
 
 def _start(python: str) -> subprocess.Popen:
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8"}
-    return subprocess.Popen([python, "-m", "atlas.checker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return bound.to_me(subprocess.Popen([python, "-m", "atlas.checker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
 
 
 def answers(data: dict, root=None, watch=False):

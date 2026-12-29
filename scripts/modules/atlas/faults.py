@@ -10,7 +10,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import goals, runs
+from . import bound, goals, runs
 from .doc import CommandError, Design, get, real
 from .elec import cells, programs, spice
 from .elec.circuit import Circuit
@@ -176,11 +176,16 @@ def simulate(root: str, data: dict, kind: str, ask: dict, jam: dict) -> dict:
 def aside(module: str, job: dict, python: str) -> dict:
     """Run a module of Atlas in a program of its own. It reads the job, and its last line is the answer."""
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8", "OPENBLAS_NUM_THREADS": "2"}
-    done = subprocess.run([python, "-m", module], input=json.dumps(job), capture_output=True, env=env, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    with bound.to_me(subprocess.Popen([python, "-m", module], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))) as p:
+        try:
+            out, wrong = p.communicate(json.dumps(job))
+        except BaseException:
+            p.kill()
+            raise
     try:
-        return json.loads(done.stdout.splitlines()[-1])
+        return json.loads(out.splitlines()[-1])
     except (IndexError, ValueError):
-        return {"refused": f"the simulation stopped by itself. {(done.stderr.strip().splitlines() or [''])[-1]}"}
+        return {"refused": f"the simulation stopped by itself. {(wrong.strip().splitlines() or [''])[-1]}"}
 
 
 def test(root, data: dict, params: dict, ask: dict, faults: list[dict] | None = None, movement: bool = False, kinds=KINDS, expect=(), most: int = 24, processes: int | None = None, python: str | None = None) -> dict:

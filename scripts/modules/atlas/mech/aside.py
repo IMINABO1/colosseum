@@ -8,14 +8,15 @@ import sys
 import traceback
 from pathlib import Path
 
+from .. import bound
 from ..doc import CommandError, Design
 from . import motion
 
 
 def start(python: str) -> subprocess.Popen:
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2]), "PYTHONIOENCODING": "utf-8"}
-    return subprocess.Popen([python, "-m", "atlas.mech.aside"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, encoding="utf-8", errors="replace",
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return bound.to_me(subprocess.Popen([python, "-m", "atlas.mech.aside"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, encoding="utf-8", errors="replace",
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
 
 
 def run(process: subprocess.Popen, root, data: dict, tell, **ask) -> bool:

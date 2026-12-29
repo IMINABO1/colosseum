@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, bench, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reality, reuse, robot, runs, second, takeover, trials
+from atlas import advise, alerts, bench, bound, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reality, reuse, robot, runs, second, takeover, trials
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -1212,4 +1212,6 @@ def atlas_name_version(version: int, name: str) -> str:
 
 
 if __name__ == "__main__":
+    if app := os.environ.get("ATLAS_APP"):
+        bound.end_with(int(app))
     mcp.run()

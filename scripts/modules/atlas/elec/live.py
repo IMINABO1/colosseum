@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import bound
 from ..doc import CommandError, real
 from . import esp, mcu, programs
 from .circuit import Circuit
@@ -209,6 +210,7 @@ class Pipe:
         args = [str(exe), "-n", *(["-D", "ngbehavior=ltpsa"] if net.maker else []), "-p"]
         self.process = subprocess.Popen(args, cwd=t, env={**os.environ, "SPICE_SCRIPTS": str(t)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        bound.to_me(self.process)
         RUNNING.add(self.process)
         net.add("B", "clock", "0", "V=time")
         net.watch("time", "clock")

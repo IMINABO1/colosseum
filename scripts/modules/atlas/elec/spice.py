@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import runs
+from .. import bound, runs
 from ..doc import CommandError, Design, command, get, real
 from . import cells
 from .circuit import Circuit
@@ -697,6 +697,7 @@ def _run(net: Netlist, analysis: str, done, limit: float) -> dict[str, np.ndarra
             args = [str(exe), "-n", *(["-D", "ngbehavior=ltpsa"] if net.maker else []), "-b", "-r", "c.raw", "c.cir"]
             with subprocess.Popen(args, cwd=t, env={**os.environ, "SPICE_SCRIPTS": t}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as r:
+                bound.to_me(r)
                 RUNNING.add(r)
                 try:
                     said = r.communicate(timeout=max(end - time.monotonic(), 1))[0].decode("utf-8", "replace")

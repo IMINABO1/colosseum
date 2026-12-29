@@ -18,6 +18,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
+from .. import bound
 from ..doc import CommandError
 from ..onboard.uncovered import uncovered
 from .library import DEVICES, fmt, in_words
@@ -156,29 +157,6 @@ def _plain_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.upper() in KEPT}
 
 
-def _bound(process):
-    """Have Windows end the program, and all it started, when Atlas itself ends or lets go of this."""
-    if os.name != "nt":
-        return None
-    import ctypes
-    from ctypes import wintypes
-
-    class Basic(ctypes.Structure):
-        _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("flags", wintypes.DWORD), ("c", ctypes.c_size_t), ("d", ctypes.c_size_t), ("e", wintypes.DWORD), ("f", ctypes.c_size_t), ("g", wintypes.DWORD), ("h", wintypes.DWORD)]
-
-    class Extended(ctypes.Structure):
-        _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("more", ctypes.c_size_t * 4)]
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    k.CreateJobObjectW.restype, k.CreateJobObjectW.argtypes = wintypes.HANDLE, [ctypes.c_void_p, wintypes.LPCWSTR]
-    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    k.AssignProcessToJobObject.argtypes, k.CloseHandle.argtypes = [wintypes.HANDLE, wintypes.HANDLE], [wintypes.HANDLE]
-    job, limits = k.CreateJobObjectW(None, None), Extended()
-    limits.basic.flags = 0x2000        # end them all when the last hold on the job is gone
-    k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
-    k.AssignProcessToJobObject(job, int(process._handle))
-    return lambda: k.CloseHandle(job)
-
-
 class Gone(Exception):
     """The program's process has ended by itself."""
 
@@ -194,7 +172,7 @@ class Process:
         env = {**_plain_env(), **{k: os.environ[k] for k in passed if k in os.environ}, "PYTHONHASHSEED": "0", "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         self.process = subprocess.Popen([exe, "-u", str(HERE / "run.py")], cwd=there, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
                                         **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}))
-        self.free = _bound(self.process)
+        self.free = bound.alone(self.process)
         RUNNING.add(self.process)
         self.heard, self.spot = queue.SimpleQueue(), ""
         threading.Thread(target=self._listen, daemon=True).start()

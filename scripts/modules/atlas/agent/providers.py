@@ -36,7 +36,7 @@ def python_exe() -> str:
 def atlas_server(project_root: Path) -> dict:
     modules = Path(__file__).resolve().parents[2]
     return {"command": python_exe(), "args": ["-m", "atlas.agent.server"],
-            "env": {"ATLAS_PROJECT": str(project_root), "PYTHONPATH": str(modules), "PYTHONIOENCODING": "utf-8", "ATLAS_AGENT": "assistant"}}
+            "env": {"ATLAS_PROJECT": str(project_root), "PYTHONPATH": str(modules), "PYTHONIOENCODING": "utf-8", "ATLAS_AGENT": "assistant", "ATLAS_APP": str(os.getpid())}}
 
 
 def _first(paths) -> str | None:
