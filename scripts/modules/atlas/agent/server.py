@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, bench, bound, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reality, reuse, robot, runs, second, takeover, trials
+from atlas import advise, alerts, bench, bound, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reality, release, reuse, robot, runs, second, takeover, trials, units
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -1211,6 +1211,35 @@ def atlas_name_version(version: int, name: str) -> str:
     """Name a version the person will want to find again, such as "bridge lifts", when they ask or when something finally works. An empty name takes it away."""
     design().rename(version, name)
     return f"Version {version} is now called {name}." if name.strip() else f"Version {version} has no name now."
+
+
+@tool
+def atlas_release(do: str = "review", name: str = "", why: str = "", other: str = "", version: int = 0, run: bool = False) -> str:
+    """Releases: one version, checked as a whole and packed with its files, programs, tools and proof in releases/NAME, which never changes.
+    do: review says which checks are open, and never changes anything; make releases a version once the person asks for it, and needs name (such as A) and why; list says how each release stands; compare says what changed from release name to release other; verify checks that release name is still what was released and that its own evidence gives the same answers; units says how what was built stands, or only the serial number in name.
+    version: which one to review or make, 0 for the design as it is now. run: first simulate and test again whatever is out of date, which can take minutes, so use atlas_start.
+    Something never checked, or checked on an older version, is as open as what fails. Never accept a finding, weaken a rule or remove a goal to get a release through. Only the person approves one, under Releases on the History tab."""
+    if do in ("review", "make"):
+        if do == "make" and drafts.current(ROOT):
+            raise CommandError("this is a scratch copy, and only the real design is released. Bring the change over or leave the copy first")
+        d = Design(here())
+        if run:
+            with _working("what the release rests on"):
+                release.refresh(d)
+        if do == "review":
+            return "\n".join(release.in_words(release.review(release.frozen(d, version))))
+        to = release.make(d, name, why, "the assistant" if AUTHOR != "you" else AUTHOR, version)
+        return f"Released as {to}. It waits for approval: the person reads release.md in it and approves it under Releases on the History tab."
+    if do == "list":
+        return "\n".join(map(release.told, release.standing(ROOT))) or "There are no releases yet."
+    if do == "compare":
+        return "\n".join(release.compared(ROOT, name, other))
+    if do == "verify":
+        to = release.pick(ROOT, name)
+        return "\n".join(release.verify(to) or release.judged_again(to)) or "Every file is as it was released, and every check comes out the same."
+    if do == "units":
+        return "\n".join(line for s in ([name] if name else units.every(ROOT)) for line in units.in_words(units.standing(ROOT, s))) or "No unit is written down yet."
+    raise CommandError("do is review, make, list, compare, verify or units")
 
 
 if __name__ == "__main__":

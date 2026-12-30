@@ -175,6 +175,9 @@ def assembly_files(design, folder: Path) -> list[Path]:
     keys = ("mpn", "manufacturer", "supplier", "unit_price", "currency", "price_date", "price_source")
     bom = [[_plain(row["value"]), ",".join(sorted(row["refs"], key=_by_number)), row["footprint"], row.get("order_number", ""), len(row["refs"]), *(row.get(k, "") for k in keys)]
            for row in sorted(rows, key=lambda row: min(map(_by_number, row["refs"])))]
+    if any("instead" in row for row in rows):
+        other = {min(row["refs"], key=_by_number): " or ".join(f"{x['manufacturer']} {x['mpn']}".strip() for x in row.get("instead", [])) for row in rows}
+        head, bom = [*head, "Approved Alternates"], [[*line, other[line[1].partition(",")[0]]] for line in bom]
     out = []
     for name, table in (("board-cpl.csv", [["Designator", "Mid X", "Mid Y", "Layer", "Rotation"], *spots]), ("board-bom.csv", [head, *bom])):
         out.append(folder / name)
@@ -311,10 +314,15 @@ def _publish(staged: Path, before: Path, names: list[str], folder: Path):
         raise CommandError(f"{name} couldn't be written ({e.strerror}), so the files of the last export were left as they were. Close it in other programs and export again") from None
 
 
+def written(design, folder: Path) -> list[Path]:
+    """Every file it takes to make the design, written into an empty folder."""
+    from . import harness
+    return [p for make in (step, gerber, etching_sheet, assembly_files, parts_list, harness.files, pins_files, programs, chip_files, drawings) for p in make(design, folder)]
+
+
 def everything(design, draft: bool = False) -> list[Path]:
     """Writes every file, and removes the ones an earlier export wrote that this design no longer has. If one can't be made, the last export stays whole.
     A board with open errors is only written as a draft, which goes into a folder of its own."""
-    from . import harness
     if not draft:
         _fit_to_make(design)
     folder, work = design.root / ("export-draft" if draft else "export"), design.root / ".atlas"
@@ -324,7 +332,7 @@ def everything(design, draft: bool = False) -> list[Path]:
     with tempfile.TemporaryDirectory(dir=work, prefix="export-", ignore_cleanup_errors=True) as t:
         new, before = Path(t, "new"), Path(t, "before")
         new.mkdir()
-        made = [*step(design, new), *gerber(design, new), *etching_sheet(design, new), *assembly_files(design, new), *parts_list(design, new), *harness.files(design, new), *pins_files(design, new), *programs(design, new), *chip_files(design, new), *drawings(design, new)]
+        made = written(design, new)
         names = [p.relative_to(new).as_posix() for p in made]
         _publish(new, before, names, folder)
     out = [*(folder / name for name in names), *packages]

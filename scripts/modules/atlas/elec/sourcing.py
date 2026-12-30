@@ -1,6 +1,7 @@
 """What to order for a board and what it costs. Atlas can't look anything up, so every number here was given to it, with where and when it was read."""
 from __future__ import annotations
 
+import json
 import re
 from datetime import date
 
@@ -80,6 +81,51 @@ def _price(amount, currency, day, source) -> dict:
     return {"unit_price": real(amount, "unit_price", least=0), "currency": str(currency).upper(), "price_date": read.isoformat(), "price_source": str(source).strip()}
 
 
+@command
+def approve_alternate(d: Design, refs: str | list, mpn: str, manufacturer: str = "", why: str = "", remove: bool = False):
+    """Say that another maker's part may be soldered in place of the one to order, for one symbol or several that are the same. Only when the person decides so.
+    mpn: the maker's part number of the other part. why: what was compared, such as "same value, rating and footprint in both datasheets". remove=True takes the approval back.
+    It ends by itself when the part's value or footprint changes."""
+    from .circuit import Circuit
+    refs, mpn = [refs] if isinstance(refs, str) else list(refs), mpn.strip()
+    if not refs or not mpn:
+        raise CommandError("name the parts, and the maker's part number of the other one")
+    if not remove and not why.strip():
+        raise CommandError("say why it may go there instead, for whoever builds it later")
+    for r in refs:
+        get(d.data["circuit"]["symbols"], r, "symbol")
+    ckt = Circuit(d.data)
+    if len({_is(ckt, r) for r in refs}) > 1:
+        raise CommandError(f"{in_words(refs)} aren't the same part, so approve the other one a kind at a time")
+    for r in refs:
+        its = kept(ckt, r)
+        if not remove and its.get("mpn", "").casefold() == mpn.casefold():
+            raise CommandError(f"{mpn} is what {r} is ordered as already")
+        other = [x for x in its.get("alternates", []) if x["mpn"].casefold() != mpn.casefold()]
+        if remove and len(other) == len(its.get("alternates", [])):
+            raise CommandError(f"{mpn} isn't approved for {r}")
+        if not remove:
+            other.append({"mpn": mpn, "manufacturer": manufacturer.strip(), "why": why.strip()})
+        new = {**{k: v for k, v in its.items() if k != "alternates"}, **({"alternates": other} if other else {})}
+        s = d.data["circuit"]["symbols"][r]
+        s.pop("sourcing", None)
+        if new:
+            s["sourcing"] = {**new, "is": _is(ckt, r)}
+
+
+def kept(ckt, ref: str) -> dict:
+    """What was said about buying a part, without what was said about what it used to be."""
+    its = ckt.symbols[ref].get("sourcing", {})
+    if any(k in its for k in (*TEXTS, *PRICE, "alternates")) and its.get("is") != _is(ckt, ref):
+        its = {k: v for k, v in its.items() if k == "fitted"}
+    return {k: v for k, v in its.items() if k != "is"}
+
+
+def instead(ckt, ref: str) -> list[dict]:
+    """The other parts that may be soldered in a place."""
+    return kept(ckt, ref).get("alternates", [])
+
+
 def lines(board) -> list[dict]:
     """One line for each different part to buy, with the places it goes. An order number set for what a part used to be is left out."""
     ckt, out = board.ckt, {}
@@ -91,7 +137,8 @@ def lines(board) -> list[dict]:
         what = _is(ckt, ref)
         changed = any(k in its for k in (*TEXTS, *PRICE)) and its["is"] != what
         its = {} if changed else {k: v for k, v in its.items() if k in (*TEXTS, *PRICE)}
-        row = out.setdefault((what, changed, *its.items()), {"refs": [], "value": value_text(dev, s) or dev.title, "title": dev.title, "footprint": board.footprint_name(ref), "changed": changed, **its})
+        other = instead(ckt, ref)
+        row = out.setdefault((what, changed, *its.items(), json.dumps(other)), {"refs": [], "value": value_text(dev, s) or dev.title, "title": dev.title, "footprint": board.footprint_name(ref), "changed": changed, **({"instead": other} if other else {}), **its})
         row["refs"].append(ref)
     return list(out.values())
 

@@ -17,7 +17,7 @@ from ..elec.library import fmt, parse_value
 from ..mech import motion as mechanics
 from ..mech.commands import _members
 from ..pad import COLORS
-from . import allow, chat, edit3d, forms, groups, history, loom, motion, notes, pad, scene
+from . import allow, chat, edit3d, forms, groups, history, loom, motion, notes, pad, release, scene
 from .edit3d import num
 from .state import S, VIEW_OF, example, home, redraw, settings, view_of
 
@@ -558,6 +558,13 @@ class HistoryPanel(Side):
         history.draw(self.layout, context, paragraphs)
 
 
+class ReleasePanel(Side):
+    bl_label, bl_category, bl_order, bl_options = "Releases", history.TAB, -1, {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        release.draw(self.layout, context, paragraphs)
+
+
 class ATLAS_PT_problems(bpy.types.Panel):
     bl_idname, bl_label = "ATLAS_PT_problems", "Checks"
     bl_space_type, bl_region_type, bl_options, bl_ui_units_x = "TOPBAR", "HEADER", {"INSTANCED"}, 22
@@ -570,7 +577,7 @@ def _pair(cls, idname):
     out = []
     for space in ("VIEW_3D", "NODE_EDITOR"):
         out.append(type(f"ATLAS_PT_{idname}_{space.lower()}", (cls, bpy.types.Panel), {"bl_idname": f"ATLAS_PT_{idname}_{space.lower()}", "bl_space_type": space, "bl_label": cls.bl_label,
-                                                                                    "bl_category": cls.bl_category, "bl_order": cls.bl_order, "bl_region_type": "UI"}))
+                                                                                    "bl_category": cls.bl_category, "bl_order": cls.bl_order, "bl_region_type": "UI", "bl_options": getattr(cls, "bl_options", set())}))
     return out
 
 
@@ -1352,7 +1359,7 @@ _hidden: list = []
 _saved: list = []
 CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_open_alert, ATLAS_OT_undo_since, ATLAS_OT_explode, ATLAS_OT_open_checks, ATLAS_OT_close_checks,
            ATLAS_OT_accept, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_part, ATLAS_MT_face]
-PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), *_pair(HistoryPanel, "history"), ATLAS_PT_problems]
+PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), *_pair(ReleasePanel, "releases"), *_pair(HistoryPanel, "history"), ATLAS_PT_problems]
 
 
 def _swap(cls, fn):

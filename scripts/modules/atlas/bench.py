@@ -16,7 +16,7 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import code_tests, jobs, runs
+from . import code_tests, jobs, runs, toolchain, units
 from .doc import CommandError, Design
 from .elec import plugged, programs
 from .elec.circuit import Circuit
@@ -529,7 +529,8 @@ class Heart:
         known.pop(self.plug.key, None)      # until it is known to be there
         _write(self.folder / "on.json", known)
         plugged.upload(b, self.plug)
-        _write(self.folder / "on.json", {**known, self.plug.key: {"ref": ref, "files": _mark(files), "pins": _pins(ckt, ref), "when": time.time(), "speed": plugged.speed_of(files), "greets": plugged.greetings(files)}})
+        _write(self.folder / "on.json", {**known, self.plug.key: {"ref": ref, "files": _mark(files), "pins": _pins(ckt, ref), "when": time.time(), "speed": plugged.speed_of(files), "greets": plugged.greetings(files), "program": toolchain.sha(b.program)}})
+        units.happened(self.root, self.plug, "programmed", ref, sha256=toolchain.sha(b.program))
         self.show(uploaded=time.time())
 
     # tests
@@ -555,17 +556,18 @@ class Heart:
             self._play(d.data, Circuit(d.data), ref, plan, can, stands, got)
         except Gone as e:
             got["wrong"] = str(e)
-            self._keep(name, got, began)
+            self._keep(ref, name, got, began)
             raise
         except CommandError as e:
             got["wrong"] = str(e)
-        self._keep(name, got, began)
+        self._keep(ref, name, got, began)
         self.note(f"Code test {name} {CAME[code_tests.outcome(got)]}")
         return got
 
-    def _keep(self, name: str, got: dict, began: float):
+    def _keep(self, ref: str, name: str, got: dict, began: float):
         got["took"], got["when"] = time.time() - began, time.time()
         _write(code_tests.home(self.root, name) / "board.json", got)
+        units.tested(self.root, self.plug, ref, name, got)
 
     def _until(self, t: float):
         while (left := t - time.perf_counter()) > 0:
