@@ -3,6 +3,7 @@ import os
 import re
 import sys
 import tempfile
+from dataclasses import replace
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -92,7 +93,7 @@ def printed(root) -> list:
 
 def test_every_board_says_what_can_be_done_with_it():
     can = {t: [yes for yes, _ in support.rows(d.board)[1:3]] for t, d in DEVICES.items() if d.board}
-    assert can == {"ARDUINO_UNO": [True, True], "ARDUINO_NANO": [True, True], "ESP32_DEVKITC": [True, True], "ESP32_S3_DEVKITC": [False, True], "RASPBERRY_PI_5": [True, False], "JETSON_ORIN_NANO": [True, False]}
+    assert can == {"ARDUINO_UNO": [True, True], "ARDUINO_NANO": [True, True], "ESP32_DEVKITC": [True, True], "ESP32_S3_DEVKITC": [False, True], "RASPBERRY_PI_5": [True, True], "JETSON_ORIN_NANO": [True, True]}
     listed = {it.id: it for it in browse.items()}
     assert listed["ESP32_DEVKITC"].simulates and not listed["ESP32_S3_DEVKITC"].simulates
     assert listed["MCU_Module:RaspberryPi_Pico"].drawn and not listed["ARDUINO_UNO"].drawn
@@ -100,6 +101,7 @@ def test_every_board_says_what_can_be_done_with_it():
 
 def test_a_board_that_atlas_cannot_load_says_how_to_do_it_by_hand():
     ckt = Circuit(coded({"main.py": "print(1)"}, type_="RASPBERRY_PI_5").data)
+    ckt.devices["A1"] = replace(ckt.devices["A1"], board={**ckt.devices["A1"].board, "model": "a MicroPython board"})
     assert bench.able(ckt) == []
     (said,) = bench.unable(ckt)
     assert "copy the program folder" in said, said

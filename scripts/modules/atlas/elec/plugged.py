@@ -1,4 +1,4 @@
-"""Real boards on USB: which are plugged in, the serial line to one, and putting a program on it with the Arduino tools' own uploader."""
+"""Real boards: which are there, the line to one, and putting a program on it with the Arduino tools' own uploader. Those on USB are here, those on the network in remote.py."""
 from __future__ import annotations
 
 import ctypes as C
@@ -22,7 +22,7 @@ from . import kits, packages, programs
 class Way:
     """How a program gets onto a kind of board: straight with its uploader, or with the Arduino tools, which know that for every board."""
     name: str               # with its article
-    tool: str               # avrdude, esptool or arduino-cli
+    tool: str               # avrdude, esptool or arduino-cli, or ssh for a computer
     chip: str
     speeds: tuple[int, ...]     # baud its loader may speak at, the likeliest first
     esp: bool = False       # whether RTS restarts it, as on Espressif's boards
@@ -61,10 +61,17 @@ class Plug:
         return f"{self.vid}:{self.serial}" if self.serial else self.port
 
     @property
+    def far(self) -> bool:
+        """Whether it is a computer on the network."""
+        return self.port.startswith("ssh:")
+
+    @property
     def called(self) -> str:
-        return f"{self.title or 'the board'} on {self.port}"
+        return f"{self.title or 'the board'} {'at' if self.far else 'on'} {self.port.removeprefix('ssh:')}"
 
     def words(self) -> str:
+        if self.far:
+            return self.called[:1].upper() + self.called[1:]
         if self.title:
             return f"{self.title} on {self.port}"
         via = MAKERS.get(self.vid)
@@ -85,7 +92,12 @@ def _stand_in() -> list[Plug]:
 
 
 def ports() -> list[str]:
-    """The serial ports there are now. Quick, to notice a change."""
+    """The serial ports there are now, and the boards that were connected over the network. Quick, to notice a change."""
+    from . import remote
+    return [*_ports(), *(r["port"] for r in remote.boards())]
+
+
+def _ports() -> list[str]:
     if sys.platform != "win32":
         return [*sorted(str(p) for pat in ("ttyACM*", "ttyUSB*", "cu.usb*") for p in Path("/dev").glob(pat)), *(p.port for p in _stand_in())]
     import winreg
@@ -122,11 +134,22 @@ def read_list(said: str) -> list[Plug]:
 
 
 def found() -> list[Plug]:
-    """The boards that are plugged in by USB."""
+    """The boards that are plugged in by USB, and those on the network that were connected before."""
+    from . import remote
+    far = remote.found()
+    try:
+        return [*_on_usb(), *far]
+    except programs.CantCompile:
+        if far:
+            return far
+        raise
+
+
+def _on_usb() -> list[Plug]:
     if (exe := programs.compiler()) is None:
         raise programs.CantCompile("boards are found and programmed with the Arduino tools, which aren't on this computer. Install the Arduino IDE from arduino.cc and open it once")
     mine = _stand_in()
-    if not [p for p in ports() if p not in {m.port for m in mine}]:
+    if not [p for p in _ports() if p not in {m.port for m in mine}]:
         return mine
     # Without the setting it asks Arduino's website about a board it doesn't know.
     return [*read_list(_said([str(exe), "board", "list", "--json"], ARDUINO_NETWORK_CLOUD_API_SKIP_BOARD_DETECTION_CALLS="true")), *mine]
@@ -148,26 +171,44 @@ def none_there() -> str:
     return "No board is plugged in by USB. If one is, its cable may only carry power: try another cable"
 
 
-def at(port: str = "") -> Plug:
-    """The board on a port, or the only one there is."""
-    have = found()
+FAR = "No Raspberry Pi or Jetson is connected over the network, or the ones that were can't be reached now. Check that the board is on and in the same network. A new one is connected with the button in the Real board panel"
+
+
+def suits(board: dict | None, plug: Plug) -> bool:
+    """Whether a board is reached in the way that the programs of the design's board get there."""
+    return board is None or plug.far == (board["language"] == "python")
+
+
+def at(port: str = "", board: dict | None = None) -> Plug:
+    """The board on a port, or the only one there is. board: the one in the design that it is for."""
+    from . import remote
+    have = remote.found() if port.startswith("ssh:") else [p for p in found() if port or suits(board, p)]
     if not have:
-        raise CommandError(none_there())
+        raise CommandError(FAR if port.startswith("ssh:") or board and board["language"] == "python" else none_there())
     if port:
-        if got := next((p for p in have if p.port.lower() == port.lower()), None):
+        if got := next((p for p in have if p.port.lower().removeprefix("ssh:") == port.lower().removeprefix("ssh:")), None):
             return got
         raise CommandError(f"there is no board on {port}; there is {', '.join(p.called for p in have)}")
     if len(have) > 1:
-        raise CommandError(f"several boards are plugged in: {', '.join(p.called for p in have)}. Say which port")
+        raise CommandError(f"several boards are {'connected' if have[0].far else 'plugged in'}: {', '.join(p.called for p in have)}. Say which port")
     return have[0]
 
 
 # ---- the line
 
 class Line:
-    """The serial line to a board. Opening it leaves the program running; restart() and begin() start it again."""
+    """The line to a board. Opening it leaves the program running; restart() and begin() start it again."""
+    heard = 0.0         # when what read() gave last left the board, by time.perf_counter, if the line knows that
+    far = False
+
+    def news(self) -> list[tuple[str, float]]:
+        """What the line itself has to tell, and when that was."""
+        return []
 
     def __new__(cls, port: str, speed: int = 9600, way: Way | None = None, boot: int = 0):
+        if port.startswith("ssh:"):
+            from .remote import _Remote
+            return super().__new__(_Remote)
         return super().__new__(cls if cls is not Line else _Socket if port.startswith("net:") else _Windows)
 
     def __init__(self, port: str, speed: int = 9600, way: Way | None = None, boot: int = 0):
@@ -401,8 +442,26 @@ def way(fqbn: str) -> Way:
     return Way(name, "arduino-cli", f.mcu, (), f.mcu.startswith("esp32"), f.native)
 
 
+def way_of(board: dict, title: str) -> Way:
+    """The same for a board of the design, which can also be a computer."""
+    if board["language"] == "python":
+        return Way(f"{'an' if title[0] in 'AEIOU' else 'a'} {title}", "ssh", "", ())
+    return way(board["fqbn"])
+
+
+def meant(board: dict, title: str, plug: Plug):
+    """Refuse a board that the program of this one in the design isn't for."""
+    if not suits(board, plug):
+        raise CommandError(f"the program is for {way_of(board, title).name}, and {plug.called} isn't one")
+    if plug.far:
+        from . import remote
+        remote.fits(title, plug)
+    else:
+        fits(board["fqbn"], plug)
+
+
 def fits(fqbn: str | None, plug: Plug):
-    """Refuse a board that this program isn't for."""
+    """Refuse a board that this compiled program isn't for."""
     if not fqbn:
         raise CommandError(f"Atlas can put programs on {ABLE} so far")
     base = ":".join(fqbn.split(":")[:3])
@@ -418,7 +477,7 @@ def _alike(a: str, b: str) -> bool:
         return False
 
 
-ABLE = "a board that is programmed with the Arduino tools"
+ABLE = "a board that is programmed with the Arduino tools, a Raspberry Pi or a Jetson"
 
 
 def back(port: str, wait: float = 8):

@@ -779,6 +779,7 @@ def ready(design, name: str = "") -> dict:
 
 def pair(root, data: dict, have: list, port: str = "", gauge_port: str = "") -> tuple:
     """Which plugged-in board is the robot's and which is the gauge: as said, or as Atlas last put their programs on them."""
+    have = [p for p in have if not p.far]
     if len(have) < 2:
         raise CommandError("a real drive needs two boards on USB, the robot's and the gauge" + (f"; only {have[0].called} is plugged in" if have else ""))
     s, by = of(data), {p.port.lower(): p for p in have}

@@ -5,7 +5,7 @@ import traceback
 
 import bpy
 
-from . import allow, bench, chat, chips, code, edit2d, edit3d, forms, groups, history, kits, look, loom, motion, notes, pad, panels, parts, push, release, scene, script, tests, training, trials
+from . import allow, bench, chat, chips, code, edit2d, edit3d, far, forms, groups, history, kits, look, loom, motion, notes, pad, panels, parts, push, release, scene, script, tests, training, trials
 from .state import S, redraw, start_project, view_of  # noqa: F401
 
 _last = [0.0]
@@ -74,7 +74,7 @@ def begin():
 
 
 def register():
-    for m in (edit2d, pad, parts, edit3d, push, chat, look, motion, history, loom, groups, notes, forms, panels, chips, code, tests, bench, kits, allow, release, trials, training, script, scene):
+    for m in (edit2d, pad, parts, edit3d, push, chat, look, motion, history, loom, groups, notes, forms, panels, chips, code, tests, bench, far, kits, allow, release, trials, training, script, scene):
         m.register()
     bpy.app.timers.register(tick, first_interval=.5, persistent=True)
     bpy.app.timers.register(begin, first_interval=.2, persistent=True)
@@ -84,5 +84,5 @@ def unregister():
     for fn in (tick, begin):
         if bpy.app.timers.is_registered(fn):
             bpy.app.timers.unregister(fn)
-    for m in (scene, script, training, trials, release, allow, kits, bench, tests, code, chips, panels, forms, notes, groups, loom, history, motion, look, chat, push, edit3d, parts, pad, edit2d):
+    for m in (scene, script, training, trials, release, allow, kits, far, bench, tests, code, chips, panels, forms, notes, groups, loom, history, motion, look, chat, push, edit3d, parts, pad, edit2d):
         m.unregister()
