@@ -13,7 +13,8 @@ from .. import browse
 from ..doc import EMPTY, CommandError
 from ..draw import schematic
 from ..draw.display import picture
-from ..elec import programs, support
+from ..elec import packages, programs, support
+from ..elec import kits as needs
 from ..elec.circuit import Circuit, _kind_of, props_of
 from ..importers import shelf
 from . import kits
@@ -87,7 +88,7 @@ def fill(p):
     global _filling
     _filling = True
     try:
-        hits = [it for it in browse.search(p.query, S.data if S.design else None, nets=p.symbols_too) if it.simulates or not p.only]
+        hits = [it for it in browse.search(p.query, S.data if S.design else None, nets=p.symbols_too, more=p.symbols_too) if it.simulates or not p.only]
         tally = browse.count(hits)
         if p.query.strip():
             best = {}
@@ -144,6 +145,8 @@ def look_up(id_: str) -> dict:
     """What the right side shows for a part, with its picture made ready."""
     if id_ in _facts:
         return _facts[id_]
+    if id_.startswith("more:"):
+        return {"source": "", "pins": 0, "footprint": "", "board": None, "icon": 0}
     try:
         data = copy.deepcopy(EMPTY)
         c, facts = data["circuit"], {"source": "", "pins": 0, "footprint": "", "board": None}
@@ -152,7 +155,14 @@ def look_up(id_: str) -> dict:
             c["labels"]["L1"] = {"net": net, "at": [0, 0], "kind": _kind_of(net)}
         else:
             type_ = id_
-            if ":" in id_:
+            if id_.startswith("board:"):
+                kind = packages.find(id_)
+                if kit := packages.wanted(kind):
+                    return _facts.setdefault(id_, facts | {"icon": 0, "kit": kit})
+                made, type_, _ = packages.part(kind, c)
+                if made:
+                    c["devices"][type_] = made
+            elif ":" in id_:
                 made, type_, _ = shelf.take(data, id_)
                 c["devices"][type_] = made[0]
             elif id_ in S.data["circuit"]["devices"]:
@@ -250,6 +260,7 @@ class ATLAS_OT_part_tag(bpy.types.Operator):
 class ATLAS_OT_add_device(bpy.types.Operator):
     """Find a part by its kind, name or what it does, and place it"""
     bl_idname, bl_label = "atlas.add_device", "Parts"
+    group: StringProperty(options={"SKIP_SAVE", "HIDDEN"})
 
     @classmethod
     def poll(cls, context):
@@ -262,7 +273,7 @@ class ATLAS_OT_add_device(bpy.types.Operator):
         pictures.clear()
         global _filling
         _filling = True
-        p.query, p.only, p.group, p.family, p.symbols_too = "", False, "", "", view_of(context) == "schematic"
+        p.query, p.only, p.group, p.family, p.symbols_too = "", False, self.group, "", view_of(context) == "schematic"
         _filling = False
         fill(p)
         scale = context.preferences.system.ui_scale
@@ -273,7 +284,7 @@ class ATLAS_OT_add_device(bpy.types.Operator):
         p, la = context.window_manager.atlas_parts, self.layout
         top = la.split(factor=.72)
         top.activate_init = True
-        top.prop(p, "query", text="", icon="VIEWZOOM", placeholder="Try voltage, battery, op-amp, NE555 or sot-23")
+        top.prop(p, "query", text="", icon="VIEWZOOM", placeholder="Try Arduino, Adafruit, ESP32 or Pico" if p.group == browse.DEV else "Try voltage, battery, op-amp, NE555 or sot-23")
         top.prop(p, "only")
         cols = la.split(factor=.24)
         cols.template_list("ATLAS_UL_part_kinds", "", p, "kinds", p, "kind", rows=self.tall, maxrows=self.tall)
@@ -310,8 +321,16 @@ class ATLAS_OT_add_device(bpy.types.Operator):
         if row.id.startswith("net:"):
             about.label(text="Joins every wire with this name", icon="CHECKMARK")
             return
-        about.label(text=f"{facts['pins']} pins")
         wide = context.region.width * .2 + 50 * context.preferences.system.ui_scale if context.region else None
+        if row.id.startswith("more:"):
+            for line in packages.PROBLEMS if row.id == "more:file" else ():
+                panels.paragraphs(about, context, f"{line}.", "ERROR", wide=wide)
+            return
+        if kit := facts.get("kit"):
+            panels.paragraphs(about, context, f"Place asks first, then downloads {needs.size(kit.down)} from {kit.maker}. It takes about {needs.size(kit.disk)} on this disk.", "IMPORT", wide=wide)
+            panels.paragraphs(about, context, "Then you can write programs for it and put them on a real one.", "CHECKMARK", wide=wide)
+            return
+        about.label(text=f"{facts['pins']} pins")
         if facts["board"]:
             kits.abilities(about, context, facts["board"], wide)
         elif it and it.drawn:
@@ -329,7 +348,24 @@ class ATLAS_OT_add_device(bpy.types.Operator):
             return {"CANCELLED"}
         if name.startswith("net:"):
             return bpy.ops.atlas.place("INVOKE_DEFAULT", kind="label", name=name[4:])
-        if ":" in name:
+        if name.startswith("more:"):
+            getattr(bpy.ops.atlas, {"more:lists": "board_lists", "more:own": "board_own", "more:link": "board_link", "more:file": "board_file"}[name])("INVOKE_DEFAULT")
+            return {"FINISHED"}
+        if name.startswith("board:"):
+            try:
+                kind = packages.find(name)
+                if kit := packages.wanted(kind):
+                    bpy.ops.atlas.kit_install("INVOKE_DEFAULT", kit=kit.id, board=kind.name)
+                    return {"FINISHED"}
+                made, name, notes = packages.part(kind, S.data["circuit"])
+            except CommandError as e:
+                S.say(f"{str(e)[:1].upper()}{str(e)[1:]}.", True)
+                return {"CANCELLED"}
+            if made:
+                if not S.do(made, note=f"add {kind.name}"):
+                    return {"CANCELLED"}
+                S.say(" ".join(notes))
+        elif ":" in name:
             drawn = next((it.drawn for it in browse.items(S.data) if it.id == name), False)
             try:
                 made, name, notes = shelf.take(S.data, name)

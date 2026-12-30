@@ -82,9 +82,9 @@ def found() -> dict[str, dict]:
     for name, file in (("chip model", mcu.FILE), ("physics", engine.FILE)):
         path = _native(file)
         out[name] = {"version": _of(path)[:12], "sha256": _of(path)} if path else {"version": ""}
-    data = programs._data()
-    for kind in ("avr", "esp32"):
-        out[f"{kind} compiler"] = {"version": ", ".join(sorted(f.name for f in data.glob(f"packages/*/hardware/{kind}/*"))) if data else ""}
+    here = [*data.glob("packages/*/hardware/*/*")] if (data := programs._data()) else []
+    for kind in sorted({"avr", "esp32", *(f.parent.name for f in here)}):
+        out[f"{kind} compiler"] = {"version": ", ".join(sorted(f.name for f in here if f.parent.name == kind))}
     rom = esp.rom_file()
     out["ESP32 start-up code"] = {"version": _of(rom)[:12], "sha256": _of(rom)} if rom else {"version": ""}
     return out
@@ -95,7 +95,7 @@ def needed(data: dict) -> set[str]:
     from .elec import fpga
     from .elec.circuit import Circuit
     from .elec.firmware import board_of
-    from .elec.programs import RUNS, of
+    from .elec.programs import chip_of, of
     out = {"build123d", "numpy"}
     if data["circuit"]["symbols"]:
         out.add("ngspice")
@@ -105,12 +105,13 @@ def needed(data: dict) -> set[str]:
         out.add("KiCad")
     ckt = Circuit(data) if of(data) else None
     for ref in of(data):
-        fqbn = (board_of(ckt.devices.get(ref)) or {}).get("fqbn", "")
+        board = board_of(ckt.devices.get(ref)) or {}
+        fqbn, chip = board.get("fqbn", ""), chip_of(board)
         if fqbn:
             out |= {"arduino-cli", f"{fqbn.split(':')[1]} compiler"}
-        if RUNS.get(fqbn) == "ATmega328P":
+        if chip == "ATmega328P":
             out.add("chip model")
-        if fqbn == "esp32:esp32:esp32":
+        if chip == "ESP32":
             out.add("ESP32 start-up code")
     if data["assembly"]["joints"]:
         out.add("physics")

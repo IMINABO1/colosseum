@@ -91,18 +91,16 @@ def printed(root) -> list:
 
 def test_every_board_says_what_can_be_done_with_it():
     can = {t: [yes for yes, _ in support.rows(d.board)[1:3]] for t, d in DEVICES.items() if d.board}
-    assert can == {"ARDUINO_UNO": [True, True], "ARDUINO_NANO": [True, True], "ESP32_DEVKITC": [True, True], "ESP32_S3_DEVKITC": [False, False], "RASPBERRY_PI_5": [True, False], "JETSON_ORIN_NANO": [True, False]}
+    assert can == {"ARDUINO_UNO": [True, True], "ARDUINO_NANO": [True, True], "ESP32_DEVKITC": [True, True], "ESP32_S3_DEVKITC": [False, True], "RASPBERRY_PI_5": [True, False], "JETSON_ORIN_NANO": [True, False]}
     listed = {it.id: it for it in browse.items()}
     assert listed["ESP32_DEVKITC"].simulates and not listed["ESP32_S3_DEVKITC"].simulates
     assert listed["MCU_Module:RaspberryPi_Pico"].drawn and not listed["ARDUINO_UNO"].drawn
 
 
 def test_a_board_that_atlas_cannot_load_says_how_to_do_it_by_hand():
-    d = coded("void setup() {}\nvoid loop() {}", type_="ESP32_S3_DEVKITC", usb=True)
-    assert bench.able(Circuit(d.data)) == []
-    (said,) = bench.unable(Circuit(d.data))
-    assert "Export the design" in said and "Arduino IDE" in said, said
-    (said,) = bench.unable(Circuit(coded({"main.py": "print(1)"}, type_="RASPBERRY_PI_5").data))
+    ckt = Circuit(coded({"main.py": "print(1)"}, type_="RASPBERRY_PI_5").data)
+    assert bench.able(ckt) == []
+    (said,) = bench.unable(ckt)
     assert "copy the program folder" in said, said
 
 
@@ -112,7 +110,7 @@ def test_an_esp32_gets_its_program_and_keeps_its_settings():
     b = built(esp32())
     with plugged_in(StandInEsp()) as s:
         s.flash[0x9000:0x9004] = b"mine"
-        assert plugged.upload(b, plugged.at("")) == 460800
+        assert plugged.upload(b, plugged.at(""))[0] == 460800
         parts = plugged.pieces(b.program)
         assert [hex(at) for at, _ in parts] == ["0x1000", "0xe000"]
         assert all(s.flash[at:at + len(body)] == body for at, body in parts) and s.flash[0x9000:0x9004] == b"mine"
@@ -170,7 +168,7 @@ def test_a_code_test_runs_on_an_esp32_beside_its_simulation():
 def test_a_nano_with_the_new_bootloader():
     b = built(coded(NANO, type_="ARDUINO_NANO", usb=True))
     with plugged_in(StandIn(), "Stand-in for an Arduino Nano") as s:
-        assert plugged.upload(b, plugged.at("")) == 115200
+        assert plugged.upload(b, plugged.at(""))[0] == 115200
         assert bytes(s.flash[:len(b.program)]) == b.program
 
 
@@ -182,7 +180,7 @@ def test_a_nano_with_the_old_bootloader_is_tried_at_its_own_speed():
             return real(t, exe, way, program, port, speed)
         plugged._avrdude = told
         try:
-            assert plugged.upload(built(d), plugged.at("")) == 57600
+            assert plugged.upload(built(d), plugged.at(""))[0] == 57600
         finally:
             plugged._avrdude = real
         line = plugged.Line(s.address, 9600, plugged.LOADS["arduino:avr:nano"], 57600)

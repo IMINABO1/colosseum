@@ -656,7 +656,7 @@ class _Check:
             return
         for k in self.changed("circuit", "devices"):
             path = ("circuit", "devices", k)
-            self.fields(path, ("title", "ref", "pins", "props", "units", "model", "footprint", "source", "origin", "drawn", "assumed", "category", "chip"), c["devices"][k])
+            self.fields(path, ("title", "ref", "pins", "props", "units", "model", "footprint", "source", "origin", "drawn", "assumed", "category", "chip", "board"), c["devices"][k])
             for f, v in (("ref", "U"), ("props", {}), ("units", {}), ("model", []), ("footprint", None), ("source", "")):
                 c["devices"][k].setdefault(f, v)
             self.at(path, check_spec, c["devices"][k], k)

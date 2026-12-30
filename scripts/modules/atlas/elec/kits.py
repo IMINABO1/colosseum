@@ -25,7 +25,7 @@ class Kit:
     version: str        # the one that Atlas was tried with
     name: str
     maker: str
-    down: float         # bytes to download, on Windows
+    down: float         # bytes to download
     disk: float         # bytes it takes on this disk in the end, with the downloads, which the Arduino tools keep
     index: str = ""     # where its list of files is, if it isn't Arduino's own
 
@@ -37,7 +37,16 @@ KITS = {k.id: k for k in (
 
 def of(board: dict | None) -> Kit | None:
     """What a board's programs are compiled and put on it with. None if that takes nothing, or nothing that Atlas can install."""
-    return KITS.get(":".join((board or {}).get("fqbn", "").split(":")[:2]))
+    return named(core_of(board)) if board else None
+
+
+def core_of(board: dict) -> str:
+    return ":".join(board.get("fqbn", "").split(":")[:2])
+
+
+def named(core: str) -> Kit | None:
+    from . import packages
+    return packages.kit(core)
 
 
 def here(kit: Kit) -> bool:
@@ -54,7 +63,7 @@ def size(n: float) -> str:
 def offer(kit: Kit) -> str:
     """What the person is asked."""
     return (f"It downloads {size(kit.down)} from {kit.maker} and takes about {size(kit.disk)} on this disk, where {size(_free())} is free. "
-            f"With a slow connection that can take an hour. You can go on working, and stop it at any time.")
+            f"{'With a slow connection that can take an hour. ' if kit.down > 2e8 else ''}You can go on working, and stop it at any time.")
 
 
 def _free() -> float:
@@ -94,9 +103,12 @@ class Install(threading.Thread):
         self.told()
 
     def run(self):
+        from . import packages
         try:
-            more = ["--additional-urls", self.kit.index] if self.kit.index else []
-            self._call("core", "update-index", *more)
+            self._call("core", "update-index", *(["--additional-urls", self.kit.index] if self.kit.index else []))
+            # A brand can need tools from another brand's list.
+            others = [u for u in packages.links().values() if u != self.kit.index and u not in packages.missing().values()]
+            more = ["--additional-urls", ",".join([self.kit.index, *others])] if self.kit.index else []
             programs._data.cache_clear()        # the first time, the Arduino tools have just made that folder
             self._show(said="Downloading")
             self._call("core", "install", f"{self.kit.id}@{self.kit.version}", "--skip-post-install", *more, watch=True)
@@ -136,6 +148,34 @@ class Install(threading.Thread):
             raise CommandError(_why([x.strip() for x in lines if x.strip()]))
 
 
+class Lists(Install):
+    """Fetching the lists that say which boards the other brands have."""
+
+    def __init__(self, wanted: dict[str, str], told=lambda: None):
+        super().__init__(Kit("", "", "The lists of boards", "the brands", 1.0, 0), told)
+        self.wanted, self.said = wanted, "Fetching the lists"
+
+    def run(self):
+        from . import packages
+        lost = {}
+        try:
+            for i, (name, url) in enumerate(self.wanted.items()):
+                self._show(share=i / len(self.wanted))
+                try:
+                    self._call("core", "update-index", "--additional-urls", url)
+                except CommandError as e:
+                    lost[name] = str(e)
+                programs._data.cache_clear()
+            lost |= {name: "no list came" for name in packages.missing() if name in self.wanted and name not in lost}
+            if len(lost) == len(self.wanted):
+                raise CommandError(next(iter(lost.values())))
+            self._show(state="done", said="The boards of more brands are in Parts now." + (f" No list came from {', '.join(lost)}." if lost else ""), share=1.0)
+        except _Stopped:
+            self._show(state="stopped", said="Stopped.")
+        except (CommandError, OSError) as e:
+            self._show(state="failed", said=f"The lists couldn't be fetched: {e}.")
+
+
 class _Stopped(Exception):
     pass
 
@@ -164,6 +204,20 @@ def ready(kit: Kit):
         raise CommandError(f"{now.kit.name} are still being installed")
     if (free := _free()) < kit.disk + SPARE:
         raise CommandError(f"{kit.name} need about {size(kit.disk)}, and {size(SPARE)} has to stay free, but only {size(free)} is free on this disk. Make room first")
+
+
+def offer_lists(wanted: dict[str, str]) -> str:
+    from . import packages
+    return f"It downloads the lists of boards of {', '.join(wanted)}, {size(packages.LISTS_SIZE)} at most. What a board needs is only downloaded when you choose that board."
+
+
+def fetch(wanted: dict[str, str], told=lambda: None) -> Install:
+    """Begin to fetch lists of boards. Only for when the person asked for it."""
+    global now
+    ready(Kit("", "", "The lists of boards", "", 0, 1e7))
+    now = Lists(wanted, told)
+    now.start()
+    return now
 
 
 def install(kit: Kit, told=lambda: None) -> Install:

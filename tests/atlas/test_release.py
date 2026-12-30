@@ -435,8 +435,11 @@ def test_what_the_bench_does_to_a_board_is_kept_with_its_unit():
 
 def test_other_boards_than_the_uno_are_kept_with_their_unit_too():
     from test_kinds import ESP, NANO, plugged_in
-    for text, type, title, stand_in in ((NANO, "ARDUINO_NANO", "Stand-in for an Arduino Nano", StandIn), (ESP, "ESP32_DEVKITC", "Stand-in for an ESP32-DevKitC", StandInEsp)):
-        with plugged_in(stand_in(), title, coded(text, type_=type, usb=True)) as s:
+    from test_packages import kind, placed
+    of_atlas = lambda text, type: coded(text, type_=type, usb=True)
+    for made_of, title, stand_in in ((of_atlas(NANO, "ARDUINO_NANO"), "an Arduino Nano", StandIn), (of_atlas(ESP, "ESP32_DEVKITC"), "an ESP32-DevKitC", StandInEsp),
+                                     (placed(kind("arduino:avr:pro"), "D7"), "arduino:avr:pro", StandIn), (placed(kind("esp32:esp32:XIAO_ESP32C3"), "D3"), "esp32:esp32:XIAO_ESP32C3", lambda: StandInEsp(kind="esp32c3"))):
+        with plugged_in(stand_in(), f"Stand-in for {title}", made_of) as s:
             d = Design(s.root)
             for f in {r["finding"] for r in release.open_ones(release.review(d)) if r.get("finding")}:
                 d.apply({"do": "waive", "finding": f, "reason": "only a test"})
@@ -447,7 +450,7 @@ def test_other_boards_than_the_uno_are_kept_with_their_unit_too():
             units.pair(d.root, "SN1", "A1", plug, "Ada")
             bench.start(d.root, {"ref": "A1", "port": plug.port, "speed": 0, "upload": True})
             put = until(lambda: [e for e in units.of(d.root, "SN1")["events"] if e["what"] == "programmed"], 90)
-            assert put and put[0]["sha256"] == a["firmware"]["A1"]["sha256"], (type, put, bench.now(d.root))
+            assert put and put[0]["sha256"] == a["firmware"]["A1"]["sha256"], (title, put, bench.now(d.root))
             assert "stand-in" in next(r["said"] for r in units.standing(d.root, "SN1")["rows"] if "program" in r["what"])
 
 
@@ -494,6 +497,13 @@ def test_the_tools_a_program_needs_follow_its_board():
     needs = lambda type: toolchain.needed(build(sym(type, "A1"), {"do": "set_code", "ref": "A1", "files": {"main.ino": toolchain.BLINK}}).data)
     assert {"avr compiler", "chip model"} <= needs("ARDUINO_NANO") and needs("ARDUINO_NANO") == needs("ARDUINO_UNO")
     assert {"esp32 compiler", "ESP32 start-up code"} <= needs("ESP32_DEVKITC")
+
+
+def test_a_release_names_the_compiler_of_any_board():
+    from test_packages import folder
+    with folder({"packages/rp2040/hardware/rp2040/5.4.0/boards.txt": "", "packages/arduino/hardware/avr/1.8.8/boards.txt": "", "packages/MiniCore/hardware/avr/3.1.2/boards.txt": ""}):
+        have = {k: v["version"] for k, v in toolchain.found().items() if k.endswith(" compiler")}
+    assert have == {"avr compiler": "1.8.8, 3.1.2", "esp32 compiler": "", "rp2040 compiler": "5.4.0"}
 
 
 def test_automated_testing_can_tell_by_the_exit_code():

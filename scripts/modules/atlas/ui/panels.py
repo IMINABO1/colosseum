@@ -12,7 +12,7 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 
 from .. import alerts, view
 from ..doc import CommandError
-from ..elec import programs
+from ..elec import packages, programs
 from ..elec.library import fmt, parse_value
 from ..mech import motion as mechanics
 from ..mech.commands import _members
@@ -1302,6 +1302,8 @@ def node_header(self, context):
     la.operator("atlas.view_all", text="", icon="FULLSCREEN_ENTER")
     if kind != "board":
         la.operator("atlas.add_device", text="Device", icon="ADD")
+        la.operator("atlas.add_device", text="Boards", icon="PLUGIN").group = packages.GROUP
+        kits.going(la)
         if kind == "schematic":
             la.operator("atlas.import_part", text="Import", icon="IMPORT")
         la.operator("atlas.wire", text="Wire", icon="NODE")

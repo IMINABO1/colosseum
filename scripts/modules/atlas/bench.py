@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import code_tests, jobs, runs, toolchain, units
@@ -235,7 +235,7 @@ def able(ckt: Circuit) -> list[str]:
 def unable(ckt: Circuit) -> list[str]:
     """The others that have a program, and how the person gets it onto theirs."""
     code = [r for r in programs.of(ckt.data) if board_of(ckt.devices.get(r))]
-    return [support.yourself(r, ckt.devices[r].title, board_of(ckt.devices[r])) for r in code if r not in able(ckt)]
+    return [support.yourself(r, ckt.devices[r].title) for r in code if r not in able(ckt)]
 
 
 def chosen(data: dict, ref: str = "") -> str:
@@ -245,9 +245,9 @@ def chosen(data: dict, ref: str = "") -> str:
         return ref
     if ref:
         code = programs.of(data)
-        raise CommandError(f"there is no {ref} in the design" if ref not in ckt.symbols else f"{ref} has no program" if ref not in code else f"Atlas can put programs on {plugged.able()} so far, and {ref} isn't one")
+        raise CommandError(f"there is no {ref} in the design" if ref not in ckt.symbols else f"{ref} has no program" if ref not in code else f"Atlas can put programs on {plugged.ABLE} so far, and {ref} isn't one")
     if len(can) != 1:
-        raise CommandError(f"several boards have a program: {', '.join(can)}. Say which one it is" if can else f"nothing in this design has a program for {plugged.able()}")
+        raise CommandError(f"several boards have a program: {', '.join(can)}. Say which one it is" if can else f"nothing in this design has a program for {plugged.ABLE}")
     return can[0]
 
 
@@ -430,7 +430,7 @@ class Heart:
             if (code := int(m[1], 16)) == esp.WOKE:
                 self.note("The board woke up from deep sleep, so its program began again", last[0])
             elif not self.due:
-                why = WHY.get(code, "")
+                why = WHY.get(code, "") if self.line.chip == "esp32" else ""     # other chips of its family count their reasons otherwise
                 self.falls.append([last[0], f"restarted at {{}}{f': {why}' if why else ''}"])
                 self.note(f"The board restarted by itself{f': {why}' if why else ''}", last[0], True)
                 self.zero = last[0]
@@ -469,7 +469,10 @@ class Heart:
             elif m["do"] == "send":
                 self.send(m["text"])
             elif m["do"] == "restart":
-                self.restart()
+                if self.line.native:
+                    self.note("This board can't be restarted from here, because its chip is the USB device itself. Press its reset button")
+                else:
+                    self.restart()
             elif m["do"] == "speed":
                 self.speed, self.odd = m["speed"], [0, 0]
                 self.line.speed(self.speed)
@@ -518,6 +521,8 @@ class Heart:
         files = programs.of(d.data).get(job.get("ref") or known.get("ref", ""), {})
         self.speed = job.get("speed") or (plugged.speed_of(files) if upload or tests is not None or job.get("drive") else known.get("speed")) or plugged.speed_of(files) or 9600
         self.greets = plugged.greetings(files) if upload or tests is not None or job.get("drive") or not known else known["greets"]
+        if (job.get("drive") or tests is not None) and plugged.way(fqbn := self._fqbn(d, job.get("ref", ""))).native:
+            raise CommandError(f"{'a drive' if job.get('drive') else 'a code test'} begins with a restart of the board, and Atlas can't restart {plugged.way(fqbn).name}, because its chip is the USB device itself. The program can still be put on it, and what it prints is shown here")
         if job.get("drive"):
             from . import drives
             return drives.take(self, d, job)
@@ -528,7 +533,7 @@ class Heart:
         self.begin_record()
         if upload or tests is not None:
             self.note(f"The program of {job['ref']} was put on the board")
-            if tests is None:
+            if tests is None and not self.line.native:
                 self.restart()
         else:
             self.note("Listening. The program was already running, so the times are from here")
@@ -538,10 +543,16 @@ class Heart:
         while True:
             self.hear()
 
+    def _fqbn(self, d: Design, ref: str) -> str:
+        return (board_of(Circuit(d.data).devices.get(ref)) or {}).get("fqbn", "")
+
     def open(self, d: Design, plug: Plug, speed: int, ref: str, sure: bool) -> Line:
         """The line to a board, which is restarted in the way of its kind. sure: whether it has the program of ref, or could have another."""
-        known, mine = _known(self.root).get(plug.key, {}), (board_of(Circuit(d.data).devices.get(ref)) or {}).get("fqbn", "")
-        return Line(plug.port, speed, plugged.LOADS.get(mine if sure else known.get("fqbn") or plug.fqbn or mine), known.get("boot", 0))
+        known, mine = _known(self.root).get(plug.key, {}), self._fqbn(d, ref)
+        kind = mine if sure else known.get("fqbn") or plug.fqbn or mine
+        if sure:
+            plugged.back(plug.port)
+        return Line(plug.port, speed, plugged.way(kind) if kind else None, known.get("boot", 0))
 
     def _upload(self, d: Design, ref: str, files: dict, plug: Plug) -> programs.Build:
         self.show(state="compiling", ref=ref, port=plug.port, title=plug.title)
@@ -555,7 +566,11 @@ class Heart:
         known = _known(self.root)
         known.pop(plug.key, None)      # until it is known to be there
         _write(self.folder / "on.json", known)
-        boot = plugged.upload(b, plug)
+        boot, port = plugged.upload(b, plug)
+        if port != plug.port:
+            # A board whose chip is the USB device itself can come back on another port.
+            self.plug = plug = replace(plug, port=port)
+            self.show(port=port)
         _write(self.folder / "on.json", {**known, plug.key: {"ref": ref, "fqbn": b.fqbn, "boot": boot, "files": _mark(files), "pins": _pins(ckt, ref), "when": time.time(), "speed": plugged.speed_of(files), "greets": plugged.greetings(files), "program": toolchain.sha(b.program)}})
         units.happened(self.root, plug, "programmed", ref, sha256=toolchain.sha(b.program))
         self.show(uploaded=time.time())

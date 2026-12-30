@@ -10,7 +10,6 @@ from pathlib import Path
 
 from . import code_tests, release
 from .doc import CommandError, locked
-from .elec.plugged import LOADS
 from .release import BLOCKED, FAIL, GOOD, MADE_OF, PASS, STALE, UNMEASURED, WORDS
 from .versions import _write
 
@@ -159,7 +158,7 @@ def standing(root, serial: str) -> dict:
 
 def _program(unit: dict, ref: str, x: dict, board: dict | None, row):
     what = f"{ref} has the released program"
-    if x["for"] not in LOADS:
+    if x["for"] in ("", "python"):
         return row(what, UNMEASURED, "Atlas can't put a program on this kind of board, so it doesn't know what is on it")
     if board is None:
         return row(what, UNMEASURED, f"it hasn't been said which real board is {ref}")

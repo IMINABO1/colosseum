@@ -19,6 +19,8 @@ LONG = {0x41: 1, 0x42: 20, 0x45: 5, 0x55: 2, 0x56: 4, 0x74: 3}       # how many 
 
 
 class StandIn:
+    DOORS = 2       # a line that restarts it, and one that doesn't
+
     def __init__(self, program: bytes = b"", deaf=False, dull=False, signature=b"\x1e\x95\x0f", old=False):
         """deaf: nothing answers the uploader. dull: the bootloader doesn't answer, but the program runs. old: it has the bootloader of older Nanos, which waits a fixed time and can't be told to go."""
         self.old = old
@@ -28,7 +30,7 @@ class StandIn:
         while True:
             self.port = self._free()
             try:
-                self.doors = [self._door(self.port), self._door(self.port + 1)]
+                self.doors = [self._door(self.port + i) for i in range(self.DOORS)]
                 break
             except OSError:
                 continue

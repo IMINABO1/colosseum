@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from ..doc import CommandError, check_id
@@ -83,6 +84,18 @@ def read(pack: dict):
     picture = {**pack["picture"], "size": tuple(pack["picture"]["size"]), "pins": {p["name"]: tuple(p["at"]) for p in pins}}
     return Device(pack["type"], pack["title"], check_id(pack["ref"]), drawn, art, props, pack.get("units", {}), model, footprint, picture,
                   pack.get("source", ""), "Module", None, {**pack["code"], "limits": limits})
+
+
+def check_code(code, pins):
+    """Refuse what a design says about a board of the Arduino tools if a program couldn't be compiled with it."""
+    from .programs import CHIPS, FQBN
+    if not isinstance(code, dict) or code.get("language") != "arduino" or not FQBN.fullmatch(str(code.get("fqbn", ""))) or not re.fullmatch(r"[A-Za-z_]\w*", str(code.get("define", ""))) or not isinstance(code.get("menu", ""), str):
+        raise CommandError("board must say language arduino, the fqbn it is compiled for and what is defined for it then")
+    if (chip := code.get("chip", "")) and not code["fqbn"].startswith(CHIPS.get(chip, "?")):
+        raise CommandError(f"{code['fqbn']} can't have the chip {chip}")
+    for p in pins:
+        if not re.fullmatch(r"\w*", str(p.get("code", ""))) or not set(p.get("can", ())) <= set(JOBS):
+            raise CommandError(f"pin {p['name']}: code must be a number or a name, and can only hold {', '.join(JOBS)}")
 
 
 def _own_footprint(spec: dict, size, pins) -> str:

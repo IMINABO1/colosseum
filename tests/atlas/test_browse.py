@@ -16,7 +16,7 @@ def families(query):
 
 def test_every_part_is_under_one_kind():
     ids = [it.id for it in browse.items()]
-    assert len(ids) == len(set(ids)) and set(ids) == {*DEVICES, *shelf.index(), *(f"net:{n}" for n, _ in browse.SUPPLIES)}
+    assert len(ids) == len(set(ids)) and {i for i in ids if not i.startswith(("board:", "more:"))} == {*DEVICES, *shelf.index(), *(f"net:{n}" for n, _ in browse.SUPPLIES)}
     assert {it.group for it in browse.items()} == set(browse.GROUPS)
     assert not [t for t in DEVICES if t not in browse.OWN and t.partition("_")[0] not in browse.OWN], "a built-in part needs a place"
     assert sum(n for fs in browse.count(browse.items()).values() for n in fs.values()) == len(ids)

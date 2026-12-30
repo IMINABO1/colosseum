@@ -611,7 +611,7 @@ def _kind(dev) -> type[Board]:
     if dev.board and dev.board["language"] == "python":
         from .pi import PiBoard
         return PiBoard
-    return EspBoard if dev.board and dev.board["fqbn"].startswith("esp32:") else Board
+    return EspBoard if programs.chip_of(dev.board) == "ESP32" else Board
 
 
 @dataclass
