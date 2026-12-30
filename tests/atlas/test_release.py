@@ -474,6 +474,7 @@ def test_a_made_up_package_stays_open_until_it_is_accepted():
         assert f.severity == "warning" and "made up the DIP-10" in f.message and "U1" in f.where["symbols"], f
         row = lambda: next(r for r in release.review(d)["rows"] if r["id"].startswith("P18"))
         assert row()["state"] == "unmeasured" and "checks are open" in refused(lambda: made(d))
+        assert release.by_hand(row()) and [r["id"] for r in release.review(d)["rows"] if release.by_hand(r)] == [row()["id"]], "no simulation answers it"
         d.apply({"do": "waive", "finding": f.key, "reason": "an adapter with these legs carries the FPGA"})
         assert row()["state"] == "waived", row()
         d.apply({"do": "design_chip", "name": "counter", "verilog": COUNTER.replace("[3:0]", "[5:0]"), "test": COUNTS})

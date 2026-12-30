@@ -149,7 +149,9 @@ def _open(box, context, got, paragraphs):
         paragraphs(box, context, f"{r['what']}. {r['said']}", ICONS[r["state"]], 3)
     if len(left) > MOST:
         box.label(text=f"and {len(left) - MOST} more")
-    if any(r["state"] in (release.STALE, release.UNMEASURED) for r in left):
+    if any(release.by_hand(r) for r in left):
+        paragraphs(box, context, "What was left out, made up or can't be checked waits for you: put it right, or accept it on the Checks tab and say why.", "INFO", 3)
+    if any(r["state"] in (release.STALE, release.UNMEASURED) and not release.by_hand(r) for r in left):
         box.operator("atlas.release_look", text="Simulate and test those out of date", icon="FILE_REFRESH").run = 1
     for x in got["remarks"]:
         paragraphs(box, context, x, "INFO", 3)

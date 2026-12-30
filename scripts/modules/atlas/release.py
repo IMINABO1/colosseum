@@ -170,6 +170,11 @@ def review(design: Design) -> dict:
     return {"version": v.number if v else 0, "ready": bool(rows) and all(r["state"] in GOOD for r in rows), "rows": rows, "warnings": warnings, "off": off, "limits": limits, "remarks": remarks, "needs": want}
 
 
+def by_hand(row: dict) -> bool:
+    """Whether no simulation or test can answer it, so that somebody has to put it right or accept it."""
+    return row["id"].partition(":")[0] in UNSEEN
+
+
 def _still_accepted(design, want: dict, rows: list, warnings: list):
     """Add who accepted what, and open again what was accepted too long ago."""
     known = _accepted_by(design, [r["accepted"]["key"] for r in [*rows, *warnings] if "accepted" in r]) if design.root is not None else {}
