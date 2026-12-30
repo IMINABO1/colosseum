@@ -30,6 +30,7 @@ MOST = 20_000_000       # bytes in one of them
 HANDS = 900             # s to wait for the person to do something, or to answer
 CRASH = re.compile(r"Guru Meditation Error|\bBacktrace:|abort\(\) was called|assert failed|Brownout detector|\brst:0x[0-9a-f]+|Stack smashing|CORRUPT HEAP|Hard ?Fault|Traceback \(most recent call last\)", re.I)
 FREE = ("listen", "stop")                                   # what the assistant may do without asking
+CAME = {"passed": "passed", "failed": "did not pass", "unsure": "can't be told", "partial": "is incomplete, because not every check can be made"}
 ACTS = ("upload", "test", "restart", "send")                # what only the person can say yes to
 
 
@@ -204,12 +205,24 @@ def on_it(root, data: dict, plug: Plug) -> str:
     if (k := _known(root).get(plug.key)) is None:
         return "Atlas hasn't put a program on it from this design"
     when = time.strftime("%d %b %H:%M", time.localtime(k["when"]))
-    same = _mark(programs.of(data).get(k["ref"], {})) == k["files"]
-    return f"It has the program of {k['ref']}, put on it {when}" + ("" if same else ". The program has changed since")
+    said = f"It has the program of {k['ref']}, put on it {when}"
+    if _mark(programs.of(data).get(k["ref"], {})) != k["files"]:
+        return f"{said}. The program has changed since"
+    if "pins" not in k:
+        return f"{said}. Which pins it was compiled for wasn't kept, so put it on again to be sure"
+    return said + ("" if _pins(Circuit(data), k["ref"]) == k["pins"] else ". Its pins have changed since, so put it on again")
 
 
 def _mark(files: dict) -> str:
     return hashlib.sha1(json.dumps(sorted(files.items())).encode()).hexdigest()[:16]
+
+
+def _pins(ckt: Circuit, ref: str) -> str:
+    """Changes when a program would be compiled for other pins or another board. The remarks in the pins file don't count."""
+    if board_of(ckt.devices.get(ref)) is None:
+        return ""
+    lines = [line.partition("//")[0].rstrip() for line in programs.pins_of(ckt, ref).splitlines()]
+    return _mark({"pins": "\n".join(lines), "board": board_of(ckt.devices[ref])["fqbn"]})
 
 
 def able(ckt: Circuit) -> list[str]:
@@ -516,7 +529,7 @@ class Heart:
         known.pop(self.plug.key, None)      # until it is known to be there
         _write(self.folder / "on.json", known)
         plugged.upload(b, self.plug)
-        _write(self.folder / "on.json", {**known, self.plug.key: {"ref": ref, "files": _mark(files), "when": time.time(), "speed": plugged.speed_of(files), "greets": plugged.greetings(files)}})
+        _write(self.folder / "on.json", {**known, self.plug.key: {"ref": ref, "files": _mark(files), "pins": _pins(ckt, ref), "when": time.time(), "speed": plugged.speed_of(files), "greets": plugged.greetings(files)}})
         self.show(uploaded=time.time())
 
     # tests
@@ -526,8 +539,10 @@ class Heart:
         for i, name in enumerate(names):
             self.show(state="testing", test={"name": name, "k": i + 1, "of": len(names)}, said="")
             got.append(self._test(d, ref, name, stands))
-        good = sum(g["ok"] for g in got)
-        self.show(said=f"{good} of {len(got)} code tests passed on the board." if len(got) != 1 else f"The code test {names[0]} {'passed' if good else 'did not pass'} on the board.", wrong=good < len(got), test=None)
+        came = [code_tests.outcome(g) for g in got]
+        good, partly = came.count("passed"), came.count("partial")
+        self.show(said=f"{good} of {len(got)} code tests passed on the board" + (f", and {partly} {'is' if partly == 1 else 'are'} incomplete, because not every check can be made there" if partly else "") + "."
+                  if len(got) != 1 else f"The code test {names[0]} {CAME[came[0]]} on the board.", wrong=good < len(got), test=None)
 
     def _test(self, d: Design, ref: str, name: str, stands: dict) -> dict:
         """Run one test on the board and keep what came of it. stands: what the person has set by hand so far."""
@@ -545,7 +560,7 @@ class Heart:
         except CommandError as e:
             got["wrong"] = str(e)
         self._keep(name, got, began)
-        self.note(f"Code test {name} {'passed' if got['ok'] else 'did not pass'}")
+        self.note(f"Code test {name} {CAME[code_tests.outcome(got)]}")
         return got
 
     def _keep(self, name: str, got: dict, began: float):
@@ -603,7 +618,7 @@ class Heart:
                 paused = time.perf_counter() - self.zero - t
                 times.append((self.zero + t + paused, t))
         self._until(self.zero + plan.seconds + paused + LATE + .03)
-        got["rows"] = [[c.line, *self._judge(c, ref, *more)] for c, *more in seen] + [[c.line, None, f"Can't be checked on the board: {unseen(c, ref)}"] for c in plan.checks if c not in can]
+        got["rows"] = [[c.line, *self._judge(c, ref, *more)] for c, *more in seen] + [[c.line, None, f"{code_tests.UNMADE}{unseen(c, ref)}"] for c in plan.checks if c not in can]
         got["rows"].sort(key=lambda r: r[0])
         falls = [(w.replace("{}", fmt(self._clock(t, times), "s"), 1), "restarted" in w[:10]) for t, w in self.falls]
         fell = [f"{ref} {w}." for w, again in falls if not (again and plan.restarts)]
@@ -611,8 +626,7 @@ class Heart:
         got["notes"] = [*fell, *([] if self.greets else [f"A restart wouldn't be noticed here, because the program of {ref} prints nothing that it only prints when it starts."]),
                         *([f"The board ran on for {fmt(held, 's')} while it waited for you, so what the program counts from its start is that much ahead of the test."] if held > .5 else []),
                         *(["The movement of this test exists only in the simulation. On the board only the program and what is wired to it ran."] if plan.movement else [])]
-        made = {c.line for c in can}
-        got["ok"] = not fell and all(ok for line, ok, _ in got["rows"] if line in made)
+        got["ok"] = not fell and all(ok for _, ok, _ in got["rows"])
         got["told"] = programs.told({"told": {ref: [[self._clock(t, times), s] for t, s, _ in self.lines]}} if self.lines else {}, 6)
 
     @staticmethod

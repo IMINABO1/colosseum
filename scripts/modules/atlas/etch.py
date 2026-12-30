@@ -215,7 +215,7 @@ def _holes(b, name: str, used: list[str]) -> list[Page]:
     else:
         notes.append(f"Only the {used[0]} has copper to etch.")
     track, gap = finest(b)
-    fine = [f"thinnest track {track:.2f} mm"] * (track is not None) + [f"smallest gap {gap:.2f} mm"] * (gap is not None)
+    fine = [f"{what} {v:.2f} mm" for what, v in (("thinnest track", track), ("smallest gap", gap)) if v is not None]
     if fine:
         s = f"Finest copper: {', '.join(fine)}."
         if (track or 1) < .4 or (gap or 1) < .295:

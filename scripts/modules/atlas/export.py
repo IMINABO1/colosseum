@@ -4,9 +4,13 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
+import tempfile
+from collections import Counter
 from pathlib import Path
 
-from .rules import Context
+from .doc import CommandError
+from .rules import Context, check
 
 
 def step(design, folder: Path) -> list[Path]:
@@ -276,12 +280,54 @@ def robots(design, folder: Path) -> list[Path]:
     return robot.again(design, folder)
 
 
-def everything(design) -> list[Path]:
-    """Writes every file, and removes the ones an earlier export wrote that this design no longer has."""
+def _fit_to_make(design):
+    """Refuse a board that is known to be wrong."""
+    ctx = Context(design)
+    if not ctx.board.exists:
+        return
+    if errors := check(design, ("elec", "board"), ctx).errors:
+        many = Counter(f.title for f in errors)
+        what = "; ".join(f"{title} ({n} times)" if n > 1 else title for title, n in list(many.items())[:4]) + (f"; and {len(many) - 4} more" if len(many) > 4 else "")
+        raise CommandError(f"the board isn't ready to be made: {what}. Fix or accept what Checks lists, or export a draft")
+
+
+def _publish(staged: Path, before: Path, names: list[str], folder: Path):
+    """Move finished files into place, all of them or none."""
+    done = []
+    try:
+        for name in names:
+            to, was = folder / name, before / name
+            to.parent.mkdir(parents=True, exist_ok=True)
+            if to.exists():
+                was.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(to, was)
+            done.append((to, was))
+            os.replace(staged / name, to)
+    except OSError as e:
+        for to, was in reversed(done):
+            to.unlink(missing_ok=True)
+            if was.exists():
+                os.replace(was, to)
+        raise CommandError(f"{name} couldn't be written ({e.strerror}), so the files of the last export were left as they were. Close it in other programs and export again") from None
+
+
+def everything(design, draft: bool = False) -> list[Path]:
+    """Writes every file, and removes the ones an earlier export wrote that this design no longer has. If one can't be made, the last export stays whole.
+    A board with open errors is only written as a draft, which goes into a folder of its own."""
     from . import harness
-    folder = design.root / "export"
+    if not draft:
+        _fit_to_make(design)
+    folder, work = design.root / ("export-draft" if draft else "export"), design.root / ".atlas"
     folder.mkdir(exist_ok=True)
-    out = [*step(design, folder), *gerber(design, folder), *etching_sheet(design, folder), *assembly_files(design, folder), *parts_list(design, folder), *harness.files(design, folder), *pins_files(design, folder), *programs(design, folder), *chip_files(design, folder), *drawings(design, folder), *robots(design, folder)]
+    work.mkdir(exist_ok=True)
+    packages = robots(design, folder)
+    with tempfile.TemporaryDirectory(dir=work, prefix="export-", ignore_cleanup_errors=True) as t:
+        new, before = Path(t, "new"), Path(t, "before")
+        new.mkdir()
+        made = [*step(design, new), *gerber(design, new), *etching_sheet(design, new), *assembly_files(design, new), *parts_list(design, new), *harness.files(design, new), *pins_files(design, new), *programs(design, new), *chip_files(design, new), *drawings(design, new)]
+        names = [p.relative_to(new).as_posix() for p in made]
+        _publish(new, before, names, folder)
+    out = [*(folder / name for name in names), *packages]
     kept = folder / ".atlas_export.json"
     try:
         before = json.loads(kept.read_text(encoding="utf-8"))

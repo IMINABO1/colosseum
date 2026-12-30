@@ -1,5 +1,6 @@
 """The files that go to a workshop or a board house say what the design says."""
 import csv
+import os
 import sys
 import tempfile
 import time
@@ -7,11 +8,13 @@ from pathlib import Path
 
 from test_assembly import f, make
 from test_board import small
+from test_code_tests import saved
 from test_solve import build, sym, supply, wire
 
-from atlas import export
+from atlas import etch, export
 from atlas.draw.views import draw_view
-from atlas.doc import Design
+from atlas.doc import CommandError, Design
+from atlas.rules import Context
 
 
 def rows(d, folder):
@@ -100,6 +103,75 @@ def test_deleting_a_part_with_its_wires():
     for c in ({"do": "disconnect", "wire": mine}, {"do": "delete_symbol", "ref": "LD1"}):
         d._one(c, 0)
     assert "LD1" not in d.data["circuit"]["symbols"] and not d.data["circuit"]["junctions"]
+
+
+def files(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def refused(d, **k):
+    try:
+        export.everything(d, **k)
+    except CommandError as e:
+        return str(e)
+    raise AssertionError("not refused")
+
+
+def board(folder):
+    d = saved(small(), folder)
+    d.apply({"do": "autoroute"})
+    return d
+
+
+def test_a_board_with_a_short_is_only_exported_as_a_draft():
+    with tempfile.TemporaryDirectory() as t:
+        d = board(t)
+        export.everything(d)
+        before = files(Path(t) / "export")
+        d.apply({"do": "add_track", "net": "J1.1", "pts": [[6, 16], [6, 10.9]]})
+        assert "Short circuit on the board" in refused(d)
+        assert files(Path(t) / "export") == before
+        made = export.everything(d, draft=True)
+        assert made and all(p.is_file() and p.parent.name == "export-draft" for p in made) and files(Path(t) / "export") == before
+
+
+def test_a_board_whose_copper_is_far_apart_exports():
+    with tempfile.TemporaryDirectory() as t:
+        d = Design(t)
+        d.apply([sym("TERMINAL_2", "J1"), sym("TERMINAL_2", "J2"), wire("J1.1", "J2.1"), wire("J1.2", "J2.2"), {"do": "set_board", "size": [50, 32]},
+                 {"do": "place_part", "ref": "J1", "at": [15, 8]}, {"do": "place_part", "ref": "J2", "at": [15, 24]}, {"do": "autoroute"}])
+        track, gap = etch.finest(Context(d).board)
+        assert track and gap is None
+        assert "board-etch.pdf" in {p.name for p in export.everything(d)}
+
+
+def test_an_export_that_stops_halfway_leaves_the_last_one_whole():
+    with tempfile.TemporaryDirectory() as t:
+        d = board(t)
+        export.everything(d)
+        before = files(Path(t) / "export")
+        d.apply({"do": "add_label", "net": "OTHER", "at": [30, 30]})
+        kept, replace = export.parts_list, os.replace
+        try:
+            export.parts_list = lambda *a: 1 / 0
+            try:
+                export.everything(d)
+                raise AssertionError("it was meant to stop")
+            except ZeroDivisionError:
+                pass
+            assert files(Path(t) / "export") == before
+            export.parts_list = kept
+
+            def held(a, b):
+                if Path(a) == Path(t) / "export" / "board.drl":
+                    raise PermissionError(13, "in use")
+                replace(a, b)
+            os.replace = held
+            assert "board.drl couldn't be written" in refused(d)
+        finally:
+            export.parts_list, os.replace = kept, replace
+        assert files(Path(t) / "export") == before
+        assert not list((Path(t) / ".atlas").glob("export-*"))
 
 
 if __name__ == "__main__":

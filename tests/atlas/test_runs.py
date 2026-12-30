@@ -258,6 +258,21 @@ def test_the_assistant_can_use_them():
     asyncio.run(go())
 
 
+def test_a_goal_is_judged_again_when_a_dimension_it_names_changes():
+    with tempfile.TemporaryDirectory() as t:
+        d = Design(t)
+        limit = {"do": "set_param", "name": "threshold", "value": 6}
+        d.apply([*rc(), limit])
+        charge(d)
+        d.apply({"do": "add_goal", "id": "limit", "expect": "highest('C1') < threshold"})
+        state = lambda: [(g["state"], g["run"]) for g in goals.standing(d)]
+        assert state() == [("met", 1)]
+        d.apply({**limit, "value": 4})
+        assert state() == [("missed", 1)] and goals.findings(d)[0].severity == "error" and goals.again(d) == []
+        d.apply({**limit, "value": 6})
+        assert state() == [("met", 1)]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and (len(sys.argv) < 2 or name in sys.argv[1:]):

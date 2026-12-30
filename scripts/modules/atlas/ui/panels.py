@@ -1067,6 +1067,11 @@ def open_design(root):
 class ATLAS_OT_export(bpy.types.Operator):
     """Write STEP, STL, Gerber, drill, an etching sheet, a parts list and the code's pins file into the design's export folder"""
     bl_idname, bl_label = "atlas.export", "Export for making"
+    draft: BoolProperty(options={"SKIP_SAVE", "HIDDEN"})
+
+    @classmethod
+    def description(cls, context, props):
+        return "Write the same files into the folder export-draft, also when the board has open problems. Not for making" if props.draft else cls.__doc__
 
     @classmethod
     def poll(cls, context):
@@ -1076,10 +1081,14 @@ class ATLAS_OT_export(bpy.types.Operator):
         from ..export import everything
         if S.refused():
             return {"CANCELLED"}
+        try:
+            files = everything(S.design, self.draft)
+        except CommandError as e:
+            S.say(f"Not exported: {e}.", True)
+            return {"CANCELLED"}
         if S.report.errors:
-            S.say(f"Exported with {sum(a.worst.severity == 'error' for a in S.alerts)} open problems. Look at Checks before you make it.", True)
-        files = everything(S.design)
-        if not S.report.errors:
+            S.say(f"Exported {'a draft ' * self.draft}with {sum(a.worst.severity == 'error' for a in S.alerts)} open problems. Look at Checks before you make it.", True)
+        else:
             S.say(f"Wrote {len(files)} files to {files[0].parent}")
         return {"FINISHED"}
 
@@ -1121,6 +1130,7 @@ class ATLAS_MT_file(bpy.types.Menu):
                 la.operator("atlas.open", text=Path(r).name).path = r
         la.separator()
         la.operator("atlas.export", icon="EXPORT")
+        la.operator("atlas.export", text="Export a draft", icon="FILE").draft = True
         la.separator()
         la.operator("wm.quit_blender", text="Quit", icon="QUIT")
 

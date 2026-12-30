@@ -260,12 +260,13 @@ def test_a_code_test_runs_on_the_board_beside_the_simulation():
         code_tests.trial(s.root, s.d.data, "talk")
         row, asked = tested(s, "talk")
         b = row["board"]
-        assert (row["state"], b["state"], asked, s.uploads, b["real"]) == ("passed", "passed", [], 1, False), b
+        assert (row["state"], b["state"], asked, s.uploads, b["real"]) == ("passed", "partial", [], 1, False), b
         assert [ok for _, ok, _ in b["rows"]] == [True, True, None, True, True] and "nothing measures this pin" in b["rows"][2][2]
-        assert "passed, 4 checks; 1 can't be made there" in code_tests.in_words(row) and "isn't a real board" in code_tests.in_words(row)
+        assert "INCOMPLETE. 4 checks passed, but 1 can't be made there: line 4: nothing measures this pin" in code_tests.in_words(row) and "isn't a real board" in code_tests.in_words(row)
         k, text, here, there = code_tests.beside(row)[2]
         assert (k, text, here[0], there[0]) == (4, "check A1.D13 = low", True, None) and "D13 is low" in here[1]
-        assert bench.now(s.root)["said"] == "The code test talk passed on the board."
+        j = bench.now(s.root)
+        assert j["said"] == "The code test talk is incomplete, because not every check can be made on the board." and j["wrong"]
         add(s.d, "talk", 'wait 1 s\ncheck A1 printed "hello"')
         assert next(iter(code_tests.standing(s.root, s.d.data)))["board"]["state"] == "old"
 
@@ -280,7 +281,7 @@ def test_the_person_presses_the_switch_and_the_clock_waits():
             time.sleep(.2)
             return "yes"
         row, asked = tested(s, "press", hand)
-        assert asked == ["Set SW1 open and RV1 to 50%", "Set SW1 closed"] and row["board"]["state"] == "passed", (asked, row["board"])
+        assert asked == ["Set SW1 open and RV1 to 50%", "Set SW1 closed"] and row["board"]["state"] == "partial", (asked, row["board"])
         assert "waited for you" in " ".join(row["board"]["notes"])
         row, asked = tested(s, "press")
         assert row["board"]["state"] == "failed" and "couldn't be set by hand" in code_tests.on_board(row)
@@ -479,3 +480,28 @@ def test_the_assistant_cannot_put_a_scratch_copy_on_the_board():
             assert "scratch copy" in refused(lambda: tool("upload")) and not asked
         finally:
             drafts.current = kept
+
+
+def test_a_test_passes_on_the_board_only_when_every_check_was_made():
+    got = lambda *rows, **k: code_tests.outcome({"wrong": "", "fell": 0, "ok": True, "rows": [[i, *r] for i, r in enumerate(rows)], **k})
+    yes, no, unmade, close = (True, ""), (False, ""), (None, f"{code_tests.UNMADE}nothing measures this pin"), (None, "Too close to tell")
+    assert got(yes, yes) == "passed" and got(yes, unmade) == "partial" and got(yes, unmade, no) == "failed" and got(yes, close, unmade) == "unsure"
+    assert got(yes, fell=1) == "failed" and got(wrong="unplugged") == "failed" and got() == "unsure"
+
+
+def test_a_board_whose_pins_were_moved_has_an_old_program():
+    plug, text = Plug("COM3"), '#include "pins.h"\nvoid setup() { pinMode(LED_D1_PIN, OUTPUT); }\nvoid loop() {}'
+    with tempfile.TemporaryDirectory() as t:
+        d = saved(lamp(text), t)
+        said = lambda: bench.on_it(t, d.data, plug)
+        record = {"ref": "A1", "when": 1e9, "files": bench._mark(programs.of(d.data)["A1"])}
+        put = lambda **more: bench._write(bench._folder(t) / "on.json", {plug.key: {**record, **more}})
+        put()
+        assert "wasn't kept" in said()
+        put(pins=bench._pins(Circuit(d.data), "A1"))
+        assert "has the program of A1" in said() and "since" not in said()
+        d.apply({"do": "rename_symbol", "ref": "R1", "to": "R7"})
+        assert "since" not in said(), "only a remark in the pins file is different"
+        w = next(w for w in d.data["circuit"]["wires"].values() if "A1.D9" in (w["from"], w["to"]))
+        w["from" if w["from"] == "A1.D9" else "to"] = "A1.D8"
+        assert "Its pins have changed since" in said()

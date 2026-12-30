@@ -36,6 +36,7 @@ from .elec.live import SERIAL, is_pot, upsets
 from .rules import ERROR, WARNING, Finding
 
 HOME = "tests"          # under .atlas, a folder for each test, so that they don't push the person's own simulations out
+UNMADE = "Can't be checked on the board: "
 KEEP = 3                # runs of each test
 SPAN = {"us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1.0, "min": 60.0}
 WORDS = {"closed": "closed", "open": "open", "on": "closed", "off": "open", "pressed": "closed", "released": "open"}
@@ -537,12 +538,17 @@ def standing(root, data: dict, ckt: Circuit | None = None) -> list[dict]:
     return out
 
 
+def outcome(got: dict) -> str:
+    """What came of a test on the real board: passed only if every check of it was made and holds, failed, partial when nothing there measures some of them, or unsure."""
+    if got["wrong"] or got.get("fell") or any(ok is False for _, ok, _ in got["rows"]):
+        return "failed"
+    left = [said for _, ok, said in got["rows"] if ok is None]
+    return "passed" if got["rows"] and not left else "partial" if left and all(s.startswith(UNMADE) for s in left) else "unsure"
+
+
 def _on_board(got: dict | None, mark: str) -> dict | None:
-    """What came of a test on the real board, and whether that still counts. Its state is passed, failed, unsure or old."""
-    if got is None:
-        return None
-    failed = got["wrong"] or got.get("fell") or any(ok is False for _, ok, _ in got["rows"])
-    return {**got, "state": "old" if got["mark"] and got["mark"] != mark else "passed" if got["ok"] else "failed" if failed else "unsure"}
+    """What came of a test on the real board, and whether that still counts. Its state is an outcome, or old."""
+    return None if got is None else {**got, "state": "old" if got["mark"] and got["mark"] != mark else outcome(got)}
 
 
 def on_board(row: dict) -> str:
@@ -560,7 +566,9 @@ def on_board(row: dict) -> str:
         return f"{where}: FAILED. {'; '.join([*b['notes'][:b.get('fell', 0)], *bad])}"
     if b["state"] == "unsure":
         return f"{where}: can't be told. {'; '.join(f'line {k}: {said}' for k, _, said in left if 'too close' in said.lower())}"
-    return f"{where}: passed, {len(made)} check{'s' * (len(made) != 1)}" + (f"; {len(left)} can't be made there" if left else "")
+    if b["state"] == "partial":
+        return f"{where}: INCOMPLETE. {len(made)} check{'s' * (len(made) != 1)} passed, but {len(left)} can't be made there: {'; '.join(f'line {k}: {said.removeprefix(UNMADE)}' for k, _, said in left)}"
+    return f"{where}: passed, {len(made)} check{'s' * (len(made) != 1)}"
 
 
 def beside(row: dict) -> list[tuple[int, str, tuple, tuple]]:

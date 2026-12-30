@@ -1,12 +1,15 @@
 import sys
+import tempfile
 import time
 
+from test_code_tests import saved
 from test_solve import build, sym, wire
 
 from atlas.elec import board as pcb
 from atlas.elec.board import Board, width_for
 from atlas.elec.circuit import Circuit
-from atlas.rules import check
+from atlas.doc import CommandError
+from atlas.rules import RULES, check
 
 
 def small():
@@ -104,6 +107,77 @@ def test_board_is_a_solid():
     b = board_solid(small().data)
     assert len(b.solid.solids()) == 1 and b.solid.is_valid
     assert 42 * 32 * 1.6 < b.solid.volume < 42 * 32 * 1.6 + 3000
+
+
+def two_tracks(x, clearance=None):
+    """Two nets side by side, the second track bent to this x."""
+    d = build(sym("TERMINAL_2", "J1"), sym("TERMINAL_2", "J2"), wire("J1.1", "J2.1"), wire("J1.2", "J2.2"), {"do": "set_board", "size": [50, 32]},
+              {"do": "place_part", "ref": "J1", "at": [15, 8]}, {"do": "place_part", "ref": "J2", "at": [15, 24]}, {"do": "add_track", "net": "J1.1", "id": "T1", "pts": [[15, 8], [15, 24]], "w": .3})
+    lay(d, x)
+    return d
+
+
+def lay(d, x):
+    if "T2" in d.data["pcb"]["tracks"]:
+        d._one({"do": "delete_track", "id": "T2"}, 0)
+    d._one({"do": "add_track", "net": "J1.2", "id": "T2", "pts": [[20.08, 8], [20.08, 11], [x, 16], [20.08, 21], [20.08, 24]], "w": .3}, 0)
+
+
+def close_copper(d):
+    return next(f for f in check(d, ["board"]).findings if f.rule == "P01")
+
+
+def test_accepting_a_small_gap_does_not_accept_a_short_or_a_smaller_gap():
+    d = two_tracks(15.4)
+    f = close_copper(d)
+    assert "0.10 mm apart" in f.message
+    d._one({"do": "waive", "finding": f.key, "reason": "looked at it"}, 0)
+    assert close_copper(d).waived and check(d, ["board"]).ok
+    lay(d, 15.35)
+    assert not close_copper(d).waived
+    lay(d, 14.8)
+    f = close_copper(d)
+    assert "short circuit" in f.message and not f.waived and not check(d, ["board"]).ok
+    d._one({"do": "waive", "finding": f.key, "reason": "joined on purpose"}, 0)
+    assert close_copper(d).waived
+    lay(d, 15.4)
+    assert close_copper(d).waived == "looked at it"
+    d.data["pcb"].setdefault("rules", {})["clearance"] = .25
+    assert not close_copper(d).waived, "it was accepted against a smaller limit"
+
+
+def test_accepting_a_track_across_many_does_not_accept_one_more():
+    d = small()
+    d._one({"do": "autoroute"}, 0)
+    d._one({"do": "add_track", "net": "J1.1", "id": "T900", "pts": [[4, 9], [38, 9]]}, 0)
+    f = next(f for f in check(d, ["board"]).errors if f.rule == "P01" and "T900" in f.where["items"])
+    assert f.kind == "short" and len(f.where["items"]) > 3, f
+    d._one({"do": "waive", "finding": f.key, "reason": "x"}, 0)
+    d._one({"do": "delete_track", "id": "T900"}, 0)
+    d._one({"do": "add_track", "net": "J1.1", "id": "T900", "pts": [[4, 9], [35, 9], [35, 20]]}, 0)
+    assert any(f.rule == "P01" and "T900" in f.where["items"] for f in check(d, ["board"]).errors)
+
+
+def test_an_accepted_gap_follows_a_renamed_net():
+    with tempfile.TemporaryDirectory() as t:
+        d = saved(two_tracks(15.4), t)
+        was = close_copper(d).key
+        d.apply({"do": "waive", "finding": was, "reason": "x"})
+        d.apply({"do": "rename_symbol", "ref": "J1", "to": "X1"})
+        assert close_copper(d).key != was and close_copper(d).waived == "x", (close_copper(d).key, d.data["rules"]["waive"])
+
+
+def test_rules_that_do_not_exist_are_refused():
+    for wrong in (["pcb"], ["board", "pcb"], "board"):
+        try:
+            check(small(), wrong)
+            raise AssertionError("not refused")
+        except CommandError as e:
+            assert "nothing was checked" in str(e)
+    d = small()
+    assert check(d, ["board"]).ran["board"] > 0
+    d.data["rules"]["severity"] = {k: "off" for k, r in RULES.items() if r.domain == "board"}
+    assert check(d, ["board"]).ran == {"board": 0}
 
 
 if __name__ == "__main__":

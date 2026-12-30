@@ -275,11 +275,12 @@ def atlas_import_design(file: str, board: bool = True) -> str:
 
 @tool
 def atlas_check(domain: str = "") -> str:
-    """Run the rules. domain: elec, board, mech or empty for all. Shows which devices work, are off, or would be damaged.
+    """Run the rules. domain: elec, board, mech, chip, code, sim or empty for all. Shows which devices work, are off, or would be damaged.
     Findings with one cause come as one, with how many are alike: fix what they share."""
     d = design()
     r, offers = check(d, (domain,) if domain else None), reuse.offer_words(d)
-    return _j({**r.as_dict(), **{k: [a.as_dict() for a in alerts.gather(fs, d.data)] for k, fs in (("errors", r.errors), ("warnings", r.warnings))}, "summary": f"{len(r.errors)} errors, {len(r.warnings)} warnings", **({"remembered": offers} if offers else {})})
+    idle = [k for k, n in r.ran.items() if not n]
+    return _j({**r.as_dict(), **{k: [a.as_dict() for a in alerts.gather(fs, d.data)] for k, fs in (("errors", r.errors), ("warnings", r.warnings))}, "summary": f"{len(r.errors)} errors, {len(r.warnings)} warnings" + (f"; no rules ran for {', '.join(idle)}, because they are all off" if idle else ""), **({"remembered": offers} if offers else {})})
 
 
 @tool

@@ -26,9 +26,11 @@ class Finding:
     key: str = ""
     waived: str = ""
     since: dict = field(default_factory=dict)       # the change it came with; see alerts.date
+    kind: str = ""          # tells apart what one rule finds in the same place, so accepting one never accepts another
+    bound: str = ""         # what accepting it holds for; when this changes, it counts as a problem again
 
     def as_dict(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if v not in (None, "", {}, [])}
+        return {k: v for k, v in asdict(self).items() if v not in (None, "", {}, []) and k not in ("kind", "bound")}
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,7 @@ class Rule:
 
 
 RULES: dict[str, Rule] = {}
+DOMAINS = ("elec", "board", "mech", "chip", "code", "sim")
 ASSERT_CALLS = {"V": "elec", "I": "elec", "P": "elec", "mass": "mech", "gap": "mech", "size": "mech"}
 
 
@@ -133,7 +136,10 @@ def _where_key(where: dict) -> str:
 def check(design, domains: Iterable[str] | None = None, ctx: Context | None = None) -> Report:
     from .elec import rules as _e  # noqa: F401
     from .elec import board_rules as _b  # noqa: F401
-    wanted = set(domains or ("elec", "board", "mech", "chip", "code", "sim"))
+    wanted = set(domains or DOMAINS)
+    if unknown := wanted - set(DOMAINS):
+        from .doc import CommandError
+        raise CommandError(f"there are no rules for {', '.join(sorted(map(repr, unknown)))}, so nothing was checked; use {', '.join(DOMAINS)}")
     if "mech" in wanted:
         from .mech import rules as _m  # noqa: F401
         from . import harness  # noqa: F401
@@ -141,17 +147,19 @@ def check(design, domains: Iterable[str] | None = None, ctx: Context | None = No
         from .mech import loads  # noqa: F401
     ctx = ctx or Context(design)
     sev, waive = design.data["rules"]["severity"], design.data["rules"]["waive"]
-    findings, ran = [], {}
+    findings, ran = [], dict.fromkeys((k for k in DOMAINS if k in wanted), 0)
     for r in RULES.values():
         level = sev.get(r.id, r.severity)
         if r.domain not in wanted or level == OFF:
             continue
-        ran[r.domain] = ran.get(r.domain, 0) + 1
+        ran[r.domain] += 1
         seen: dict[str, int] = {}
         for f in _run(r, ctx):
             f.rule, f.title, f.domain = r.id, f.title or r.title, r.domain
             f.severity = level if level != r.severity else (f.severity or level)
-            base = f"{r.id}:{_where_key(f.where)}"
+            if r.domain == "board" and not f.bound and f.measured is not None and f.limit is not None:
+                f.bound = f"{f.measured:g}/{f.limit:g}"
+            base = f"{r.id}{f.kind and '-' + f.kind}:{_where_key(f.where)}{f.bound and '@' + f.bound}"
             seen[base] = seen.get(base, 0) + 1
             f.key = base if seen[base] == 1 else f"{base}#{seen[base]}"
             f.waived = waive.get(f.key, "")
@@ -177,8 +185,8 @@ def _run(r, ctx) -> list[Finding]:
         return [found(f"Rule {r.id} ({r.title}) stopped with {type(e).__name__}: {e}. It checked nothing.", "This is a fault in Atlas, not in your design.", ERROR, "Rule could not run")]
 
 
-def found(message: str, fix: str = "", severity: str = "", title: str = "", measured=None, limit=None, unit="", **where) -> Finding:
-    return Finding("", title, message, fix, severity, "", {k: [x for x in v if ".*" not in str(x)] if isinstance(v, (set, tuple, list)) else v for k, v in where.items() if v}, measured, limit, unit)
+def found(message: str, fix: str = "", severity: str = "", title: str = "", measured=None, limit=None, unit="", kind="", bound="", **where) -> Finding:
+    return Finding("", title, message, fix, severity, "", {k: [x for x in v if ".*" not in str(x)] if isinstance(v, (set, tuple, list)) else v for k, v in where.items() if v}, measured, limit, unit, kind=kind, bound=bound)
 
 
 def _asserts(ctx: Context, wanted) -> list[Finding]:

@@ -251,11 +251,16 @@ def _call(args, cwd=None) -> subprocess.CompletedProcess:
         raise CommandError(f"compiling took more than {WAIT // 60} minutes") from None
 
 
+def pins_of(ckt: Circuit, ref: str) -> str:
+    """The pins file that a program is compiled with."""
+    return ckt.data["code"][ref].get("pins") or pins_file(ckt, ref)
+
+
 def build(ckt: Circuit, ref: str) -> Build:
     """Compile the program of a part. The same program is only compiled once on a computer."""
     files = get(of(ckt.data), ref, "program for")
     board = board_of(ckt.devices[ref])
-    pins = _pins_name(board), ckt.data["code"][ref].get("pins") or pins_file(ckt, ref)
+    pins = _pins_name(board), pins_of(ckt, ref)
     if board["language"] == "python":
         from . import pi
         mistakes = [m for name, text in files.items() for m in _python(name, text)]

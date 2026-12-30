@@ -178,13 +178,19 @@ def standing(design) -> list[dict]:
         if r is None:
             out.append({**row, "state": "unrun", "said": ""})
             continue
-        known = seen.get(id)
-        if not known or known[:2] != [g["expect"], r["run"]]:
-            known = [g["expect"], r["run"], *judge(root, r["run"], g["expect"], design.params)]
+        known, asked = seen.get(id), _asked(g["expect"], design.params)
+        if not known or known[:2] != [asked, r["run"]]:
+            known = [asked, r["run"], *judge(root, r["run"], g["expect"], design.params)]
             _remember(root, {id: known})
         state = "unclear" if known[2] is None else "old" if r["print"] != _fingerprint(design.data, r["kind"]) else "met" if known[2] else "missed"
         out.append({**row, "state": state, "said": known[3], "was": known[2]})
     return out
+
+
+def _asked(expect: str, params: dict) -> str:
+    """What a goal expects, with the dimensions it names as they are now."""
+    names = {n.id for n in ast.walk(ast.parse(expect.strip(), mode="eval")) if isinstance(n, ast.Name)}
+    return json.dumps([expect, {k: params[k] for k in sorted(names & set(params))}], default=str)
 
 
 def in_words(row: dict) -> str:

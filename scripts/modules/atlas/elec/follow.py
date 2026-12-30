@@ -44,7 +44,8 @@ class Follower:
         waive = data["rules"]["waive"]
         for key in list(waive):
             rule, colon, ids = key.partition(":")
-            new = rule + colon + "+".join(self._name(x) for x in ids.split("+"))
+            ids, at, bound = ids.rpartition("@") if rule.startswith("P") and "@" in ids else (ids, "", "")
+            new = rule + colon + "+".join(self._name(x) for x in ids.split("+")) + at + bound
             if new != key:
                 waive[new] = waive.pop(key)
 
