@@ -490,6 +490,8 @@ def _alert(b, context, a, shown, wide):
     paragraphs(b, context, ("The worst: " if many > 1 and f.rule == "M01" else "For example: " if many > 1 else "") + f.message, wide=wide)
     if f.fix:
         paragraphs(b, context, f.fix, "FORWARD", 3, wide)
+    if once := [x for x in a.findings if x.accepted_before]:
+        paragraphs(b, context, f"You accepted {'this' if many == 1 else f'{len(once)} of these'} before: “{once[0].accepted_before}”. {'It is' if many == 1 else 'They are'} worse now, or what you accepted then wasn't kept.", "RECOVER_LAST", 3, wide)
     if many == 1:
         return
     page = _open.get(a.key)
@@ -925,6 +927,8 @@ class ATLAS_OT_accept(bpy.types.Operator):
     why: StringProperty(name="Why", options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
+        a, f = _found(self.key)
+        self.why = next((x.accepted_before for x in (a.findings if a and a.key == self.key else [f] if f else []) if x.accepted_before), "")
         return context.window_manager.invoke_props_dialog(self, width=360)
 
     def execute(self, context):

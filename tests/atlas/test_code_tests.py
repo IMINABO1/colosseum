@@ -13,7 +13,7 @@ from atlas.doc import COMMANDS, Design
 from atlas.elec import programs, spice
 from atlas.elec.circuit import Circuit
 from atlas.mech import moves
-from atlas.rules import check
+from atlas.rules import check, stem
 
 LAMP = '''#include "pins.h"
 int n = 0;
@@ -200,8 +200,8 @@ def test_a_test_notices_a_change_and_keeps_what_it_saw():
         rows = ct.run(root, d.data)
         assert states() == ["passed", "failed"], [ct.in_words(r) for r in rows]
         f, = [f for f in check(d, ("sim",)).findings if f.rule == "code_test"]
-        assert f.severity == "error" and f.key == "code_test:b" and "A1.D9 is high" in f.message and "line 3" in f.message.lower(), f
-        COMMANDS["waive"](d, "code_test:b", "known")
+        assert f.severity == "error" and stem(f.key) == "code_test:b" and "A1.D9 is high" in f.message and "line 3" in f.message.lower(), f
+        COMMANDS["waive"](d, f.key, "known")
         assert next(f for f in ct.findings(root, d.data)).waived == "known"
         before = [ct._kept(root, n)["when"] for n in "ab"]
         ct.run(root, d.data)

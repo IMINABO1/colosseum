@@ -33,7 +33,7 @@ from .elec.circuit import Circuit
 from .elec.firmware import pins_file
 from .elec.library import fmt
 from .elec.live import SERIAL, is_pot, upsets
-from .rules import ERROR, WARNING, Finding
+from .rules import ERROR, WARNING, Accepted, Finding, digest
 
 HOME = "tests"          # under .atlas, a folder for each test, so that they don't push the person's own simulations out
 UNMADE = "Can't be checked on the board: "
@@ -603,23 +603,24 @@ def simulated(row: dict) -> str:
 
 
 def findings(root, data: dict, ckt: Circuit | None = None) -> list[Finding]:
-    out, waive = [], data["rules"]["waive"]
+    out, accepted = [], Accepted(data["rules"]["waive"])
     for row in standing(root, data, ckt):
         about = f" It is there because: {row['why']}." if row["why"] else ""
         if (row.get("board") or {}).get("state") == "failed":
             key = f"code_test_board:{row['name']}"
-            out.append(Finding("code_test", f"Code test {row['name']} failed on the real board", f"{on_board(row)}. In simulation it {'passed' if row['state'] == 'passed' else 'has not passed either'}.{about}",
-                               "Compare what the two said, and change the program, the circuit or the wiring.", ERROR, "sim", {}, key=key, waived=waive.get(key, "")))
+            out.append(accepted.settle(Finding("code_test", f"Code test {row['name']} failed on the real board", f"{on_board(row)}. In simulation it {'passed' if row['state'] == 'passed' else 'has not passed either'}.{about}",
+                               "Compare what the two said, and change the program, the circuit or the wiring.", ERROR, "sim", bound=digest([of(data)[row["name"]]["test"], on_board(row)])), key))
         if row["state"] == "passed":
             continue
-        key = f"code_test:{row['name']}"
+        key, bound = f"code_test:{row['name']}", digest([of(data)[row["name"]]["test"], row["state"], why(row)])
         if row["state"] == "failed":
             title, message, fix, level = f"Code test {row['name']} failed", f"{why(row)}.{about}", "Change the program or the circuit, and run the test again.", ERROR
         elif row["state"] == "wrong":
             title, message, fix, level = f"Code test {row['name']} can't be run", f"{row['said']}.{about}", "Change the test, or what it is about.", ERROR
         else:
             title, message, fix, level = f"Code test {row['name']} not checked", (f"The design has changed since it last {'passed' if row['was'] else 'failed'}." if row["state"] == "old" else "It hasn't run yet.") + about, "Run the code tests.", WARNING
-        out.append(Finding("code_test", title, message[:1].upper() + message[1:], fix, level, "sim", {}, key=key, waived=waive.get(key, "")))
+            key, bound = f"code_test-unchecked:{row['name']}", ""
+        out.append(accepted.settle(Finding("code_test", title, message[:1].upper() + message[1:], fix, level, "sim", bound=bound), key, f"code_test:{row['name']}"))
     return out
 
 

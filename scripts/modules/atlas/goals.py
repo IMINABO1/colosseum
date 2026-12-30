@@ -9,7 +9,7 @@ import math
 from . import runs
 from .doc import CommandError, Design, check_id, command, get
 from .expr import ExprError, call_names, evaluate
-from .rules import ERROR, WARNING, Finding
+from .rules import ERROR, WARNING, Accepted, Finding, asked, digest
 
 CALLS = ("lowest", "highest", "average", "start", "end", "at", "first", "hits")
 SEEN = "goals.json"
@@ -178,19 +178,13 @@ def standing(design) -> list[dict]:
         if r is None:
             out.append({**row, "state": "unrun", "said": ""})
             continue
-        known, asked = seen.get(id), _asked(g["expect"], design.params)
-        if not known or known[:2] != [asked, r["run"]]:
-            known = [asked, r["run"], *judge(root, r["run"], g["expect"], design.params)]
+        known, now = seen.get(id), json.dumps(asked(g["expect"], design.params), default=str)
+        if not known or known[:2] != [now, r["run"]]:
+            known = [now, r["run"], *judge(root, r["run"], g["expect"], design.params)]
             _remember(root, {id: known})
         state = "unclear" if known[2] is None else "old" if r["print"] != _fingerprint(design.data, r["kind"]) else "met" if known[2] else "missed"
         out.append({**row, "state": state, "said": known[3], "was": known[2]})
     return out
-
-
-def _asked(expect: str, params: dict) -> str:
-    """What a goal expects, with the dimensions it names as they are now."""
-    names = {n.id for n in ast.walk(ast.parse(expect.strip(), mode="eval")) if isinstance(n, ast.Name)}
-    return json.dumps([expect, {k: params[k] for k in sorted(names & set(params))}], default=str)
 
 
 def in_words(row: dict) -> str:
@@ -203,18 +197,20 @@ def in_words(row: dict) -> str:
 
 
 def findings(design) -> list[Finding]:
-    out, waive = [], design.data["rules"]["waive"]
+    out, accepted = [], Accepted(design.data["rules"]["waive"])
     for row in standing(design) if of(design.data) else []:
         if row["state"] == "met":
             continue
         key, why = f"goal:{row['id']}", f" ({row['why']})" if row["why"] else ""
+        bound = digest([*asked(row["expect"], design.params), row["state"], row["said"]])
         if row["state"] == "missed":
             title, message, fix, level = f"Goal {row['id']} not met", f"In {row['of']}, {row['expect']} is not true{why}. {row['said']}.", "Change the design and simulate it again.", ERROR
         elif row["state"] == "unclear":
             title, message, fix, level = f"Goal {row['id']} can't be checked", row["said"], "Change the goal, or simulate it again.", ERROR
         else:
             title, message, fix, level = f"Goal {row['id']} not checked", in_words(row).partition(": ")[2][:1].upper() + in_words(row).partition(": ")[2][1:] + ".", "Simulate it again.", WARNING
-        out.append(Finding("goal", title, message, fix, level, "sim", {}, key=key, waived=waive.get(key, "")))
+            key, bound = f"goal-unchecked:{row['id']}", ""
+        out.append(accepted.settle(Finding("goal", title, message, fix, level, "sim", bound=bound), key, f"goal:{row['id']}"))
     return out
 
 

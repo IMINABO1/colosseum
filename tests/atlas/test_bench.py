@@ -18,6 +18,7 @@ from atlas.doc import CommandError, Design
 from atlas.elec import plugged, programs
 from atlas.elec.circuit import Circuit
 from atlas.elec.plugged import Plug
+from atlas.rules import stem
 
 TALKS = '''#include "pins.h"
 int n = 0;
@@ -293,7 +294,7 @@ def test_a_board_that_does_otherwise_fails_and_is_a_finding():
     with board(d) as s:
         row, _ = tested(s, "press", lambda w: "yes")       # says so, but the wire is off
         assert row["board"]["state"] == "failed" and "printed nothing" in code_tests.on_board(row)
-        f = next(f for f in code_tests.findings(s.root, s.d.data) if f.key == "code_test_board:press")
+        f = next(f for f in code_tests.findings(s.root, s.d.data) if stem(f.key) == "code_test_board:press")
         assert "failed on the real board" in f.title and f.severity == "error" and "the lamp" in f.message
 
 

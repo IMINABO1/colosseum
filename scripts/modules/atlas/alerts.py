@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .rules import ERROR, Finding, _where_key
+from .rules import ERROR, Finding, _where_key, stem
 
 LOOK_BACK = 12          # changes to try when several were made between two checks
 RUNS_INTO = {"M01": ("{hub} runs into {others}", "{pair} are in the same space in {n} places"),
@@ -71,7 +71,7 @@ def gather(findings: list[Finding], data: dict) -> list[Alert]:
         many = len(bare) > 2 and all(_where_key(f.where) for f in bare)
         if many:
             out.append(_alert(rule, title, bare))
-        out += [Alert(f.key, [f], f.title) for f in named + (bare if not many else [])]
+        out += [Alert(stem(f.key), [f], f.title) for f in named + (bare if not many else [])]
     order = {id(f): i for i, f in enumerate(findings)}
     return sorted(out, key=lambda a: (a.worst.severity != ERROR, -a.since.get("rev", 0), min(order[id(f)] for f in a.findings)))
 
@@ -110,13 +110,13 @@ def date(root: Path, data: dict, findings: list[Finding], slot: str):
     path = Path(root) / ".atlas" / f"checked_{slot}.json"
     try:
         old = json.loads(path.read_text(encoding="utf-8"))
-        had, rev = dict(old["keys"]), int(old["rev"])
+        had, rev = {stem(k): v for k, v in old["keys"].items()}, int(old["rev"])
     except (OSError, ValueError, KeyError, TypeError):
         had, rev = None, data["rev"]
     new = []
     for f in findings:
-        if had is None or f.key in had:
-            f.since = (had or {}).get(f.key) or {}
+        if had is None or stem(f.key) in had:
+            f.since = (had or {}).get(stem(f.key)) or {}
         else:
             new.append(f)
     if new:
@@ -128,7 +128,7 @@ def date(root: Path, data: dict, findings: list[Finding], slot: str):
                 f.since = {"rev": data["rev"], "note": "", "author": "", **{k: step[k] for k in ("rev", "note", "author", "time") if k in step}}
     path.parent.mkdir(parents=True, exist_ok=True)
     spare = path.with_name(f"{path.name}.{os.getpid()}")
-    spare.write_text(json.dumps({"rev": data["rev"], "time": time.time(), "keys": {f.key: f.since for f in findings}}), encoding="utf-8")
+    spare.write_text(json.dumps({"rev": data["rev"], "time": time.time(), "keys": {stem(f.key): f.since for f in findings}}), encoding="utf-8")
     os.replace(spare, path)
 
 

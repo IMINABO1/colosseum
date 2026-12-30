@@ -498,11 +498,14 @@ def remove_assert(d: Design, id: str):
 
 @command
 def waive(d: Design, finding: str, reason: str):
-    """Accept one finding (use its key from the check results) and record why. An empty reason removes the waiver."""
+    """Accept one finding (use its whole key from the check results) and record why. It holds until the finding gets worse. An empty reason removes the waiver."""
     if reason.strip():
         d.data["rules"]["waive"][finding] = reason
     else:
-        d.data["rules"]["waive"].pop(finding, None)
+        from .rules import stem
+        table = d.data["rules"]["waive"]
+        for key in [k for k in table if k == finding or k != stem(k) and stem(k) == stem(finding)]:
+            del table[key]
 
 
 @command

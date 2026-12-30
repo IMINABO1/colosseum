@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections import Counter
 
+from ..rules import END
+
 ELECTRICAL_CALLS = ("V", "I", "P")
+ENDING = re.compile(rf"(?:#\d+)?(?:{END.pattern[:-1]})?$")       # which of several, and its value when it was accepted
 
 
 class Follower:
@@ -44,8 +48,8 @@ class Follower:
         waive = data["rules"]["waive"]
         for key in list(waive):
             rule, colon, ids = key.partition(":")
-            ids, at, bound = ids.rpartition("@") if rule.startswith("P") and "@" in ids else (ids, "", "")
-            new = rule + colon + "+".join(self._name(x) for x in ids.split("+")) + at + bound
+            end = ENDING.search(ids)[0]
+            new = rule + colon + "+".join(self._name(x) for x in ids.removesuffix(end).split("+")) + end
             if new != key:
                 waive[new] = waive.pop(key)
 

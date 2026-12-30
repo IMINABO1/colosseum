@@ -151,7 +151,7 @@ def test_accepting_a_track_across_many_does_not_accept_one_more():
     d._one({"do": "autoroute"}, 0)
     d._one({"do": "add_track", "net": "J1.1", "id": "T900", "pts": [[4, 9], [38, 9]]}, 0)
     f = next(f for f in check(d, ["board"]).errors if f.rule == "P01" and "T900" in f.where["items"])
-    assert f.kind == "short" and len(f.where["items"]) > 3, f
+    assert "Short circuit" in f.title and len(f.where["items"]) > 3, f
     d._one({"do": "waive", "finding": f.key, "reason": "x"}, 0)
     d._one({"do": "delete_track", "id": "T900"}, 0)
     d._one({"do": "add_track", "net": "J1.1", "id": "T900", "pts": [[4, 9], [35, 9], [35, 20]]}, 0)

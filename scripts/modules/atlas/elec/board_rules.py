@@ -1,14 +1,12 @@
 """Board rules: what a fab house and the current through each track require."""
 from __future__ import annotations
 
-import hashlib
 import itertools
-import json
 import math
 import re
 from collections import Counter
 
-from ..rules import WARNING, found, rule
+from ..rules import WARNING, digest, found, rule
 from .board import LAYERS, _boxes, distance, meeting, width_for
 from .copper_current import track_amps
 from .library import fmt
@@ -42,15 +40,15 @@ def clearance(ctx):
         track = next(i for i in mine[0][:2] if i.id == worst)
         others, shorts = [next(i.id for i in c[:2] if i.id != worst) for c in mine], sum(c[2] <= 0 for c in mine)
         did = " and ".join(([f"touches {shorts} other thing{'s' * (shorts != 1)}"] if shorts else []) + ([f"comes too close to {len(mine) - shorts}{' more' if shorts else ' other things'}"] if len(mine) > shorts else []))
-        all_of_it = json.dumps([need, sorted([i, max(round(c[2], 3), 0)] for i, c in zip(others, mine))])
+        all_of_it = [need, sorted([i, max(round(c[2], 3), 0)] for i, c in zip(others, mine))]
         yield found(f"The {track.net} track {worst} {did}: {', '.join(others[:4])}{f' and {len(others) - 4} more' if len(others) > 4 else ''}." + (" That is a short circuit on the board." if shorts else ""),
-                    f"Delete {worst}, and if its ends still need joining, lead it round them.", title="Short circuit on the board" if shorts else "", kind="short" if shorts else "", bound=hashlib.sha1(all_of_it.encode()).hexdigest()[:12], measured=max(round(mine[0][2], 3), 0), limit=need, unit="mm",
+                    f"Delete {worst}, and if its ends still need joining, lead it round them.", title="Short circuit on the board" if shorts else "", bound=digest(all_of_it), measured=max(round(mine[0][2], 3), 0), limit=need, unit="mm",
                     items=[worst, *others], nets=[track.net], tracks=[worst], point=mine[0][3], points=[c[3] for c in mine], places=shorts or len(mine))
     for x, y, d, at in close:
         where = {"items": [x.id, y.id], "nets": [n for n in (x.net, y.net) if n], "point": at}
         if d <= 0:
             yield found(f"{x.id} ({x.net}) touches {y.id} ({y.net}). That is a short circuit on the board.", "Move or reroute one of them.",
-                        title="Short circuit on the board", kind="short", measured=0, limit=need, unit="mm", **where)
+                        title="Short circuit on the board", measured=0, limit=need, unit="mm", **where)
         else:
             yield found(f"{x.id} and {y.id} are {d:.2f} mm apart; {need:g} mm is the minimum.", "Move or reroute one of them.", measured=round(d, 3), limit=need, unit="mm", **where)
 
@@ -68,7 +66,7 @@ def track_width(ctx):
             thin.setdefault(t["net"], []).append((need, tid, t["w"]))
         if t["w"] < b.rules["min_track"] - 1e-6:
             yield found(f"Track {tid} is {t['w']:g} mm wide; {b.rules['min_track']:g} mm is the thinnest that can be made.", f"Widen it to {b.rules['min_track']:g} mm.",
-                        title="Track too thin to make", kind="make", measured=t["w"], limit=b.rules["min_track"], unit="mm", nets=[t["net"]], items=[tid])
+                        title="Track too thin to make", measured=t["w"], limit=b.rules["min_track"], unit="mm", nets=[t["net"]], items=[tid])
     for net, tracks in thin.items():
         need, tid, w = max(tracks)
         inside = ctx.data["pcb"]["tracks"][tid]["layer"] not in LAYERS

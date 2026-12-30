@@ -18,7 +18,7 @@ from atlas.doc import CommandError, Design
 from atlas.elec import spice
 from atlas.elec.circuit import Circuit
 from atlas.mech import motion, moves
-from atlas.rules import check
+from atlas.rules import check, stem
 
 
 def saved(*cmds) -> Design:
@@ -157,7 +157,7 @@ def test_a_goal_is_met_missed_or_out_of_date():
     now = {g["id"]: g for g in goals.standing(d)}
     assert {k: g["state"] for k, g in now.items()} == {"fast": "met", "safe": "missed", "never": "missed"}, now
     assert "never passes 9 V" in now["never"]["said"] and "the highest C1 is 5" in now["safe"]["said"], now
-    found = {f.key: f for f in check(d).findings if f.domain == "sim"}
+    found = {stem(f.key): f for f in check(d).findings if f.domain == "sim"}
     assert set(found) == {"goal:safe", "goal:never"} and found["goal:safe"].severity == "error"
     d.apply([{"do": "remove_goal", "id": k} for k in ("safe", "never")])
     d.apply({"do": "set_props", "ref": "R1", "props": {"ohms": 3000}})
@@ -185,7 +185,7 @@ def test_a_goal_follows_a_movement_by_its_name_and_runs_beside_the_window():
         assert not [f for f in c.run(sys.executable, d.data, lambda _: None, d.root).findings if f.domain == "sim"]
         d.apply({"do": "add_goal", "id": "floats", "expect": "end('gap(b, plate)') > 5"})
         got = [f for f in c.run(sys.executable, d.data, lambda _: None, d.root).findings if f.domain == "sim"]
-        assert [f.key for f in got] == ["goal:floats"], got
+        assert [stem(f.key) for f in got] == ["goal:floats"], got
     finally:
         c.stop()
 
@@ -269,6 +269,11 @@ def test_a_goal_is_judged_again_when_a_dimension_it_names_changes():
         assert state() == [("met", 1)]
         d.apply({**limit, "value": 4})
         assert state() == [("missed", 1)] and goals.findings(d)[0].severity == "error" and goals.again(d) == []
+        d.apply({"do": "waive", "finding": goals.findings(d)[0].key, "reason": "for now"})
+        assert goals.findings(d)[0].waived == "for now"
+        d.apply({**limit, "value": 3})
+        f, = goals.findings(d)
+        assert not f.waived and f.accepted_before == "for now", "it was accepted against another limit"
         d.apply({**limit, "value": 6})
         assert state() == [("met", 1)]
 

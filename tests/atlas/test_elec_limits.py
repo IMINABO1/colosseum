@@ -4,8 +4,8 @@ import sys
 from test_elec_rules import expect, rules
 from test_solve import build, close, run, supply, sym, wire
 
-from atlas.doc import CommandError
-from atlas.rules import check
+from atlas.doc import COMMANDS, CommandError
+from atlas.rules import _covers, _where_key, check
 
 
 def label(net, to, **k):
@@ -308,6 +308,54 @@ def test_refused_batch_leaves_the_old_data_alone():
         except CommandError:
             pass
         assert "R1" in shown["circuit"]["symbols"] and d.data is shown
+
+
+def powered(volts):
+    return build(supply(volts), sym("INA169", "U1"), {"do": "add_label", "net": "GND", "at": [0, 9], "id": "G"}, wire("PS1.-", "G"), wire("U1.GND", "G"), *(wire("PS1.+", f"U1.{p}") for p in ("V+", "VIN+", "VIN-")))
+
+
+def test_an_accepted_overvoltage_does_not_cover_a_higher_one():
+    found = lambda d: [f for f in check(d, ["elec"]).findings if f.rule == "E04"]
+    accepted = {}
+    for f in found(d := powered(80)):
+        COMMANDS["waive"](d, f.key, "only for a moment")
+    accepted.update(d.data["rules"]["waive"])
+    for volts, holds in ((80, True), (78, True), (100, False)):
+        d = powered(volts)
+        d.data["rules"]["waive"] = dict(accepted)
+        got = found(d)
+        assert got and all(bool(f.waived) == holds and bool(f.accepted_before) != holds for f in got), (volts, got)
+    d = powered(61)
+    d.data["rules"]["waive"] = dict(accepted)
+    assert not any(f.waived for f in found(d)), "another problem, against another limit"
+    d = powered(80)
+    d.data["rules"]["waive"] = {f"E04:{_where_key(f.where)}": "long ago" for f in found(d)}
+    assert all(not f.waived and f.accepted_before == "long ago" for f in found(d))
+    before = dict(d.data["rules"]["waive"])
+    for f in found(d):
+        COMMANDS["waive"](d, f.key, f.accepted_before)
+    assert all(f.waived for f in found(d)) and before.items() <= d.data["rules"]["waive"].items(), "what was accepted before stays on record"
+    d.data["rules"]["waive"] = dict(accepted)
+    d.data["circuit"]["symbols"]["PS1"]["props"]["volts"] = 78
+    for f in found(d):
+        COMMANDS["waive"](d, f.key, "")
+    assert not any(f.waived for f in found(d)), "it can be taken back when the value is a little better than what was accepted"
+
+
+def test_what_an_accepted_value_covers():
+    for was, now, holds in (("80/76", "80/76", True), ("80/76", "79/76", True), ("80/76", "80.05/76", True), ("80/76", "81/76", False), ("80/76", "80/60", False), ("0.1/0.2", "0.15/0.2", True), ("0.1/0.2", "0.05/0.2", False),
+                            ("0.1/0.2", "0.3/0.2", False), ("30", "30.2", True), ("30", "20", False), ("30", "-30", False), ("", "", True), ("", "5/4", False), ("0123456789ab", "0123456789ac", False), ("inf/2", "inf/2", True)):
+        assert _covers(was, now) == holds, (was, now)
+
+
+def test_an_accepted_rule_of_your_own_holds_for_the_value_it_had():
+    d = powered(50)
+    d._one({"do": "add_assert", "id": "low", "expect": "V('PS1.+') < 40"}, 0)
+    one = lambda: next(f for f in check(d, ["elec"]).findings if f.rule == "assert")
+    d._one({"do": "waive", "finding": one().key, "reason": "x"}, 0)
+    assert one().waived == "x"
+    d.data["circuit"]["symbols"]["PS1"]["props"]["volts"] = 55
+    assert not one().waived and one().accepted_before == "x"
 
 
 if __name__ == "__main__":

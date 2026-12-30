@@ -276,7 +276,8 @@ def atlas_import_design(file: str, board: bool = True) -> str:
 @tool
 def atlas_check(domain: str = "") -> str:
     """Run the rules. domain: elec, board, mech, chip, code, sim or empty for all. Shows which devices work, are off, or would be damaged.
-    Findings with one cause come as one, with how many are alike: fix what they share."""
+    Findings with one cause come as one, with how many are alike: fix what they share.
+    accepted_before: the person accepted it once, but that doesn't hold for it as it is now. Say so and ask; don't accept it again yourself."""
     d = design()
     r, offers = check(d, (domain,) if domain else None), reuse.offer_words(d)
     idle = [k for k, n in r.ran.items() if not n]
