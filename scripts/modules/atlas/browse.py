@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from .elec import programs, support
 from .elec.library import DEVICES
 from .importers import shelf
 
@@ -44,7 +45,7 @@ OWN = {
     (TRANSISTORS, JFETS): "NJFET PJFET", (TRANSISTORS, IGBTS): "IGBT", (TRANSISTORS, THYRISTORS): "SCR TRIAC", (INTERFACES, OPTO): "OPTO",
     (OUTPUTS, MOTORS): "MOTOR SERVO", (OUTPUTS, LAMPS): "LAMP", (OUTPUTS, SOUND): "SPEAKER BUZZER", (OUTPUTS, SEGMENTS): "SEVEN_SEG_CC SEVEN_SEG_CA", (OUTPUTS, SCREENS): "OLED", (OTHER, "General"): "DEVICE",
     (ANALOG, OPAMPS): "OPAMP LM358 LM741 TL072 NE5532 MCP6002 OPAMP_IDEAL", (ANALOG, CURRENT_AMPS): "INA169", (ANALOG, COMPARATORS): "LM393", (ANALOG, TIMERS): "NE555",
-    (PROCESSORS, "Microchip AVR"): "ATMEGA328P", (PROCESSORS, BOARDS): "ARDUINO_UNO ESP32_DEVKITC ESP32_S3_DEVKITC JETSON_ORIN_NANO RASPBERRY_PI_5",
+    (PROCESSORS, "Microchip AVR"): "ATMEGA328P", (PROCESSORS, BOARDS): "ARDUINO_UNO ARDUINO_NANO ESP32_DEVKITC ESP32_S3_DEVKITC JETSON_ORIN_NANO RASPBERRY_PI_5",
     (POWER, LINEAR): "LDO LM7805 LM7809 LM7812 AMS1117_3V3 LM317", (POWER, SWITCHING): "BUCK BOOST", (CONNECTORS, TERMINALS): "TERMINAL", (CONNECTORS, HEADERS): "HEADER",
     (LOGIC, GATES): "74HC00 74HC02 74HC04 74HC08 74HC14 74HC32 74HC86 GATE", (LOGIC, FLIPFLOPS): "74HC74 74HC73 74HC273 CD4013 DFF JKFF SRLATCH", (LOGIC, SELECTORS): "74HC138 74HC238 74HC157 CD4511", (LOGIC, COUNTERS): "74HC161 74HC393 CD4017 CD4040",
     (LOGIC, ADDERS): "74HC283", (LOGIC, REGISTERS): "74HC595 74HC164 74HC165",
@@ -113,7 +114,7 @@ class Item:
     source: str
     package: str = ""
     pins: int = 0
-    simulates: bool = False
+    simulates: bool = False     # with a processor on it, also its program
     board: bool = False
     variant: bool = False
     text: str = field(default="", repr=False)
@@ -126,6 +127,11 @@ class Item:
         self.place = f"{'power' if self.group == POWER else self.group} {self.kind}".lower()
         self.text = f"{self.id} {self.name} {self.about} {self.package} {self.text} {self.place}".lower()
         self.text += " " + " ".join(f"{m[1]}{m[2] or ''}{m[3]}" for m in RATING.finditer(self.about)).lower()     # "3.3 V" is also found as 3.3v
+
+    @property
+    def drawn(self) -> bool:
+        """Whether it is a processor of KiCad's, which is a symbol and no more."""
+        return self.source == KICAD and self.group == PROCESSORS
 
     @property
     def tags(self) -> list[str]:
@@ -176,11 +182,12 @@ def _place(lib: str, name: str, about: str) -> tuple[str, str]:
 
 @lru_cache(maxsize=1)
 def _always() -> tuple[Item, ...]:
+    runs = lambda d: not programs.board_of(d) or support.runs(programs.board_of(d))
     out = [Item(f"net:{n}", n, about, SOURCES, GROUND, ATLAS, simulates=True) for n, about in SUPPLIES]
     for t, d in DEVICES.items():
         group, family = OWN.get(t) or OWN.get(t.partition("_")[0]) or (KINDS.get(d.category, OTHER), "General")
         fp = d.footprint if isinstance(d.footprint, str) else ""
-        out.append(Item(t, t, d.title, group, family, ATLAS, _package(fp or ""), len(d.pins), bool(d.model) or d.category == "Connector", bool(d.footprint)))
+        out.append(Item(t, t, d.title, group, family, ATLAS, _package(fp or ""), len(d.pins), bool(d.model) and runs(d) or d.category == "Connector", bool(d.footprint)))
     like = {}
     for id_, r in shelf.index().items():
         lib, _, name = id_.partition(":")

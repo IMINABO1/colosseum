@@ -95,7 +95,7 @@ def needed(data: dict) -> set[str]:
     from .elec import fpga
     from .elec.circuit import Circuit
     from .elec.firmware import board_of
-    from .elec.programs import of
+    from .elec.programs import RUNS, of
     out = {"build123d", "numpy"}
     if data["circuit"]["symbols"]:
         out.add("ngspice")
@@ -108,7 +108,7 @@ def needed(data: dict) -> set[str]:
         fqbn = (board_of(ckt.devices.get(ref)) or {}).get("fqbn", "")
         if fqbn:
             out |= {"arduino-cli", f"{fqbn.split(':')[1]} compiler"}
-        if fqbn == "arduino:avr:uno":
+        if RUNS.get(fqbn) == "ATmega328P":
             out.add("chip model")
         if fqbn == "esp32:esp32:esp32":
             out.add("ESP32 start-up code")

@@ -13,8 +13,10 @@ from .. import browse
 from ..doc import EMPTY, CommandError
 from ..draw import schematic
 from ..draw.display import picture
+from ..elec import programs, support
 from ..elec.circuit import Circuit, _kind_of, props_of
 from ..importers import shelf
+from . import kits
 from .state import S, view_of
 
 SIDE = 512          # pixels of a symbol's picture
@@ -144,7 +146,7 @@ def look_up(id_: str) -> dict:
         return _facts[id_]
     try:
         data = copy.deepcopy(EMPTY)
-        c, facts = data["circuit"], {"source": "", "pins": 0, "footprint": ""}
+        c, facts = data["circuit"], {"source": "", "pins": 0, "footprint": "", "board": None}
         if id_.startswith("net:"):
             net = id_[4:]
             c["labels"]["L1"] = {"net": net, "at": [0, 0], "kind": _kind_of(net)}
@@ -160,13 +162,13 @@ def look_up(id_: str) -> dict:
         if dev := ckt.devices.get("U1"):
             c["symbols"] = {f"{dev.ref}1": {**c["symbols"]["U1"], "props": props_of(dev, {})}}
             ckt = Circuit(data)
-            facts = {"source": dev.source if str(dev.source).startswith("http") else "", "pins": len(dev.pins),
+            facts = {"board": programs.board_of(dev), "source": dev.source if str(dev.source).startswith("http") else "", "pins": len(dev.pins),
                      "footprint": dev.footprint if isinstance(dev.footprint, str) else getattr(dev.footprint, "name", "")}
         d = schematic.draw(ckt, style=S.opts.sheet_style, ansi=S.opts.ansi, flow=False, frame=False)
         facts["icon"] = _picture(id_, d)
     except (CommandError, KeyError, ValueError):
         traceback.print_exc()
-        facts = {"source": "", "pins": 0, "footprint": "", "icon": 0}
+        facts = {"source": "", "pins": 0, "footprint": "", "board": None, "icon": 0}
     _facts[id_] = facts
     return facts
 
@@ -287,6 +289,7 @@ class ATLAS_OT_add_device(bpy.types.Operator):
             cols.label(text="")
 
     def _chosen(self, col, row, context):
+        from . import panels
         facts, small = look_up(row.id), self.tall < 12
         it = next((i for i in browse.items(S.data) if i.id == row.id), None)
         if facts["icon"]:
@@ -308,7 +311,13 @@ class ATLAS_OT_add_device(bpy.types.Operator):
             about.label(text="Joins every wire with this name", icon="CHECKMARK")
             return
         about.label(text=f"{facts['pins']} pins")
-        about.label(text="Simulates" if row.simulates else "Can't simulate yet", icon="GRAPH" if row.simulates else "ERROR")
+        wide = context.region.width * .2 + 50 * context.preferences.system.ui_scale if context.region else None
+        if facts["board"]:
+            kits.abilities(about, context, facts["board"], wide)
+        elif it and it.drawn:
+            panels.paragraphs(about, context, f"{support.DRAWN}.", "ERROR", wide=wide)
+        else:
+            about.label(text="Simulates" if row.simulates else "Can't simulate yet", icon="GRAPH" if row.simulates else "ERROR")
         about.label(text="Can go on a board" if facts["footprint"] else "No footprint yet", icon="CHECKMARK" if facts["footprint"] else "ERROR")
         if facts["source"]:
             col.operator("wm.url_open", text="Datasheet", icon="URL").url = facts["source"]
@@ -321,6 +330,7 @@ class ATLAS_OT_add_device(bpy.types.Operator):
         if name.startswith("net:"):
             return bpy.ops.atlas.place("INVOKE_DEFAULT", kind="label", name=name[4:])
         if ":" in name:
+            drawn = next((it.drawn for it in browse.items(S.data) if it.id == name), False)
             try:
                 made, name, notes = shelf.take(S.data, name)
             except CommandError as e:
@@ -332,7 +342,7 @@ class ATLAS_OT_add_device(bpy.types.Operator):
                 spec = made[0]
                 does = (f"{name} comes from KiCad's library, which holds no limits, so Atlas can't check or simulate it until the assistant adds them from its datasheet." if not spec.get("model") else
                         f"{name} simulates. Some of its values are typical ones; the Checks tab says which." if spec.get("assumed") else f"{name} simulates.")
-                S.say(" ".join([does,
+                S.say(" ".join([does, *([f"{support.DRAWN}. {support.known()}."] if drawn else []),
                                 *(["It has no footprint yet, so it can't go on a board."] if not spec["footprint"] else [])]))
         bpy.ops.atlas.place("INVOKE_DEFAULT", kind="device", name=name)
         return {"FINISHED"}

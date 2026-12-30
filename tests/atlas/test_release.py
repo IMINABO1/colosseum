@@ -10,11 +10,14 @@ import traceback
 from contextlib import contextmanager
 from pathlib import Path
 
+from stand_in import StandIn
+from stand_in_esp import StandInEsp
 from test_bench import board, until
 from test_board import small
 from test_code_tests import add, lamp, saved
 from test_fpga import made as chip_for_fpga
 from test_kicad import KICAD, buried, needs_kicad, whole
+from test_programs import coded
 from test_solve import build, supply, sym, wire
 
 from atlas import bench, code_tests, export, outside, release, toolchain, units
@@ -428,6 +431,24 @@ def test_what_the_bench_does_to_a_board_is_kept_with_its_unit():
         assert tried["mark"] == next(r for r in a["rows"] if r["id"] == "code_test:talks")["mark"]
 
 
+def test_other_boards_than_the_uno_are_kept_with_their_unit_too():
+    from test_kinds import ESP, NANO, plugged_in
+    for text, type, title, stand_in in ((NANO, "ARDUINO_NANO", "Stand-in for an Arduino Nano", StandIn), (ESP, "ESP32_DEVKITC", "Stand-in for an ESP32-DevKitC", StandInEsp)):
+        with plugged_in(stand_in(), title, coded(text, type_=type, usb=True)) as s:
+            d = Design(s.root)
+            for f in {r["finding"] for r in release.open_ones(release.review(d)) if r.get("finding")}:
+                d.apply({"do": "waive", "finding": f, "reason": "only a test"})
+            a = release.about(released_lamp(d))
+            units.build(d.root, "SN1", "A", "Ada")
+            plug = plugged.found()[-1]
+            assert "nothing has been put on it" not in str(units.standing(d.root, "SN1")) and "can't put a program" not in str(units.standing(d.root, "SN1"))
+            units.pair(d.root, "SN1", "A1", plug, "Ada")
+            bench.start(d.root, {"ref": "A1", "port": plug.port, "speed": 0, "upload": True})
+            put = until(lambda: [e for e in units.of(d.root, "SN1")["events"] if e["what"] == "programmed"], 90)
+            assert put and put[0]["sha256"] == a["firmware"]["A1"]["sha256"], (type, put, bench.now(d.root))
+            assert "stand-in" in next(r["said"] for r in units.standing(d.root, "SN1")["rows"] if "program" in r["what"])
+
+
 def test_a_part_that_atlas_cannot_check_stays_open_until_it_is_accepted():
     with design(rc()) as d:
         with_goal(d)
@@ -449,6 +470,12 @@ def test_units_are_only_built_from_approved_releases():
 
 
 # ---- without the window
+
+def test_the_tools_a_program_needs_follow_its_board():
+    needs = lambda type: toolchain.needed(build(sym(type, "A1"), {"do": "set_code", "ref": "A1", "files": {"main.ino": toolchain.BLINK}}).data)
+    assert {"avr compiler", "chip model"} <= needs("ARDUINO_NANO") and needs("ARDUINO_NANO") == needs("ARDUINO_UNO")
+    assert {"esp32 compiler", "ESP32 start-up code"} <= needs("ESP32_DEVKITC")
+
 
 def test_automated_testing_can_tell_by_the_exit_code():
     def ran(*args):

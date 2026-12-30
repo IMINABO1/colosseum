@@ -722,10 +722,10 @@ def take(heart, d: Design, job: dict):
     heart.please("Switch the motors' battery off, and keep the robot's wheels off the floor", "The programs are put on now")
     for ref, p in ((s["robot"], heart.plug), (s["gauge"], other)):
         r["programs"][ref] = hashlib.sha256(heart._upload(d, ref, code[ref], p).program).hexdigest()
-    heart.line = plugged.Line(heart.plug.port, heart.speed)
+    heart.line = heart.open(d, heart.plug, heart.speed, s["robot"], True)
     heart.show(state="driving", speed=heart.speed)
     heart.begin_record()
-    two = _Gauge(heart, plugged.Line(other.port, gauge.SPEED), gauge.mark_of(code[s["gauge"]]))
+    two = _Gauge(heart, heart.open(d, other, gauge.SPEED, s["gauge"], True), gauge.mark_of(code[s["gauge"]]))
     try:
         _drive(heart, two, plan, r, Circuit(d.data))
     except CommandError as e:

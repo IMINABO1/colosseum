@@ -14,12 +14,14 @@ from atlas.elec import mcu
 
 SYNC, OK, END = 0x14, 0x10, 0x20
 FLASHES, PATIENCE, LEAVES = .375, 1.0, .081       # s: the light blinks before it listens, it waits this long, and this long after it is told to go
+OLD = 1.445     # s from a reset to the program's start with that old bootloader, as it runs on Atlas's model of the chip
 LONG = {0x41: 1, 0x42: 20, 0x45: 5, 0x55: 2, 0x56: 4, 0x74: 3}       # how many bytes follow each request
 
 
 class StandIn:
-    def __init__(self, program: bytes = b"", deaf=False, dull=False, signature=b"\x1e\x95\x0f"):
-        """deaf: nothing answers the uploader. dull: the bootloader doesn't answer, but the program runs."""
+    def __init__(self, program: bytes = b"", deaf=False, dull=False, signature=b"\x1e\x95\x0f", old=False):
+        """deaf: nothing answers the uploader. dull: the bootloader doesn't answer, but the program runs. old: it has the bootloader of older Nanos, which waits a fixed time and can't be told to go."""
+        self.old = old
         self.flash, self.deaf, self.dull, self.signature = bytearray(program.ljust(0x7E00, b"\xff")), deaf, dull, signature
         self.levels, self.uploads, self.resets, self.crashes = 0xFFFFFF, 0, 0, 0
         self.lock, self.client, self.chip, self.gone, self.knob = threading.RLock(), None, None, False, 2.5       # knob: V on the analog pins, or on each by its number
@@ -68,7 +70,7 @@ class StandIn:
             self.resets += 1
             self.chip, self.mail, self.at = None, bytearray(), 0
             now = time.perf_counter()
-            self.wakes, self.leaves = now + FLASHES, now + FLASHES + PATIENCE
+            self.wakes, self.leaves = now + FLASHES, now + (OLD if self.old else FLASHES + PATIENCE)
 
     def _start(self):
         self.chip = mcu.Mcu(bytes(self.flash).rstrip(b"\xff") or b"\xff\xff") if any(b != 255 for b in self.flash[:64]) else None
@@ -177,7 +179,7 @@ class StandIn:
             elif what == 0x74:
                 back = bytes(self.flash[self.at:self.at + (said[0] << 8 | said[1])])
             elif what == 0x51:
-                self.leaves = now + LEAVES
+                self.leaves = now + (PATIENCE if self.old else LEAVES)
             self._say(bytes([SYNC]) + back + bytes([OK]))
 
 

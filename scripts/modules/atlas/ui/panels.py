@@ -17,7 +17,7 @@ from ..elec.library import fmt, parse_value
 from ..mech import motion as mechanics
 from ..mech.commands import _members
 from ..pad import COLORS
-from . import allow, chat, edit3d, forms, groups, history, loom, motion, notes, pad, release, scene
+from . import allow, chat, edit3d, forms, groups, history, kits, loom, motion, notes, pad, release, scene
 from .edit3d import num
 from .state import S, VIEW_OF, example, home, redraw, settings, view_of
 
@@ -371,7 +371,9 @@ class SelectionPanel(Side):
             rows(la, "sel")
             if view_of(context) != "board" and d["pcb"].get("outline") and key not in d["pcb"].get("placement", {}):
                 la.operator("atlas.to_board", icon="MESH_GRID").ref = key
-            if dev and programs.board_of(dev):
+            if dev and (board := programs.board_of(dev)):
+                kits.abilities(la, context, board)
+                kits.needed(la, context, [board])
                 la.operator("atlas.program", text="Program" if key in programs.of(d) else "Write a program", icon="TEXT").ref = key
                 if key in programs.of(d):
                     la.popover("ATLAS_PT_code_tests_popup", text="Code tests", icon="EXPERIMENTAL")

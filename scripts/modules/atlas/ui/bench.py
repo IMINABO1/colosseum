@@ -13,7 +13,7 @@ from .. import bench, code_tests, drives, jobs
 from ..agent.providers import python_exe
 from ..doc import CommandError
 from ..elec import plugged, programs
-from . import motion, typed
+from . import kits, motion, typed
 from .state import S, redraw, view_of
 
 KEY = "atlas_bench"
@@ -25,7 +25,7 @@ _draw: list = []
 
 def _fresh(root=None) -> dict:
     return {"root": root, "plugs": None, "ports": None, "looking": None, "trouble": "", "port": "", "ref": "", "speed": 0, "state": {"state": "ended", "said": "", "record": 0}, "record": None, "looked": 0.0, "begun": 0.0, "starting": False,
-            "ask": None, "doing": None, "answered": 0, "beat": 0.0, "able": [], "on": {}, "drives": None, "for": None, "text": None}
+            "ask": None, "doing": None, "answered": 0, "beat": 0.0, "able": [], "unable": [], "boards": [], "on": {}, "drives": None, "for": None, "text": None}
 
 
 _now.update(_fresh())
@@ -131,7 +131,9 @@ def _facts():
     """What only changes with the design or the boards."""
     if _now["for"] == S.version or S.ctx is None:
         return
-    _now["for"], _now["able"] = S.version, bench.able(S.ctx.ckt)
+    ckt = S.ctx.ckt
+    _now["for"], _now["able"], _now["unable"] = S.version, bench.able(ckt), bench.unable(ckt)
+    _now["boards"] = [board for r in programs.of(S.data) if (board := programs.board_of(ckt.devices.get(r)))]
     _now["drives"] = _driven() if drives.of(S.data) else None
     _now["on"] = {p.port: bench.on_it(S.design.root, S.data, p) for p in _now["plugs"] or []}
     redraw()
@@ -298,11 +300,11 @@ class Acts(WithDesign):
         if plug() is None:
             return "Several boards are plugged in. Choose one first."
         if not ref():
-            return "Nothing in this design has a program for an Arduino Uno."
+            return f"Nothing in this design has a program for {plugged.able()}."
         if occupied():
             return "The board is still busy."
         try:
-            plugged.fits("arduino:avr:uno", plug())
+            plugged.fits(_kind(), plug())
         except CommandError as e:
             return str(e)[:1].upper() + str(e)[1:] + "."
         return ""
@@ -316,7 +318,7 @@ class Acts(WithDesign):
 
     def unknown(self) -> str:
         p = plug()
-        return "" if p.fqbn else f"\nAtlas can't tell which board this is. Go on only if it is an Arduino Uno."
+        return "" if p.fqbn else f"\nAtlas can't tell which board this is. Go on only if it is {plugged.LOADS[_kind()].name}."
 
 
 class ATLAS_OT_board_upload(Acts, bpy.types.Operator):
@@ -560,6 +562,11 @@ class ATLAS_OT_board_speed(WithDesign, bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _kind() -> str:
+    """What the chosen program is compiled for."""
+    return programs.board_of(S.ctx.ckt.devices[ref()])["fqbn"]
+
+
 def _own() -> int | None:
     return plugged.speed_of(programs.of(S.data).get(ref(), {}))
 
@@ -719,8 +726,13 @@ def drawn(la, context, wide=None):
     j, p = _now["state"], plug()
     la.operator_context = "INVOKE_DEFAULT"
     question(la, context, wide)
+    kits.needed(la, context, _now["boards"], wide)
+    for text in _now["unable"]:
+        say(la, text, "INFO")
     if not _now["able"]:
-        return say(la, "Write a program for an Arduino Uno in this design first. Then it can be put on a real one here.")
+        if not _now["unable"]:
+            say(la, f"Write a program for {plugged.able()} in this design first. Then it can be put on a real one here.")
+        return
     if _now["plugs"] is None:
         la.label(text="Looking for boards…", icon="SORTTIME")
     elif not _now["plugs"]:

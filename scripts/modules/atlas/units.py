@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import code_tests, release
 from .doc import CommandError, locked
-from .elec.plugged import CHIPS
+from .elec.plugged import LOADS
 from .release import BLOCKED, FAIL, GOOD, MADE_OF, PASS, STALE, UNMEASURED, WORDS
 from .versions import _write
 
@@ -93,7 +93,7 @@ def pair(root, serial: str, ref: str, plug, by: str) -> dict:
     if ref not in a["firmware"]:
         raise CommandError(f"release {a['name']} has no program for {ref}" + (f"; it has one for {', '.join(a['firmware'])}" if a["firmware"] else ""))
     if not plug.serial:
-        raise CommandError(f"{plug.called} has no number of its own on USB, so it can't be told from another one like it. Many copies of the Uno are like that")
+        raise CommandError(f"{plug.called} has no number of its own on USB, so it can't be told from another one like it. Many copies of the Uno and the Nano are like that")
     if (other := holds(root, plug.key)) and other != (serial, ref):
         raise CommandError(f"that board is already {other[1]} of unit {other[0]}")
     return _add(root, serial, "board", by, ref=ref, key=plug.key, real=plug.vid != "0000")
@@ -159,7 +159,7 @@ def standing(root, serial: str) -> dict:
 
 def _program(unit: dict, ref: str, x: dict, board: dict | None, row):
     what = f"{ref} has the released program"
-    if x["for"] not in CHIPS:
+    if x["for"] not in LOADS:
         return row(what, UNMEASURED, "Atlas can't put a program on this kind of board, so it doesn't know what is on it")
     if board is None:
         return row(what, UNMEASURED, f"it hasn't been said which real board is {ref}")
