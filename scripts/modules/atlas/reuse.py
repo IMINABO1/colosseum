@@ -779,7 +779,7 @@ def _elec_commands(data: dict, refs: list[str], notes: list[str]):
         elif spec.get("chip"):
             out.append({"do": "design_chip", "name": t, "verilog": spec["chip"]["verilog"], "test": spec["chip"]["test"], "top": spec["chip"].get("top", ""), "volts": round(spec["props"]["v_max"] / 1.1, 4), "amps": spec["props"]["amps"]})
         else:
-            out.append({"do": "define_device", "type": t, **{k: spec[k] for k in ("title", "pins", "ref", "props", "units", "model", "footprint", "source", "origin", "drawn", "assumed") if spec.get(k)}})
+            out.append({"do": "define_device", "type": t, **{k: spec[k] for k in ("title", "pins", "ref", "props", "units", "model", "footprint", "source", "origin", "drawn", "assumed", "board") if spec.get(k)}})
     spots = [p for r in refs for p in (c["symbols"][r]["at"],)]
     x0, y0 = min(p[0] for p in spots), min(p[1] for p in spots)
     on = lambda at: [at[0] - x0, at[1] - y0]

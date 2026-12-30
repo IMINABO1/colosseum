@@ -20,7 +20,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from atlas.doc import PAUSED, CommandError, Design, describe_commands, get
-from atlas.elec import analyses, arrange, board, boards, circuit, place, programs, spice, support  # noqa: F401
+from atlas.elec import analyses, arrange, board, boards, circuit, kits, packages, place, programs, spice, support  # noqa: F401
 from atlas.elec.library import DEVICES, device, props_of
 from atlas.mech import commands  # noqa: F401
 from atlas.rules import RULES, Context, check
@@ -177,7 +177,8 @@ def atlas_library(query: str = "", type: str = "", kind: str = "") -> str:
     """Find parts the way the person does in the parts window. With nothing given it lists the kinds of part and how many there are of each.
     query is a name, a kind or what it does, such as voltage, battery, "n-channel sot-23" or NE555; every word must match. kind, a group or family from that list, narrows it and shows more.
     type gives one device's pins, properties, limits and datasheet.
-    Prefer Atlas's own parts: it can check and simulate them. The rest, over 20,000, are KiCad's: bring one in with atlas_import(part="Library:Name")."""
+    Prefer Atlas's own parts: it can check and simulate them. Boards that programs can be written for, of Arduino, Espressif, Adafruit, SparkFun, Seeed and others, are under "Boards you can program": bring one in with atlas_import(part="board:…").
+    The rest, over 20,000, are KiCad's: bring one in with atlas_import(part="Library:Name")."""
     if type:
         try:
             dev = device(design().data["circuit"], type)
@@ -211,6 +212,8 @@ def atlas_library(query: str = "", type: str = "", kind: str = "") -> str:
             found.append("Fewer matches under: " + ", ".join(f"{f} ({len(some)})" for f, some in list(by.items())[20:]))
         if not by:
             found = ["Nothing matches. Try fewer words, or no query for the list of kinds."]
+    if (lists := packages.missing()) and (not found or query.strip() or kind == browse.DEV) and any(it.group == browse.DEV for it in hits) or not hits and lists:
+        found.append(f"Boards of {', '.join(lists)} aren't listed, because their lists aren't on this computer. If the person wants one of those, ask them to choose Get more brands in Parts, under {browse.DEV}. You can't do that for them.")
     return "\n".join([*found, *(f"Board pack {n} was left out: {why}" for n, why in boards.PROBLEMS.items())])
 
 
@@ -221,12 +224,15 @@ def _part(it) -> str:
         dev = DEVICES[it.id]
         cannot = [text for can, text in support.rows(dev.board) if not can] if dev.board else []
         return f"{it.id}: {it.about} ({', '.join(p.name for p in dev.pins[:12])}){''.join(f'. {x}' for x in cannot)}"
+    if it.source == browse.MAKER:
+        return f"{it.id}: {it.about}{'. Its program runs in simulations' if it.simulates else ''}"
     return f"{it.id}: {it.about} ({it.pins} pins{f', {it.package}' if it.package else ''}{'' if it.board else ', no footprint chosen'}{', simulates' if it.simulates else ', no limits yet'}){f'. {support.DRAWN}' if it.drawn else ''}"
 
 
 @tool
 def atlas_import(file: str = "", part: str = "", footprint: str = "", height: float = 0, search: str = "") -> str:
     """Bring a part into the design. Without a file, part is a "Library:Name" that atlas_library found in KiCad's library, and footprint can be a name from there too, such as Package_DIP:DIP-8_W7.62mm.
+    A "board:…" is a board that programs can be written for. If what it needs isn't on this computer, nothing is changed and the answer says how the person installs it.
     Or from a KiCad file: a .kicad_sym library, a KiCad 10 .kicad_symdir folder, or a .kicad_sch schematic.
     Or from a STEP file (.step, .stp) of any CAD program: every solid becomes a part with its exact shape, placed as in the file, with connectors at its round holes (hole.1) and pins (pin.1). part then names the parts to take, such as "Lid, Pin*"; without it all are taken.
     Without part it lists what a KiCad file holds; search narrows the list. footprint is a .kicad_mod file, needed only if Atlas can't find the one the part names. height in mm is for fitting it in a case.
@@ -239,6 +245,8 @@ def atlas_import(file: str = "", part: str = "", footprint: str = "", height: fl
             return _j({"components": ids, "notes": notes})
         if not file:
             d = design()
+            if part.startswith("board:"):
+                return _board(d, part)
             made, type_, notes = importers.shelf.take(d.data, part, footprint, height)
             if not made:
                 return f"{type_} is already in the design, with whatever limits it was given. Nothing was changed."
@@ -254,6 +262,18 @@ def atlas_import(file: str = "", part: str = "", footprint: str = "", height: fl
     except CommandError as e:
         return f"Nothing was changed. {e}"
     return _made(made, notes)
+
+
+def _board(d, id_: str) -> str:
+    kind = packages.find(id_)
+    if kit := packages.wanted(kind):
+        return (f"Nothing was changed. {kind.name} needs {kit.name}, a download of {kits.size(kit.down)}, about {kits.size(kit.disk)} on this disk. Only the person can install that: "
+                f"they choose {kind.name} in Parts, under {browse.DEV}, and confirm. Tell them so.")
+    made, type_, notes = packages.part(kind, d.data["circuit"])
+    if not made:
+        return f"{type_} is that board, and can be placed now. Nothing was changed."
+    d.apply([made], AUTHOR, f"add {kind.name}")
+    return _j({"type": type_, "title": made["title"], "pins": [[p["name"], p.get("can", [])] for p in made["pins"]], "assumed": made["assumed"], "notes": notes, "atlas_can": [text for _, text in support.rows(made["board"])]})
 
 
 def _made(made, notes) -> str:
@@ -1088,7 +1108,7 @@ def atlas_board(do: str = "look", ref: str = "", port: str = "", text: str = "",
         ckt = circuit.Circuit(data)
         kind = programs.board_of(ckt.devices[which])["fqbn"]
         plugged.fits(kind, plug)
-        more["kind"] = plugged.LOADS[kind].name
+        more["kind"] = plugged.way(kind).name
         if (b := programs.build(ckt, which)).mistakes:
             raise CommandError(f"the program of {which} doesn't compile. {programs.in_words(b)}")
     if do == "test":
@@ -1140,7 +1160,7 @@ def atlas_drive(do: str = "look", drive: int = 0, movement: str = "", port: str 
     robot, other = drives.pair(ROOT, d.data, plugged.found(), port, gauge_port)
     ckt, two = circuit.Circuit(d.data), (plan["setup"]["robot"], plan["setup"]["gauge"])
     return bench.ask(ROOT, "drive", ref=plan["setup"]["robot"], gauge=plan["setup"]["gauge"], port=robot.port, title=robot.title, gauge_port=other.port, movement=plan["movement"], where=where, purpose="fit" if fit else "check", unknown=not (robot.fqbn and other.fqbn),
-                     kind=" and ".join(f"{plugged.LOADS[programs.board_of(ckt.devices[r])['fqbn']].name} for {r}" for r in two))["said"]
+                     kind=" and ".join(f"{plugged.way(programs.board_of(ckt.devices[r])['fqbn']).name} for {r}" for r in two))["said"]
 
 
 @tool

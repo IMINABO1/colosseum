@@ -300,7 +300,7 @@ class Acts(WithDesign):
         if plug() is None:
             return "Several boards are plugged in. Choose one first."
         if not ref():
-            return f"Nothing in this design has a program for {plugged.able()}."
+            return f"Nothing in this design has a program for {plugged.ABLE}."
         if occupied():
             return "The board is still busy."
         try:
@@ -318,7 +318,7 @@ class Acts(WithDesign):
 
     def unknown(self) -> str:
         p = plug()
-        return "" if p.fqbn else f"\nAtlas can't tell which board this is. Go on only if it is {plugged.LOADS[_kind()].name}."
+        return "" if p.fqbn else f"\nAtlas can't tell which board this is. Go on only if it is {plugged.way(_kind()).name}."
 
 
 class ATLAS_OT_board_upload(Acts, bpy.types.Operator):
@@ -731,7 +731,7 @@ def drawn(la, context, wide=None):
         say(la, text, "INFO")
     if not _now["able"]:
         if not _now["unable"]:
-            say(la, f"Write a program for {plugged.able()} in this design first. Then it can be put on a real one here.")
+            say(la, f"Write a program for {plugged.ABLE} in this design first. Then it can be put on a real one here.")
         return
     if _now["plugs"] is None:
         la.label(text="Looking for boards…", icon="SORTTIME")

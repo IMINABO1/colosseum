@@ -138,7 +138,7 @@ def test_an_upload_that_fails_says_why():
     with board(signature=b"\x1e\x98\x01") as s:
         assert "isn't an ATmega328P" in refused(lambda: plugged.upload(b, plugged.at())) and not s.uploads
     assert "isn't one" in refused(lambda: plugged.upload(b, Plug("COM9", "arduino:avr:mega", "Arduino Mega")))
-    assert "can put programs on an Arduino Uno, " in refused(lambda: plugged.upload(programs.Build("U1", "esp32:esp32:esp32s3", b"x"), Plug("COM9")))
+    assert "can put programs on a board that is programmed with the Arduino tools" in refused(lambda: plugged.upload(programs.Build("U1", "", b"x"), Plug("COM9")))
     for said, says in (("ser_open(): can't open device \"\\\\.\\COM3\": Access is denied.", "another program is using COM3"), ("can't open device COM3: The system cannot find the file specified.", "no board on COM3"),
                        ("stk500_getsync() attempt 10 of 10: not in sync: resp=0x00", "pins 0 and 1"), ("verification mismatch at 0x0000", "may not work"), ("odd\nthing", "The uploader said: odd thing")):
         assert says in plugged._why(said, Plug("COM3"), plugged.LOADS["arduino:avr:uno"]), said

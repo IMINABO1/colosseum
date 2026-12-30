@@ -341,6 +341,11 @@ def custom(spec: dict, type_: str) -> Device:
                   [tuple(m) for m in spec.get("model", [])], bring(fp) if isinstance(fp := spec.get("footprint"), dict) else fp,
                   {"kind": "pcb", "size": (34, h), "color": "#2b3a55", "pins": mod_pins, "chips": [(9, 4, 16, h - 8, spec.get("title", type_)[:12])]},
                   spec.get("source", ""), spec.get("category", "Custom"), assumed=spec.get("assumed", {}))
+    if spec.get("board"):
+        dev.board = {**spec["board"], "limits": {}}
+        for p in spec["pins"]:
+            q = dev.pin(p["name"])
+            q.can, q.code, q.note, q.optional, q.takes_power = tuple(p.get("can", ())), p.get("code", ""), p.get("note", ""), p.get("optional", False), p.get("takes_power", False)
     return drawn(dev, spec["drawn"]) if spec.get("drawn") else dev
 
 
@@ -465,6 +470,9 @@ def check_spec(spec: dict, type_: str):
     for what, seen in (("name", names), ("number", nums)):
         if twice := {x for x in seen if seen.count(x) > 1}:
             raise CommandError(f"two pins share the {what} {', '.join(sorted(twice))}")
+    if spec.get("board"):
+        from .boards import check_code
+        check_code(spec["board"], pins)
     if not isinstance(props, dict) or not all(isinstance(v, (int, float, str, bool, dict)) for v in props.values()):
         raise CommandError("props must be names with a number, text or true/false")
     for k, v in props.items():

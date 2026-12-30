@@ -15,24 +15,25 @@ from stand_in import StandIn
 from atlas.elec import esp, mcu
 
 SIZE = 0x400000
-MAGIC = {"esp32": 0x00F01D83, "esp32s2": 0x000007C6}        # what tells the uploader which chip it is, at 0x40001000
-REGISTERS = {0x3FF40014: 347, 0x3FF42080: 0x1640EF, 0x3FF5A004: 0xC4000001, 0x3FF5A008: 0x0024}     # its 40 MHz crystal, a flash memory of 4 MB, and its own number
+MAGIC = {"esp32": 0x00F01D83, "esp32s2": 0x000007C6, "esp32s3": 9, "esp32c3": 0x6921506F}        # what tells the uploader which chip it is, at 0x40001000
+NUMBER = {"esp32s3": 9, "esp32c3": 5}       # and how the newer ones answer when they are asked
+REGISTERS = {0x3FF40014: 347, 0x3FF42080: 0x1640EF, 0x3FF5A004: 0xC4000001, 0x3FF5A008: 0x0024, 0x60002058: 0x1640EF}     # its 40 MHz crystal, a flash memory of 4 MB, and its own number
 SYNC, READ, WRITE, MEM_BEGIN, MEM_END, MEM_DATA, BAUD = 8, 10, 9, 5, 6, 7, 15
 BEGIN, DATA, END, ZIP_BEGIN, ZIP_DATA, ZIP_END, MD5, SECURITY = 2, 3, 4, 16, 17, 18, 19, 20
 AT_REST = 1 << 0 | 1 << 1 | 1 << 3 | 1 << 5 | 1 << 14 | 1 << 15      # the pins that are pulled up as it starts
 
 
 class StandInEsp(StandIn):
+    DOORS = 3       # the last is for the uploader
+
     def __init__(self, program: bytes = b"", deaf=False, kind="esp32", spoils=False):
-        """deaf: nothing answers the uploader. kind: which chip it says it is. spoils: a byte of what is written comes out wrong."""
+        """deaf: nothing answers the uploader. kind: which chip it says it is; only an ESP32 then also runs what it got. spoils: a byte of what is written comes out wrong."""
         self.kind, self.spoils, self.loading, self.inbox, self.stub, self.unzip = kind, spoils, False, bytearray(), False, None
         super().__init__(deaf=deaf)
         with self.lock:
             self.flash = bytearray(program.ljust(SIZE, b"\xff"))
             self._start()
-        door = self._door(self.port + 2)
-        self.doors.append(door)
-        threading.Thread(target=self._load, args=(door,), daemon=True).start()
+        threading.Thread(target=self._load, args=(self.doors[2],), daemon=True).start()
 
     # its program
 
@@ -44,7 +45,7 @@ class StandInEsp(StandIn):
         if getattr(self, "chip", None):
             self.chip.close()
         self.chip, self.loading = None, False
-        if any(b != 255 for b in self.flash[0x1000:0x1040]):
+        if self.kind == "esp32" and any(b != 255 for b in self.flash[0x1000:0x1040]):
             self.chip = esp.Esp(bytes(self.flash))
             self.chip.wire(0)
             self.chip.see(AT_REST)
@@ -105,7 +106,8 @@ class StandInEsp(StandIn):
         words = struct.unpack_from(f"<{min(len(body) // 4, 5)}I", body)
         after = []
         if op == SECURITY:
-            bad = True      # an ESP32 doesn't know this question
+            bad = self.kind not in NUMBER       # an ESP32 doesn't know this question
+            data = b"" if bad else struct.pack("<IB7xII", 0, 0, NUMBER[self.kind], 0)
         elif op == READ:
             value = MAGIC[self.kind] if words[0] == 0x40001000 else REGISTERS.get(words[0], 0)
         elif op == SYNC:

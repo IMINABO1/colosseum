@@ -95,7 +95,7 @@ def needed(data: dict) -> set[str]:
     from .elec import fpga
     from .elec.circuit import Circuit
     from .elec.firmware import board_of
-    from .elec.programs import RUNS, of
+    from .elec.programs import chip_of, of
     out = {"build123d", "numpy"}
     if data["circuit"]["symbols"]:
         out.add("ngspice")
@@ -105,12 +105,13 @@ def needed(data: dict) -> set[str]:
         out.add("KiCad")
     ckt = Circuit(data) if of(data) else None
     for ref in of(data):
-        fqbn = (board_of(ckt.devices.get(ref)) or {}).get("fqbn", "")
+        board = board_of(ckt.devices.get(ref)) or {}
+        fqbn, chip = board.get("fqbn", ""), chip_of(board)
         if fqbn:
             out |= {"arduino-cli", f"{fqbn.split(':')[1]} compiler"}
-        if RUNS.get(fqbn) == "ATmega328P":
+        if chip == "ATmega328P":
             out.add("chip model")
-        if fqbn == "esp32:esp32:esp32":
+        if chip == "ESP32":
             out.add("ESP32 start-up code")
     if data["assembly"]["joints"]:
         out.add("physics")

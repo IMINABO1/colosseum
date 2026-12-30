@@ -6,17 +6,19 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from .elec import programs, support
+from .doc import CommandError
+from .elec import kits, packages, programs, support
 from .elec.library import DEVICES
 from .importers import shelf
 
-ATLAS, KICAD, DESIGN = "Atlas", "KiCad", "Yours"
+ATLAS, KICAD, DESIGN, MAKER = "Atlas", "KiCad", "Yours", "Maker"
 
 SOURCES, BASIC, SWITCHES, DIODES, TRANSISTORS = "Power sources", "Basic parts", "Switches and relays", "Diodes and LEDs", "Transistors"
 POWER, ANALOG, LOGIC, MEMORY, PROCESSORS = "Regulators and power", "Analog chips", "Digital logic", "Memory", "Microcontrollers and boards"
 SENSORS, OUTPUTS, INTERFACES, RADIO, CONNECTORS, OTHER = "Sensors", "Displays, sound and motors", "Interfaces and isolators", "Radio", "Connectors", "Other"
 MINE = "In this design"
-GROUPS = (SOURCES, BASIC, SWITCHES, DIODES, TRANSISTORS, POWER, ANALOG, LOGIC, MEMORY, PROCESSORS, SENSORS, OUTPUTS, INTERFACES, RADIO, CONNECTORS, OTHER)
+DEV, MORE = packages.GROUP, "Add more boards"
+GROUPS = (SOURCES, BASIC, SWITCHES, DIODES, TRANSISTORS, POWER, ANALOG, LOGIC, MEMORY, PROCESSORS, DEV, SENSORS, OUTPUTS, INTERFACES, RADIO, CONNECTORS, OTHER)
 
 GROUND, BATTERIES, DC, AC, SUN, CONTROLLED = "Ground and supply symbols", "Batteries", "DC supplies", "AC and signal sources", "Solar panels", "Current and controlled sources"
 LINEAR, SWITCHING, REFERENCES = "Linear voltage regulators", "Switching voltage regulators", "Voltage references"
@@ -106,7 +108,7 @@ SUPPLIES = (("GND", "Ground, the 0 V every voltage is measured from"), ("VCC", "
 
 @dataclass(slots=True)
 class Item:
-    id: str             # a device type, a "Library:Name" of KiCad's, or "net:GND" for a symbol that names a net
+    id: str             # a device type, a "Library:Name" of KiCad's, "board:…" of the Arduino tools, "more:…" for a way to get more of those, or "net:GND" for a symbol that names a net
     name: str
     about: str
     group: str
@@ -203,6 +205,34 @@ def _always() -> tuple[Item, ...]:
     return tuple(out)
 
 
+def _boards() -> tuple[Item, ...]:
+    return _boards_of(packages.every(), tuple(packages.missing()))
+
+
+@lru_cache(maxsize=1)
+def _boards_of(all_, missing) -> tuple[Item, ...]:
+    """The boards of the Arduino tools, and the ways to get more of them."""
+    out, needs = [], {}
+    for k in all_:
+        if k.fqbn:
+            try:
+                f = packages.facts(k.fqbn)
+                about, runs = f"Ready to use, {f.mcu.upper()}", bool(f.chip)
+            except CommandError as e:
+                about, runs = f"Can't be used: {e}", False
+        else:
+            if k.core not in needs:
+                needs[k.core] = packages.kit(k.core)
+            about, runs = f"Needs a download of {kits.size(needs[k.core].down)}", False
+        out.append(Item(k.id, k.name, about, DEV, k.brand, MAKER, simulates=runs, text=f"{k.core} {k.fqbn} board arduino"))
+    if missing:
+        out.append(Item("more:lists", "Get more brands", f"{', '.join(missing)}. This fetches the lists of their boards", DEV, MORE, MAKER))
+    out.append(Item("more:own", "Add your own board", "A custom board, by the chip or board its programs are compiled for", DEV, MORE, MAKER))
+    out.append(Item("more:link", "Add a brand by its link", "The package link that a brand gives for the Arduino IDE", DEV, MORE, MAKER))
+    out.append(Item("more:file", "Open boards.json", "The settings file with your own boards and links", DEV, MORE, MAKER))
+    return tuple(out)
+
+
 def _number(name: str) -> str:
     """What a logic chip does goes by its number: a 7405 and a 74LS05 are the same."""
     m = re.match(r"(?:74|54)[A-Z]*(\d+)|(?:CD|HEF|MC1)?(4\d+)", name)
@@ -222,19 +252,19 @@ def items(data: dict | None = None) -> list[Item]:
         fp = spec.get("footprint")
         title = spec.get("title", t)
         mine.append(Item(t, t, "" if title == t else title, MINE, "Parts brought in", DESIGN, _package(fp["name"] if isinstance(fp, dict) else fp or ""), len(spec["pins"]), bool(spec.get("model")), bool(fp)))
-    return [*mine, *_always()]
+    return [*mine, *_always(), *_boards()]
 
 
-def search(query: str = "", data: dict | None = None, nets=True) -> list[Item]:
-    """Parts that match every word, likeliest first: by name, then by kind of part, then by description. Atlas's own come before KiCad's."""
+def search(query: str = "", data: dict | None = None, nets=True, more=False) -> list[Item]:
+    """Parts that match every word, likeliest first: by name, then by kind of part, then by description. Atlas's own come before KiCad's. more: also the ways to get more boards."""
     words = query.lower().split()
     first = words[0] if words else ""
     numbered = any(c.isdigit() for c in first)      # "lm358" is a name; "voltage" is a kind of part
-    order = {ATLAS: 1, KICAD: 2, DESIGN: 0}
+    order = {ATLAS: 1, MAKER: 2, KICAD: 3, DESIGN: 0}
     groups = {g: i for i, g in enumerate((MINE, *GROUPS))}
     hits = []
     for n, it in enumerate(items(data)):
-        if not all(w in it.text for w in words) or not nets and it.id.startswith("net:"):
+        if not all(w in it.text for w in words) or not nets and it.id.startswith("net:") or not more and it.id.startswith("more:"):
             continue
         name = it.name.lower()
         rank = 0
@@ -249,7 +279,10 @@ def search(query: str = "", data: dict | None = None, nets=True) -> list[Item]:
 def count(found: list[Item]) -> dict[str, dict[str, int]]:
     """How many parts each group and family has, in a fixed order."""
     tally = Counter((it.group, it.family) for it in found)
-    return {g: dict(sorted(((f, n) for (h, f), n in tally.items() if h == g), key=lambda x: _family_order(g, x[0]))) for g in (MINE, *GROUPS) if any(h == g for h, _ in tally)}
+    place = dict(_first_places())
+    for it in _boards():
+        place.setdefault((it.group, it.family), len(place))
+    return {g: {f: tally[g, f] for f in sorted((f for h, f in tally if h == g), key=lambda f: place.get((g, f), 0))} for g in (MINE, *GROUPS) if any(h == g for h, _ in tally)}
 
 
 @lru_cache(maxsize=1)
@@ -258,7 +291,3 @@ def _first_places() -> dict:
     for it in _always():
         out.setdefault((it.group, it.family), len(out))
     return out
-
-
-def _family_order(group: str, family: str) -> int:
-    return _first_places().get((group, family), 0)

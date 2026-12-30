@@ -22,8 +22,10 @@ from .firmware import board_of, pins_file
 
 MOST = 400_000          # characters in one file
 RUNS = {"arduino:avr:uno": "ATmega328P", "arduino:avr:nano": "ATmega328P", "esp32:esp32:esp32": "ESP32"}        # what can be run in a simulation, by what it is compiled for
+FQBN = re.compile(r"[\w.-]+:[\w.-]+:[\w.-]+(?::[\w.-]+=[\w.-]+(?:,[\w.-]+=[\w.-]+)*)?")      # what the Arduino tools call a board
+CHIPS = {"ATmega328P": "arduino:avr:", "ESP32": "esp32:esp32:"}        # the chips there are models of, and how what is compiled for them begins
 PYTHON = ("Raspberry Pi", "Jetson Orin Nano")      # and which computers, by their model
-ABLE = "an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano"
+ABLE = "an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, another board with one of those chips, a Raspberry Pi 5 or a Jetson Orin Nano"
 WAIT = 1800             # s; the first program for an ESP32 also compiles all that comes with the board, once
 
 
@@ -65,7 +67,7 @@ def _board(d: Design, ref: str) -> Circuit:
 def set_code(d: Design, ref: str, files: dict):
     """Write the program of a board or microcontroller, such as {"main.ino": "..."}. It stays with the design and its history. The files given are added or replaced; the others stay.
     An Arduino or ESP32 takes .ino, .h, .cpp and .c, a Raspberry Pi or Jetson .py. #include "pins.h" gives a name to every wired pin, from the schematic; atlas_code shows it.
-    atlas_check compiles it, and atlas_simulate and atlas_motion run it with the circuit when the board is an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano.
+    atlas_check compiles it, and atlas_simulate and atlas_motion run it with the circuit when the board is an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, another board with one of those chips, a Raspberry Pi 5 or a Jetson Orin Nano.
     A Raspberry Pi or Jetson starts with main.py. In a simulation it reaches its pins with gpiozero, lgpio, RPi.GPIO, Jetson.GPIO, smbus2, spidev or pyserial and its cameras (set_camera) with picamera2 or cv2.VideoCapture, as on the real board, and time.sleep and time.time go by simulated time. It runs on the person's own computer, so Atlas asks them first, and again after each change: get it right before you simulate."""
     ckt = _board(d, ref)
     if not isinstance(files, dict) or not files:
@@ -174,6 +176,7 @@ class Build:
     python: str = ""                                        # what runs it here
     asks_for: list[str] = field(default_factory=list)       # settings of the computer that it looks up, and those it may have
     passed: list[str] = field(default_factory=list)
+    made: Path | None = None        # the files that the Arduino tools put on a board, if they do that for it
 
     @property
     def ok(self) -> bool:
@@ -231,6 +234,11 @@ def from_hex(text: str) -> bytes:
     return bytes(out)
 
 
+def chip_of(board: dict | None) -> str:
+    """The chip of a board that there is a model of, or nothing."""
+    return RUNS.get((board or {}).get("fqbn"), "") or (board or {}).get("chip", "")
+
+
 def compiler() -> Path | None:
     """arduino-cli, which also comes with the Arduino IDE."""
     inside = "Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe"
@@ -271,14 +279,14 @@ def build(ckt: Circuit, ref: str) -> Build:
     exe = compiler()
     if exe is None:
         raise CantCompile("programs are compiled with arduino-cli, which isn't on this computer. Install the Arduino IDE from arduino.cc, open it once, and check again")
-    key = hashlib.sha1(json.dumps([sorted(files.items()), pins, board["fqbn"], str(exe), exe.stat().st_mtime_ns, _installed()]).encode()).hexdigest()
+    key = hashlib.sha1(json.dumps([2, sorted(files.items()), pins, board["fqbn"], str(exe), exe.stat().st_mtime_ns, _installed()]).encode()).hexdigest()
     kept = Path(tempfile.gettempdir()) / "atlas_code" / key
     if not (kept / "done.json").is_file():
         _compile(exe, files, pins, board["fqbn"], kept)
     facts = json.loads((kept / "done.json").read_text(encoding="utf-8"))
     out = Build(ref, board["fqbn"], b"", [Mistake(*m) for m in facts["mistakes"]], tuple(facts["flash"]), tuple(facts["memory"]), main=main_of(files) or "main.ino")
     if not out.mistakes:
-        out.program, out.elf = (kept / "program.bin").read_bytes(), (kept / "program.elf").read_bytes()
+        out.program, out.elf, out.made = (kept / "program.bin").read_bytes(), (kept / "program.elf").read_bytes(), kept / "made"
     return out
 
 
@@ -307,15 +315,16 @@ def _compile(exe: Path, files: dict, pins: tuple[str, str], fqbn: str, kept: Pat
     if (main := main_of(files)) is None:
         raise CommandError("there is no .ino file, which is where the program starts")
     with _workshop(fqbn) as t:
-        sketch, out = Path(t, "program"), Path(t, "out")
-        if sketch.exists():
-            shutil.rmtree(sketch)
+        sketch, out, made = Path(t, "program"), Path(t, "out"), Path(t, "made")
+        for old in (sketch, made):
+            if old.exists():
+                shutil.rmtree(old)
         sketch.mkdir()
         for name, text in {**files, pins[0]: pins[1]}.items():
             (sketch / ("program.ino" if name == main else name)).write_text(text, encoding="utf-8", newline="\n")
         own = _data() / "libraries" if _data() else None
         for _ in range(3):
-            r = _call([str(exe), "compile", "--fqbn", fqbn, "--json", "--no-color", *(["--libraries", str(own)] if own and own.is_dir() else []), "--build-path", str(out), str(sketch)])
+            r = _call([str(exe), "compile", "--fqbn", fqbn, "--json", "--no-color", *(["--libraries", str(own)] if own and own.is_dir() else []), "--build-path", str(out), "--output-dir", str(made), str(sketch)])
             try:
                 said = json.loads(r.stdout)
             except ValueError:
@@ -330,6 +339,10 @@ def _compile(exe: Path, files: dict, pins: tuple[str, str], fqbn: str, kept: Pat
         if not mistakes:
             _put(kept / "program.bin", _image(out))
             _put(kept / "program.elf", (out / "program.ino.elf").read_bytes())
+            (kept / "made").mkdir(exist_ok=True)
+            for f in made.iterdir():
+                if f.is_file() and f.suffix not in (".elf", ".map"):
+                    _put(kept / "made" / f.name, f.read_bytes())
         _put(kept / "done.json", json.dumps({"mistakes": [[m.file, m.line, m.text] for m in mistakes], "flash": sizes.get("text", (0, 0)), "memory": sizes.get("data", (0, 0))}).encode())
 
 
@@ -368,7 +381,9 @@ def _image(out: Path) -> bytes:
     """What goes into the chip. An ESP32's has its start-up program and its table of contents in front."""
     if (whole := out / "program.ino.merged.bin").is_file():
         return whole.read_bytes().rstrip(b"\xff")
-    return from_hex((out / "program.ino.hex").read_text())
+    if (hex_ := out / "program.ino.hex").is_file():
+        return from_hex(hex_.read_text())
+    return next((f.read_bytes() for end in ("bin", "uf2", "elf") if (f := out / f"program.ino.{end}").is_file()), b"")
 
 
 def _put(path: Path, body: bytes):
