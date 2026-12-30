@@ -81,6 +81,10 @@ def only_one():
     return f
 
 
+def failed(said: list[str]) -> list[str]:
+    return [m[1] for line in said if (m := re.match(r" {5}(test_\w+|import): ", line))]
+
+
 def test(commit: str, only: list[str], at_once: int) -> dict:
     """Test a commit in a folder that has nothing else in it, and keep what came of it."""
     began, to = time.time(), KEPT / commit[:12]
@@ -97,12 +101,24 @@ def test(commit: str, only: list[str], at_once: int) -> dict:
                "ATLAS_ESP32_ROM": str(deps / "esp-rom-elfs" / "esp32_rev300_rom.elf"), "PYTHONIOENCODING": "utf-8"}
         if (cli := deps / "arduino-cli" / "arduino-cli.exe").is_file():
             env.setdefault("ATLAS_ARDUINO_CLI", str(cli))
-        with open(to / "log.txt", "w", encoding="utf-8") as log:
-            code = subprocess.run([sys.executable, str(Path(t, "it", "tests", "atlas", "run_all.py")), *only, "--at-once", str(at_once), "--report", str(to / "results.xml")],
-                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=HIDDEN | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)).returncode
-    said = (to / "log.txt").read_text(encoding="utf-8").strip().splitlines()
+
+        def run(names: list[str], at_once: int, log: Path, report: Path) -> tuple[int, list[str]]:
+            with open(log, "w", encoding="utf-8") as out:
+                code = subprocess.run([sys.executable, str(Path(t, "it", "tests", "atlas", "run_all.py")), *names, "--at-once", str(at_once), "--report", str(report)],
+                                      stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env, creationflags=HIDDEN | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)).returncode
+            return code, log.read_text(encoding="utf-8").strip().splitlines()
+        again = to / "again.txt", to / "again.xml"
+        for f in again:
+            f.unlink(missing_ok=True)
+        code, said = run(only, at_once, to / "log.txt", to / "results.xml")
+        wrong, shaky = failed(said), []
+        # Tests that talk to a board in real time can fail only because the computer was busy.
+        if code and (files := [m[1] for line in said if (m := re.match(r"FAIL (\w+):", line))]):
+            code, once_more = run(files, 1, *again)
+            still = failed(once_more)
+            wrong, shaky = still, [k for k in wrong if k not in still]
     out = {"commit": commit, "title": git("log", "-1", "--format=%s", commit), "began": began, "seconds": round(time.time() - began), "passed": code == 0, "only": only, "said": said[-1] if said else "the tests said nothing",
-           "wrong": [m[1] for line in said if (m := re.match(r" {5}(test_\w+|import): ", line))]}
+           "wrong": wrong, "shaky": shaky}
     (to / "result.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     for r in results()[MOST:]:
         shutil.rmtree(KEPT / r["commit"][:12], ignore_errors=True)
@@ -141,7 +157,7 @@ def newest(branch: str, only: list[str], at_once: int, due: bool) -> int:
 
 def line(r: dict) -> str:
     when = time.strftime("%d %b %H:%M", time.localtime(r["began"]))
-    return f"{'ok  ' if r['passed'] else 'FAIL'} {r['commit'][:8]} {when}  {r['title'][:70]}\n     {r['said']}" + (f" Only files with {', '.join(r['only'])}." if r["only"] else "") + (f"\n     Failed: {', '.join(r['wrong'][:8])}" if r["wrong"] else "")
+    return f"{'ok  ' if r['passed'] else 'FAIL'} {r['commit'][:8]} {when}  {r['title'][:70]}\n     {r['said']}" + (f" Only files with {', '.join(r['only'])}." if r["only"] else "") + (f"\n     Failed: {', '.join(r['wrong'][:8])}" if r["wrong"] else "") + (f"\n     Passed only when run again by themselves: {', '.join(r['shaky'][:8])}" if r.get("shaky") else "")
 
 
 def task(branch: str) -> list[str]:

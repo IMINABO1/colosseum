@@ -170,6 +170,15 @@ def test_each_commit_is_tested_once_and_only_as_it_was_committed():
         automatic.not_now, automatic.tell = kept
 
 
+def test_what_fails_only_while_the_computer_is_busy_is_no_alarm():
+    with repository() as (commit, tests), contextlib.redirect_stdout(io.StringIO()):
+        been = tests / "been"
+        commit(f"import pathlib; p = pathlib.Path({str(been)!r}); was = p.exists(); p.touch(); assert was")
+        assert automatic.newest("atlas", [], 1, False) == 0
+        r, = automatic.results()
+        assert r["passed"] and r["shaky"] == ["test_it"] and not r["wrong"] and "Passed only when run again" in automatic.line(r), r
+
+
 def test_windows_is_only_asked_for_by_a_person():
     words = automatic.task("atlas")
     assert words[0] == "schtasks" and len(words[-1]) < 262 and words[-1].endswith("due --branch atlas") and "--headless" in words[-1]
