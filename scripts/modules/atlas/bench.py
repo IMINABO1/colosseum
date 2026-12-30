@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import code_tests, jobs, runs
 from .doc import CommandError, Design
-from .elec import plugged, programs
+from .elec import esp, plugged, programs, support
 from .elec.circuit import Circuit
 from .elec.firmware import board_of
 from .elec.library import fmt, props_of
@@ -28,7 +28,9 @@ from .elec.plugged import LATE, Gone, Line, Plug
 KEEP = 20               # records of what a board printed
 MOST = 20_000_000       # bytes in one of them
 HANDS = 900             # s to wait for the person to do something, or to answer
-CRASH = re.compile(r"Guru Meditation Error|\bBacktrace:|abort\(\) was called|assert failed|Brownout detector|\brst:0x[0-9a-f]+|Stack smashing|CORRUPT HEAP|Hard ?Fault|Traceback \(most recent call last\)", re.I)
+RESET = re.compile(r"\brst:0x([0-9a-f]+)", re.I)             # what an ESP32 prints whenever it starts, with why
+WHY = {**esp.RESETS, 1: "its power had been off, or its EN button was pressed", 3: "its program asked for that, or had crashed", 12: "its program asked for that, or had crashed", 15: "its supply voltage dropped too low"}
+CRASH = re.compile(r"Guru Meditation Error|\bBacktrace:|abort\(\) was called|assert failed|Brownout detector|Stack smashing|CORRUPT HEAP|Hard ?Fault|Traceback \(most recent call last\)", re.I)
 FREE = ("listen", "stop")                                   # what the assistant may do without asking
 CAME = {"passed": "passed", "failed": "did not pass", "unsure": "can't be told", "partial": "is incomplete, because not every check can be made"}
 ACTS = ("upload", "test", "restart", "send")                # what only the person can say yes to
@@ -227,7 +229,13 @@ def _pins(ckt: Circuit, ref: str) -> str:
 
 def able(ckt: Circuit) -> list[str]:
     """The boards of the design whose program can be put on a real one."""
-    return [r for r in programs.of(ckt.data) if ckt.devices.get(r) and (board_of(ckt.devices[r]) or {}).get("fqbn") in plugged.CHIPS]
+    return [r for r in programs.of(ckt.data) if support.loads(board_of(ckt.devices.get(r)))]
+
+
+def unable(ckt: Circuit) -> list[str]:
+    """The others that have a program, and how the person gets it onto theirs."""
+    code = [r for r in programs.of(ckt.data) if board_of(ckt.devices.get(r))]
+    return [support.yourself(r, ckt.devices[r].title, board_of(ckt.devices[r])) for r in code if r not in able(ckt)]
 
 
 def chosen(data: dict, ref: str = "") -> str:
@@ -237,9 +245,9 @@ def chosen(data: dict, ref: str = "") -> str:
         return ref
     if ref:
         code = programs.of(data)
-        raise CommandError(f"there is no {ref} in the design" if ref not in ckt.symbols else f"{ref} has no program" if ref not in code else f"Atlas can only put programs on an Arduino Uno so far, and {ref} isn't one")
+        raise CommandError(f"there is no {ref} in the design" if ref not in ckt.symbols else f"{ref} has no program" if ref not in code else f"Atlas can put programs on {plugged.able()} so far, and {ref} isn't one")
     if len(can) != 1:
-        raise CommandError(f"several boards have a program: {', '.join(can)}. Say which one it is" if can else "nothing in this design has a program for an Arduino Uno")
+        raise CommandError(f"several boards have a program: {', '.join(can)}. Say which one it is" if can else f"nothing in this design has a program for {plugged.able()}")
     return can[0]
 
 
@@ -343,6 +351,7 @@ class Heart:
     lines: list = field(default_factory=list)       # [when its first byte came, text, whether it has ended], since the start
     odd: list = field(default_factory=lambda: [0, 0])       # characters that can't be read, and all of them
     falls: list = field(default_factory=list)       # restarts nobody asked for, and crash reports: [when, words]
+    due: bool = False           # whether the next start that an ESP32 tells of is one that was asked for
     state: dict = field(default_factory=dict)
     box: int = 0
     looked: float = 0.0
@@ -389,7 +398,8 @@ class Heart:
         if got:
             text = self.text.decode(got)
             self._put({"t": t + self.wall, "got": text})
-            self._odd(text)
+            if not (self.line.esp and t - self.zero < .5):      # an ESP32's own start-up text is at 115200 baud whatever its program uses
+                self._odd(text)
             for i, piece in enumerate(text.split("\n")):
                 if i:
                     self._ended()
@@ -416,7 +426,16 @@ class Heart:
                 self.note(f"The board restarted by itself: {last[1][:60]!r} is only printed when it starts", last[0], True)
                 self.zero = last[0]
             self.met = True
-        if m := CRASH.search(last[1]):
+        if m := RESET.search(last[1]):
+            if (code := int(m[1], 16)) == esp.WOKE:
+                self.note("The board woke up from deep sleep, so its program began again", last[0])
+            elif not self.due:
+                why = WHY.get(code, "")
+                self.falls.append([last[0], f"restarted at {{}}{f': {why}' if why else ''}"])
+                self.note(f"The board restarted by itself{f': {why}' if why else ''}", last[0], True)
+                self.zero = last[0]
+            self.due = self.met = False
+        elif m := CRASH.search(last[1]):
             self.falls.append([last[0], f"reported a crash at {{}}: {last[1][:160]}"])
             self.note(f"Crash report: {last[1][:160]}" if len(last[1]) > len(m[0]) else f"Crash report: {m[0]}", last[0])
 
@@ -467,7 +486,7 @@ class Heart:
         """Start the board's program from its beginning. Returns how far off the moment can be."""
         self.text.reset()
         zero, off = self.line.begin()
-        self.zero, self.lines, self.falls, self.met, self.odd = zero, [], [], False, [0, 0]
+        self.zero, self.lines, self.falls, self.met, self.odd, self.due = zero, [], [], False, [0, 0], self.line.esp
         self.note("The board was restarted", zero, True)
         return off
 
@@ -504,7 +523,7 @@ class Heart:
             return drives.take(self, d, job)
         if upload or tests is not None:
             self._upload(d, job["ref"], files, self.plug)
-        self.line = Line(self.plug.port, self.speed)
+        self.line = self.open(d, self.plug, self.speed, job.get("ref", ""), upload or tests is not None)
         self.show(speed=self.speed)
         self.begin_record()
         if upload or tests is not None:
@@ -519,6 +538,11 @@ class Heart:
         while True:
             self.hear()
 
+    def open(self, d: Design, plug: Plug, speed: int, ref: str, sure: bool) -> Line:
+        """The line to a board, which is restarted in the way of its kind. sure: whether it has the program of ref, or could have another."""
+        known, mine = _known(self.root).get(plug.key, {}), (board_of(Circuit(d.data).devices.get(ref)) or {}).get("fqbn", "")
+        return Line(plug.port, speed, plugged.LOADS.get(mine if sure else known.get("fqbn") or plug.fqbn or mine), known.get("boot", 0))
+
     def _upload(self, d: Design, ref: str, files: dict, plug: Plug) -> programs.Build:
         self.show(state="compiling", ref=ref, port=plug.port, title=plug.title)
         ckt = Circuit(d.data)
@@ -531,8 +555,8 @@ class Heart:
         known = _known(self.root)
         known.pop(plug.key, None)      # until it is known to be there
         _write(self.folder / "on.json", known)
-        plugged.upload(b, plug)
-        _write(self.folder / "on.json", {**known, plug.key: {"ref": ref, "files": _mark(files), "pins": _pins(ckt, ref), "when": time.time(), "speed": plugged.speed_of(files), "greets": plugged.greetings(files)}})
+        boot = plugged.upload(b, plug)
+        _write(self.folder / "on.json", {**known, plug.key: {"ref": ref, "fqbn": b.fqbn, "boot": boot, "files": _mark(files), "pins": _pins(ckt, ref), "when": time.time(), "speed": plugged.speed_of(files), "greets": plugged.greetings(files)}})
         self.show(uploaded=time.time())
         return b
 
@@ -646,7 +670,7 @@ class Heart:
         falls = [(w.replace("{}", fmt(self._clock(t, times), "s"), 1), "restarted" in w[:10]) for t, w in self.falls]
         fell = [f"{ref} {w}." for w, again in falls if not (again and plan.restarts)]
         got["fell"] = len(fell)
-        got["notes"] = [*fell, *([] if self.greets else [f"A restart wouldn't be noticed here, because the program of {ref} prints nothing that it only prints when it starts."]),
+        got["notes"] = [*fell, *([] if self.greets or self.line.esp and self.speed == 115200 else [f"A restart wouldn't be noticed here, because the program of {ref} prints nothing that it only prints when it starts."]),
                         *([f"The board ran on for {fmt(held, 's')} while it waited for you, so what the program counts from its start is that much ahead of the test."] if held > .5 else []),
                         *(["The movement of this test exists only in the simulation. On the board only the program and what is wired to it ran."] if plan.movement else [])]
         got["ok"] = not fell and all(ok for _, ok, _ in got["rows"])
@@ -726,7 +750,7 @@ def answer(root, at: int, state: str, said: str = "", going=False):
 def question(a: dict) -> str:
     """What the person is asked, in words."""
     where = f"{a.get('title') or 'the board'} on {a['port']}"
-    sure = " Atlas can't tell which board that is, so say yes only if it is an Arduino Uno." if a.get("unknown") else ""
+    sure = f" Atlas can't tell which board that is, so say yes only if it is {a.get('kind') or 'the right one'}." if a.get("unknown") else ""
     if a["do"] == "upload":
         return f"Put the program of {a['ref']} on {where}? It replaces what is on it and starts at once, so what is wired to it can move.{sure}"
     if a["do"] == "test":

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,15 +15,29 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..doc import CommandError
-from . import programs
+from . import kits, programs
 
-CHIPS = {"arduino:avr:uno": ("atmega328p", "arduino", 115200, b"\x1e\x95\x0f")}      # what can be programmed: its chip and signature, and how the uploader speaks to it
+
+@dataclass(frozen=True)
+class Way:
+    """How a program gets onto a kind of board."""
+    name: str               # with its article
+    tool: str               # avrdude or esptool
+    chip: str
+    speeds: tuple[int, ...]     # baud its loader may speak at, the likeliest first
+
+
+LOADS = {"arduino:avr:uno": Way("an Arduino Uno", "avrdude", "atmega328p", (115200,)), "arduino:avr:nano": Way("an Arduino Nano", "avrdude", "atmega328p", (115200, 57600)),
+         "esp32:esp32:esp32": Way("an ESP32-DevKitC", "esptool", "esp32", (460800, 115200))}      # what can be programmed, by what it is compiled for
 SPEEDS = (300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 74880, 115200, 230400, 250000, 500000, 1000000, 2000000)
 MAKERS = {"2341": "Arduino", "2A03": "Arduino", "1A86": "a CH340 USB chip, as many copies of the Uno have", "0403": "an FTDI USB chip", "10C4": "a CP210x USB chip", "303A": "an Espressif USB chip", "2E8A": "a Raspberry Pi USB chip"}
 LATE = .02              # s that a byte can take from the board's pin to this computer: USB serial chips hold them back for up to 16 ms
 LEAVES = .081           # s from the bootloader's goodbye to the first instruction: its 16 ms watchdog, and the chip's 65 ms start
 PROMPT = .06            # s in which the bootloader's answer to its goodbye is here, unless this computer is busy
 ALONE = 1.4             # s from a reset to the first instruction when nobody talks to the bootloader
+OLD = 57600             # baud of the bootloader of older Nanos and many copies. It can't be told to go
+OLD_ALONE = 1.45        # s from a reset to the first instruction with that one, as it takes on the model of the chip
+ESP_OFF = .1            # s that an ESP32's start can be off: its own start-up code runs first, and how long that takes on a real one hasn't been measured
 
 
 class Gone(CommandError):
@@ -62,7 +77,8 @@ def _stand_in() -> list[Plug]:
         rows = [x.split(" ", 1) for x in Path(f).read_text(encoding="utf-8").splitlines() if x.strip()] if f else []
     except OSError:
         return []
-    return [Plug(port, "arduino:avr:uno", title[0] if title else "Stand-in for an Arduino Uno", "0000", f"stand-in {i}" if i else "stand-in") for i, (port, *title) in enumerate(rows)]
+    kind = lambda title: next((fqbn for fqbn, way in LOADS.items() if way.name in title), "arduino:avr:uno")
+    return [Plug(port, kind("".join(title)), title[0] if title else "Stand-in for an Arduino Uno", "0000", f"stand-in {i}" if i else "stand-in") for i, (port, *title) in enumerate(rows)]
 
 
 def ports() -> list[str]:
@@ -96,7 +112,9 @@ def read_list(said: str) -> list[Plug]:
     for r in rows:
         port, facts, known = r.get("port") or {}, (r.get("port") or {}).get("properties") or {}, r.get("matching_boards") or [{}]
         if port.get("protocol") == "serial" and facts.get("vid"):
-            out.append(Plug(port["address"], known[0].get("fqbn", ""), known[0].get("name", ""), facts["vid"].upper().removeprefix("0X"), facts.get("serialNumber", "")))
+            fqbn = known[0].get("fqbn", "")
+            sure = not fqbn.endswith("_family")      # only that it is one of Espressif's chips
+            out.append(Plug(port["address"], fqbn if sure else "", known[0].get("name", "") if sure else "", facts["vid"].upper().removeprefix("0X"), facts.get("serialNumber", "")))
     return out
 
 
@@ -146,11 +164,13 @@ def at(port: str = "") -> Plug:
 class Line:
     """The serial line to a board. Opening it leaves the program running; restart() and begin() start it again."""
 
-    def __new__(cls, port: str, speed: int = 9600):
+    def __new__(cls, port: str, speed: int = 9600, way: Way | None = None, boot: int = 0):
         return super().__new__(cls if cls is not Line else _Socket if port.startswith("net:") else _Windows)
 
-    def __init__(self, port: str, speed: int = 9600):
+    def __init__(self, port: str, speed: int = 9600, way: Way | None = None, boot: int = 0):
+        """way: which kind of board it is, an Uno if nothing is known. boot: the baud its loader was found to speak at."""
         self.port, self.baud, self.rest = port, speed, b""
+        self.esp, self.boot = way is not None and way.tool == "esptool", boot
         self._open()
 
     def read(self, wait: float = 0.0) -> bytes:
@@ -162,6 +182,12 @@ class Line:
 
     def begin(self) -> tuple[float, float]:
         """Restart the board and have its program start at a known moment. Returns that moment, by time.perf_counter, and how far off it can be."""
+        if self.esp:
+            self.rest = b""
+            return self.restart(), ESP_OFF
+        if self.boot == OLD:
+            self.rest = b""
+            return self.restart() + OLD_ALONE, .3
         speed = self.baud
         for _ in range(3):
             self.speed(115200)
@@ -211,10 +237,11 @@ class _Socket(Line):
                     raise Gone(f"nothing answers on {self.port}") from None
                 time.sleep(.05)
 
-    def restart(self):
+    def restart(self) -> float:
         self.close()
         time.sleep(.05)
         self._open(True)
+        return time.perf_counter()
 
     def speed(self, baud: int):
         self.baud = baud
@@ -285,9 +312,20 @@ class _Windows(Line):
                 raise CommandError(f"the board's USB chip can't do {baud} baud")
             self._lost()
 
-    def restart(self):
+    def restart(self) -> float:
+        """Restart the board. Returns the moment its reset was let go."""
         for what in (self.CLRDTR, self.CLRRTS):
             self.k.EscapeCommFunction(self.h, what)
+        if self.esp:
+            # On an ESP32 board, RTS alone holds the chip in reset, and DTR alone would have it wait for new code.
+            time.sleep(.02)
+            if not self.k.EscapeCommFunction(self.h, self.SETRTS):
+                self._lost()
+            time.sleep(.1)
+            self.k.PurgeComm(self.h, 8)
+            if not self.k.EscapeCommFunction(self.h, self.CLRRTS):
+                self._lost()
+            return time.perf_counter()
         time.sleep(.25)
         for what in (self.SETDTR, self.SETRTS):
             if not self.k.EscapeCommFunction(self.h, what):
@@ -295,6 +333,7 @@ class _Windows(Line):
         self.dtr = True
         time.sleep(.02)
         self.k.PurgeComm(self.h, 8)     # what the program said before
+        return time.perf_counter()
 
     def _read(self, wait=0.0) -> bytes:
         ms = max(round(wait * 1000), 1)
@@ -330,53 +369,108 @@ def to_hex(program: bytes) -> str:
     return "".join(out) + ":00000001FF\n"
 
 
-def _uploader() -> tuple[Path, Path]:
+def _uploader(way: Way) -> Path:
+    where = {"avrdude": "packages/arduino/tools/avrdude/*/bin/avrdude*", "esptool": "packages/esp32/tools/esptool_py/*/esptool*"}[way.tool]
     base = programs._data()
-    exe = next(iter(sorted((base / "packages/arduino/tools/avrdude").glob("*/bin/avrdude*"), reverse=True)), None) if base else None
+    exe = next((p for p in sorted(base.glob(where), reverse=True) if p.stem == way.tool and p.is_file()), None) if base else None
     if exe is None:
-        raise programs.CantCompile("this computer has nothing to put programs on an Arduino with yet. Add Arduino AVR Boards in the Arduino IDE's Boards Manager, and try again")
-    return exe, exe.parents[1] / "etc" / "avrdude.conf"
+        raise programs.CantCompile(f"what puts programs on {way.name} isn't on this computer yet. {kits.HOW}")
+    return exe
 
 
 def fits(fqbn: str, plug: Plug):
     """Refuse a board that this program isn't for."""
-    if fqbn not in CHIPS:
-        raise CommandError("Atlas can only put programs on an Arduino Uno so far")
+    if (way := LOADS.get(fqbn)) is None:
+        raise CommandError(f"Atlas can put programs on {able()} so far")
     if plug.fqbn and plug.fqbn != fqbn:
-        raise CommandError(f"the program is for an Arduino Uno, and {plug.called} isn't one")
+        raise CommandError(f"the program is for {way.name}, and {plug.called} isn't one")
 
 
-def upload(b: programs.Build, plug: Plug):
-    """Replace the program on a board, and read it back to be sure."""
+def able() -> str:
+    names = [w.name for w in LOADS.values()]
+    return f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def upload(b: programs.Build, plug: Plug) -> int:
+    """Replace the program on a board, and compare what is on it then with what was sent. Returns the speed that its loader spoke at."""
     fits(b.fqbn, plug)
-    chip, protocol, speed, _ = CHIPS[b.fqbn]
-    exe, conf = _uploader()
+    way = LOADS[b.fqbn]
+    exe, said = _uploader(way), ""
     with tempfile.TemporaryDirectory(prefix="atlas_code_", ignore_cleanup_errors=True) as t:
-        Path(t, "p.hex").write_text(to_hex(b.program), encoding="ascii")
-        try:
-            r = subprocess.run([str(exe), "-C", str(conf), "-p", chip, "-c", protocol, "-P", plug.port, "-b", str(speed), "-D", "-U", "flash:w:p.hex:i", "-x", "attempts=4"], cwd=t, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=180,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except subprocess.TimeoutExpired:
-            raise CommandError("the board didn't take the program within 3 minutes. Unplug it, plug it in again and try once more") from None
-    if r.returncode or "verified" not in r.stderr + r.stdout:
-        raise CommandError(_why(r.stderr + r.stdout, plug))
+        for speed in way.speeds:
+            args = _avrdude(Path(t), exe, way, b.program, plug.port, speed) if way.tool == "avrdude" else _esptool(Path(t), exe, way, b.program, plug.port, speed)
+            try:
+                r = subprocess.run(args, cwd=t, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except subprocess.TimeoutExpired:
+                raise CommandError("the board didn't take the program within 3 minutes. Unplug it, plug it in again and try once more") from None
+            said = " ".join((r.stderr + "\n" + r.stdout).split()) if way.tool == "esptool" else r.stderr + r.stdout
+            if r.returncode == 0 and ("verified" in said if way.tool == "avrdude" else said.count("Hash of data verified") == len(pieces(b.program))):
+                return speed
+            if not _deaf(said):
+                break
+    raise CommandError(_why(said, plug, way))
 
 
-def _why(said: str, plug: Plug) -> str:
+def _avrdude(t: Path, exe: Path, way: Way, program: bytes, port: str, speed: int) -> list[str]:
+    (t / "p.hex").write_text(to_hex(program), encoding="ascii")
+    return [str(exe), "-C", str(exe.parents[1] / "etc" / "avrdude.conf"), "-p", way.chip, "-c", "arduino", "-P", port, "-b", str(speed), "-D", "-U", "flash:w:p.hex:i", "-x", "attempts=4"]
+
+
+def _esptool(t: Path, exe: Path, way: Way, program: bytes, port: str, speed: int) -> list[str]:
+    if port.startswith("net:"):
+        _, host, number = port.split(":")
+        port = f"socket://{host}:{int(number) + 2}"
+    put = []
+    for at, body in pieces(program):
+        (t / f"{at:x}.bin").write_bytes(body)
+        put += [hex(at), f"{at:x}.bin"]
+    return [str(exe), "--chip", way.chip, "--port", port, "--baud", str(speed), "--before", "default-reset", "--after", "hard-reset", "write-flash", "-z", "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "keep", *put]
+
+
+def pieces(image: bytes) -> list[tuple[int, bytes]]:
+    """The parts of an ESP32's memory that a program replaces, each with its address. The part where programs keep settings is left as it is, as the Arduino IDE does."""
+    table, spared = 0x8000, []
+    for at in range(table, table + 0xC00, 32):
+        magic, kind, sub, start, size = struct.unpack_from("<HBBII", image.ljust(table + 0xC00, b"\xff"), at)
+        if magic != 0x50AA:
+            break
+        if (kind, sub) == (1, 2):
+            spared.append((start, start + size))
+    out, at = [], 0x1000        # what is before this isn't used
+    for start, end in [*sorted(spared), (len(image), len(image))]:
+        if start > at:
+            out.append((at, image[at:start]))
+        at = end
+    return out
+
+
+def _deaf(said: str) -> bool:
+    """Whether the board didn't answer the uploader at all, or not in a way that it could read."""
     low = said.lower()
-    if "access is denied" in low or "permission denied" in low or "busy" in low:
+    return any(w in low for w in ("not in sync", "not responding", "unable to open programmer", "failed to connect", "no serial data", "invalid head of packet", "unable to verify flash chip", "chip stopped responding"))
+
+
+def _why(said: str, plug: Plug, way: Way) -> str:
+    low, kept = said.lower(), "It probably keeps the program it had"
+    if "access is denied" in low or "permission denied" in low or "permissionerror" in low or "busy" in low and "doesn't exist" not in low:
         return f"another program is using {plug.port}. Close it, such as the Serial Monitor of the Arduino IDE. The board keeps the program it had"
     if "signature" in low and ("expected" in low or "double check" in low):
-        return "the chip on this board isn't an ATmega328P, so it isn't an Arduino Uno. It keeps the program it had"
-    if "mismatch" in low or "verification error" in low:
+        return f"the chip on this board isn't an ATmega328P, so it isn't {way.name}. It keeps the program it had"
+    if m := re.search(r"this chip is (.+?), not ", said, re.I):
+        return f"the chip on this board is an {m[1]}, so it isn't {way.name}. It keeps the program it had"
+    if "mismatch" in low or "verification error" in low or "does not match" in low:
         return "the board didn't keep the program as it was sent, so what is on it now may not work. Try again"
-    if "not in sync" in low or "not responding" in low or "unable to open programmer" in low or "attempt" in low:
-        return (f"{plug.called} doesn't answer the uploader. Take off what is wired to its pins 0 and 1, which the upload needs, check that it is an Uno, and try again. "
-                "It probably keeps the program it had")
-    if "can't open device" in low or "cannot open port" in low or "unable to open port" in low:
+    if "wrong boot mode" in low or "download mode" in low:
+        return f"{plug.called} didn't get ready for a new program by itself. Hold its BOOT button, try again, and let go when the upload has begun. {kept}"
+    if not _deaf(said) and ("can't open device" in low or "cannot open port" in low or "unable to open port" in low or "could not open" in low or "filenotfounderror" in low):
         return f"there is no board on {plug.port} any more"
+    if _deaf(said) and way.tool == "esptool":
+        return (f"{plug.called} doesn't answer the uploader. Check that it is {way.name}, take off what is wired to its pins TX, RX, IO0 and IO2, and try again. If that doesn't help, hold its BOOT button until the upload has begun. "
+                f"{kept}")
+    if _deaf(said):
+        return f"{plug.called} doesn't answer the uploader. Take off what is wired to its pins 0 and 1, which the upload needs, check that it is {way.name}, and try again. {kept}"
     rows = [ln for ln in said.splitlines() if ln.strip()]
-    return f"the program couldn't be put on the board. The uploader said: {' '.join(rows[-3:])[:300]}"
+    return f"the program couldn't be put on the board. The uploader said: {' '.join(rows[-3:])[-300:]}"
 
 
 # ---- what its program says about itself

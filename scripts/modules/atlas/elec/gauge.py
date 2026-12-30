@@ -98,8 +98,8 @@ class Wiring:
 
 def wiring(ckt: Circuit, ref: str) -> Wiring:
     dev = ckt.devices.get(ref)
-    if dev is None or not dev.board or dev.board["fqbn"] != "arduino:avr:uno":
-        raise CommandError(f"{ref} can't be the gauge; that has to be an ARDUINO_UNO of its own")
+    if dev is None or not dev.board or dev.board["fqbn"] not in ("arduino:avr:uno", "arduino:avr:nano"):
+        raise CommandError(f"{ref} can't be the gauge; that has to be an ARDUINO_UNO or ARDUINO_NANO of its own")
     joined = {p.name: ckt.net_of[f"{ref}.{p.name}"] for p in dev.pins if len(ckt.pins_on(ckt.net_of[f"{ref}.{p.name}"])) > 1}
     if used := [p for p in ("D0", "D1") if p in joined]:
         raise CommandError(f"take off what is wired to {ref}.{used[0]}: that pin carries what the gauge tells the computer")

@@ -20,7 +20,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from atlas.doc import PAUSED, CommandError, Design, describe_commands, get
-from atlas.elec import analyses, arrange, board, boards, circuit, place, programs, spice  # noqa: F401
+from atlas.elec import analyses, arrange, board, boards, circuit, place, programs, spice, support  # noqa: F401
 from atlas.elec.library import DEVICES, device, props_of
 from atlas.mech import commands  # noqa: F401
 from atlas.rules import RULES, Context, check
@@ -52,7 +52,7 @@ Work from the ground up, like an engineer:
    When it has to work in a real place, atlas_room brings in a scan of it from a phone. Every movement then runs in that room, against its walls and furniture. Weights and materials there are guesses until the person says otherwise: name them as such in your answer. For "will it work there?" run atlas_trials, which tries many values for all that nobody knows exactly, instead of trusting one run.
    atlas_robot writes the assembly for ROS 2, Gazebo, MuJoCo and Isaac, with the scanned room and between what every value may vary. atlas_second_opinion does a simulated movement again in MuJoCo and says how far apart they are and why: use it when a decision rests on one. atlas_dataset saves movements as a LeRobot dataset.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
-   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano, but without Bluetooth and an ESP32's Wi-Fi: say so to the person when their program uses them. The Python of a Raspberry Pi or Jetson runs on the person's own computer, so Atlas shows it to them and waits for their yes, and again after every change; you can't answer for them, so get it right before you simulate. Give the board a camera with set_camera and its program sees the simulated world through it, also to ask an AI model what to do; set_code_time says how long such a call takes on the real board. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_board puts the program on a real Arduino Uno, reads what it prints and runs those tests on it; the person says yes to each of these, so ask for one only when they want it on the real board. atlas_camera shows what a camera on a part sees.
+   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano, but without Bluetooth and an ESP32's Wi-Fi: say so to the person when their program uses them. The Python of a Raspberry Pi or Jetson runs on the person's own computer, so Atlas shows it to them and waits for their yes, and again after every change; you can't answer for them, so get it right before you simulate. Give the board a camera with set_camera and its program sees the simulated world through it, also to ask an AI model what to do; set_code_time says how long such a call takes on the real board. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_board puts the program on a real Arduino Uno, Arduino Nano or ESP32-DevKitC, reads what it prints and runs those tests on it; the person says yes to each of these, so ask for one only when they want it on the real board. atlas_camera shows what a camera on a part sees.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
    Wires off the board: say where the pins of motors, batteries and other bought parts are with place_wire_end, then atlas_harness lays the wires through the model and gives their lengths. Exporting then writes the cut list, connector table and a test sheet to go through before power.
 7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result, close up (names) wherever details matter.
@@ -187,7 +187,7 @@ def atlas_library(query: str = "", type: str = "", kind: str = "") -> str:
         return _j({"type": type, "title": dev.title, "pins": [[p.name, p.type, p.x, p.y, p.out] for p in dev.pins], "body": dev.body, "props": props_of(dev, {}), "units": dev.units,
                    "footprint": dev.footprint, "source": dev.source,
                    **({"can": {p.name: p.can for p in dev.pins if p.can}, "notes": {p.name: p.note for p in dev.pins if p.note},
-                      "startup": {p.name: p.boot for p in dev.pins if p.boot}, "taken": {p.name: f"{p.reserved}, if {p.reserved_when}" if p.reserved_when else p.reserved for p in dev.pins if p.reserved}, "board": dev.board} if dev.board else {})})
+                      "startup": {p.name: p.boot for p in dev.pins if p.boot}, "taken": {p.name: f"{p.reserved}, if {p.reserved_when}" if p.reserved_when else p.reserved for p in dev.pins if p.reserved}, "board": dev.board, "atlas_can": [text for _, text in support.rows(dev.board)]} if dev.board else {})})
     hits = browse.search(query, design().data)
     tally = browse.count(hits)
     if kind:
@@ -217,8 +217,10 @@ def _part(it) -> str:
     if it.id.startswith("net:"):
         return f"{it.name}: {it.about}. Not a device: use add_label with net {it.name}"
     if it.source == browse.ATLAS:
-        return f"{it.id}: {it.about} ({', '.join(p.name for p in DEVICES[it.id].pins[:12])})"
-    return f"{it.id}: {it.about} ({it.pins} pins{f', {it.package}' if it.package else ''}{'' if it.board else ', no footprint chosen'}{', simulates' if it.simulates else ', no limits yet'})"
+        dev = DEVICES[it.id]
+        cannot = [text for can, text in support.rows(dev.board) if not can] if dev.board else []
+        return f"{it.id}: {it.about} ({', '.join(p.name for p in dev.pins[:12])}){''.join(f'. {x}' for x in cannot)}"
+    return f"{it.id}: {it.about} ({it.pins} pins{f', {it.package}' if it.package else ''}{'' if it.board else ', no footprint chosen'}{', simulates' if it.simulates else ', no limits yet'}){f'. {support.DRAWN}' if it.drawn else ''}"
 
 
 @tool
@@ -450,7 +452,7 @@ def atlas_code(ref: str = "", file: str = "") -> str:
 @tool
 def atlas_simulate(seconds: float, show: list[str] = [], start: str = "off", drive: dict = {}) -> list:
     """Run the circuit over time with ngspice: charging, ringing, oscillators, PWM, motor starts, coil kick. The person sees the graphs too.
-    An Arduino Uno, bare ATmega328P or ESP32-DevKitC that has a program (set_code) runs it, with every pin, interrupt, timer, ADC and serial port on the same clock as the circuit. An ESP32 can't use Wi-Fi, Bluetooth and a few more parts there; the notes name those a program tried, so pass that on. What it prints is in the answer, and atlas_read reads told(A1, speed) out of lines like "speed: 12".
+    An Arduino Uno or Nano, bare ATmega328P or ESP32-DevKitC that has a program (set_code) runs it, with every pin, interrupt, timer, ADC and serial port on the same clock as the circuit. An ESP32 can't use Wi-Fi, Bluetooth and a few more parts there; the notes name those a program tried, so pass that on. What it prints is in the answer, and atlas_read reads told(A1, speed) out of lines like "speed: 12".
     show: up to 8 of a net "OUT", a pin "U1.OUT", a two-pin part "C1" for the voltage across it, "V(a, b)", "I(R1)" or "I(U1.VCC)", "P(R1)" for watts, "charge(BT1)" for what is left in a battery in %; empty picks what changes most.
     start: off (everything is switched on at zero) or settled (it has been running). Pick seconds to hold a few cycles or time constants.
     drive changes things during the run: {"SW1": [[0, "open"], [0.01, "closed"]], "A1.D9": [[0, "low"], [0.002, "high"]], "PS1": [[0, 12], [0.01, 9]]}
@@ -978,7 +980,7 @@ def atlas_board(do: str = "look", ref: str = "", port: str = "", text: str = "",
     upload puts the program of a board of the design on it, and replaces what is there; test runs the code tests in names (all if empty) on it, after the same upload; restart is its reset button; send writes text to its serial port, with "\n" at the end if the program waits for a line.
     Those four act on real things: motors can start. So each asks the person first and waits for their yes, which can take minutes. If they say no, leave it.
     ref: which board of the design, if several have a program. port: which one, such as COM3, if several are plugged in. speed: baud, 0 for the one in Serial.begin.
-    So far only an Arduino Uno takes a program. A test on the board can check only what the program prints, so have the program print what matters; atlas_tests shows each result beside the simulated one."""
+    So far an Arduino Uno, an Arduino Nano and an ESP32-DevKitC take a program; for another board, tell the person how to do it by hand, as look says. If what a kind of board needs isn't installed, only the person can install it, with the button in the Real board panel: say how big it is and leave it to them. A test on the board can check only what the program prints, so have the program print what matters; atlas_tests shows each result beside the simulated one."""
     from atlas.elec import plugged
     if do not in ("look", "read", *bench.FREE, *bench.ACTS):
         raise CommandError(f"do is look, read, {', '.join((*bench.FREE, *bench.ACTS))}")
@@ -990,10 +992,10 @@ def atlas_board(do: str = "look", ref: str = "", port: str = "", text: str = "",
         return "\n".join([f"{r.about.get('board')}, from {time.strftime('%d %b %H:%M', time.localtime(r.about['begun']))}, {'still listening' if j['state'] == 'listening' else 'not listening any more'}. {len(rows)} lines; times are from the program's start.", *map(bench.said, rows[-max(last, 1):])])
     data = design().data
     if do == "look":
-        have = plugged.found()
+        have, others = plugged.found(), bench.unable(circuit.Circuit(data))
         if not have:
-            return plugged.none_there() + "."
-        return "\n".join([f"{p.words()}. {bench.on_it(ROOT, data, p)}." for p in have] + ([bench.headline(j) + "."] if j["state"] != "ended" else []))
+            return "\n".join([plugged.none_there() + ".", *others])
+        return "\n".join([*others, *(f"{p.words()}. {bench.on_it(ROOT, data, p)}." for p in have), *([bench.headline(j) + "."] if j["state"] != "ended" else [])])
     if drafts.current(ROOT):
         raise CommandError("this is a scratch copy, and the board gets the program of the real design. Bring the change over or leave the copy first")
     if do in ("stop", "send", "restart"):
@@ -1006,11 +1008,13 @@ def atlas_board(do: str = "look", ref: str = "", port: str = "", text: str = "",
     more = {"speed": speed}
     if do != "listen":
         ckt = circuit.Circuit(data)
-        plugged.fits(programs.board_of(ckt.devices[which])["fqbn"], plug)
+        kind = programs.board_of(ckt.devices[which])["fqbn"]
+        plugged.fits(kind, plug)
+        more["kind"] = plugged.LOADS[kind].name
         if (b := programs.build(ckt, which)).mistakes:
             raise CommandError(f"the program of {which} doesn't compile. {programs.in_words(b)}")
     if do == "test":
-        more, cannot = {"names": []}, []
+        more, cannot = {**more, "names": []}, []
         for n in names or code_tests.of(data):
             if n not in code_tests.of(data):
                 raise CommandError(f"there is no test {n!r}")
@@ -1056,7 +1060,9 @@ def atlas_drive(do: str = "look", drive: int = 0, movement: str = "", port: str 
         return "\n".join(drives.learn(ROOT, d, drive))
     plan = drives.ready(d, movement)
     robot, other = drives.pair(ROOT, d.data, plugged.found(), port, gauge_port)
-    return bench.ask(ROOT, "drive", ref=plan["setup"]["robot"], gauge=plan["setup"]["gauge"], port=robot.port, title=robot.title, gauge_port=other.port, movement=plan["movement"], where=where, purpose="fit" if fit else "check", unknown=not (robot.fqbn and other.fqbn))["said"]
+    ckt, two = circuit.Circuit(d.data), (plan["setup"]["robot"], plan["setup"]["gauge"])
+    return bench.ask(ROOT, "drive", ref=plan["setup"]["robot"], gauge=plan["setup"]["gauge"], port=robot.port, title=robot.title, gauge_port=other.port, movement=plan["movement"], where=where, purpose="fit" if fit else "check", unknown=not (robot.fqbn and other.fqbn),
+                     kind=" and ".join(f"{plugged.LOADS[programs.board_of(ckt.devices[r])['fqbn']].name} for {r}" for r in two))["said"]
 
 
 @tool

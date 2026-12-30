@@ -21,9 +21,9 @@ from .circuit import Circuit
 from .firmware import board_of, pins_file
 
 MOST = 400_000          # characters in one file
-RUNS = {"arduino:avr:uno": "ATmega328P", "esp32:esp32:esp32": "ESP32"}        # what can be run in a simulation, by what it is compiled for
+RUNS = {"arduino:avr:uno": "ATmega328P", "arduino:avr:nano": "ATmega328P", "esp32:esp32:esp32": "ESP32"}        # what can be run in a simulation, by what it is compiled for
 PYTHON = ("Raspberry Pi", "Jetson Orin Nano")      # and which computers, by their model
-ABLE = "an Arduino Uno, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano"
+ABLE = "an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano"
 WAIT = 1800             # s; the first program for an ESP32 also compiles all that comes with the board, once
 
 
@@ -57,7 +57,7 @@ def _board(d: Design, ref: str) -> Circuit:
     get(d.data["circuit"]["symbols"], ref, "symbol")
     ckt = Circuit(d.data)
     if ckt.devices[ref] is None or board_of(ckt.devices[ref]) is None:
-        raise CommandError(f"{ref} doesn't run a program; that takes a board such as ARDUINO_UNO or ESP32_DEVKITC, or an ATMEGA328P")
+        raise CommandError(f"{ref} doesn't run a program; that takes a board such as ARDUINO_UNO, ARDUINO_NANO or ESP32_DEVKITC, or an ATMEGA328P")
     return ckt
 
 
@@ -65,7 +65,7 @@ def _board(d: Design, ref: str) -> Circuit:
 def set_code(d: Design, ref: str, files: dict):
     """Write the program of a board or microcontroller, such as {"main.ino": "..."}. It stays with the design and its history. The files given are added or replaced; the others stay.
     An Arduino or ESP32 takes .ino, .h, .cpp and .c, a Raspberry Pi or Jetson .py. #include "pins.h" gives a name to every wired pin, from the schematic; atlas_code shows it.
-    atlas_check compiles it, and atlas_simulate and atlas_motion run it with the circuit when the board is an Arduino Uno, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano.
+    atlas_check compiles it, and atlas_simulate and atlas_motion run it with the circuit when the board is an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano.
     A Raspberry Pi or Jetson starts with main.py. In a simulation it reaches its pins with gpiozero, lgpio, RPi.GPIO, Jetson.GPIO, smbus2, spidev or pyserial and its cameras (set_camera) with picamera2 or cv2.VideoCapture, as on the real board, and time.sleep and time.time go by simulated time. It runs on the person's own computer, so Atlas asks them first, and again after each change: get it right before you simulate."""
     ckt = _board(d, ref)
     if not isinstance(files, dict) or not files:
@@ -385,7 +385,8 @@ def _put(path: Path, body: bytes):
 def _mistakes(said: dict, result: dict, main: str, sketch: Path) -> list[Mistake]:
     why, errors = str(said.get("error") or ""), said.get("compiler_err") or ""
     if re.search(r"platform not installed|not found: platform|unknown package|platform .* (is )?not (found|installed)", why, re.I):
-        raise CantCompile("this computer has no compiler for this kind of board yet. Add it in the Arduino IDE's Boards Manager, and check again")
+        from . import kits
+        raise CantCompile(f"this computer has no compiler for this kind of board yet. {kits.HOW}")
     own = lambda f: main if Path(f).name == "program.ino" else Path(f).name
     out = [Mistake(own(d["file"]), int(d.get("line") or 1), d["message"].strip().splitlines()[0]) for d in result.get("diagnostics") or [] if d.get("severity") in ("ERROR", "FATAL")]
     if not out:
@@ -418,8 +419,8 @@ def told(result: dict, most: int = 14) -> list[str]:
 
 def runnable(ckt: Circuit) -> dict[str, dict]:
     """The boards whose program a simulation can run."""
-    can = lambda board: board.get("fqbn") in RUNS or board["language"] == "python" and board.get("model") in PYTHON
-    return {ref: files for ref, files in of(ckt.data).items() if ref in ckt.devices and (board := board_of(ckt.devices[ref])) and can(board)}
+    from . import support
+    return {ref: files for ref, files in of(ckt.data).items() if ref in ckt.devices and support.runs(board_of(ckt.devices[ref]))}
 
 
 def unrunnable(ckt: Circuit) -> list[str]:
