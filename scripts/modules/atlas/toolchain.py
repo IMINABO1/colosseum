@@ -77,7 +77,8 @@ def found() -> dict[str, dict]:
     for name, path, version in (("ngspice", spice.ngspice(), _ngspice), ("arduino-cli", programs.compiler(), _arduino)):
         out[name] = {"version": version(str(path), path.stat().st_mtime_ns) or "unknown", "sha256": _of(path)} if path else {"version": ""}
     home = verilog.tool()
-    out["Yosys"] = {"version": next((f.name.split("-")[1].removesuffix(".dist") for f in home.glob("yowasp_yosys-*.dist-info")), "unknown") if home else ""}
+    for name, folder in (("Yosys", "yowasp_yosys"), ("nextpnr-ice40", "yowasp_nextpnr_ice40"), ("nextpnr-ecp5", "yowasp_nextpnr_ecp5")):
+        out[name] = {"version": next((f.name.split("-")[1].removesuffix(".dist") for f in home.glob(f"{folder}-*.dist-info")), "unknown" if name == "Yosys" else "") if home else ""}
     for name, file in (("chip model", mcu.FILE), ("physics", engine.FILE)):
         path = _native(file)
         out[name] = {"version": _of(path)[:12], "sha256": _of(path)} if path else {"version": ""}
@@ -91,14 +92,17 @@ def found() -> dict[str, dict]:
 
 def needed(data: dict) -> set[str]:
     """What a design can't be checked or made without."""
+    from .elec import fpga
     from .elec.circuit import Circuit
     from .elec.firmware import board_of
     from .elec.programs import of
     out = {"build123d", "numpy"}
     if data["circuit"]["symbols"]:
         out.add("ngspice")
-    if any("chip" in d for d in data["circuit"]["devices"].values()):
-        out.add("Yosys")
+    for c in (d["chip"] for d in data["circuit"]["devices"].values() if "chip" in d):
+        out |= {"Yosys", *([f"nextpnr-{fpga.part_of(c['fpga']['part'])['family']}"] if "fpga" in c else []), *(["LibreLane"] if "silicon" in c else [])}
+    if data["pcb"].get("kicad"):
+        out.add("KiCad")
     ckt = Circuit(data) if of(data) else None
     for ref in of(data):
         fqbn = (board_of(ckt.devices.get(ref)) or {}).get("fqbn", "")

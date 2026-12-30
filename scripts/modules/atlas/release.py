@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import code_tests, goals, runs, toolchain
+from . import code_tests, goals, outside, runs, toolchain
 from .doc import FILE, SOLIDS, CommandError, Design, OldVersion, command
 from .rules import DOMAINS, END, ERROR, OFF, WARNING, _covers, all_rules, check, stem
 from .versions import Versions, _write
@@ -158,6 +158,8 @@ def review(design: Design) -> dict:
     _tests(design, ctx, want, judged)
     _loads(design, report, judged)
     _programs(ctx, rows)
+    _outside(design, rows, warnings)
+    _drives(design, rows, warnings)
     _still_accepted(design, want, rows, warnings)
     v = getattr(design, "shown", None)
     off = [{"rule": id, "title": rules[id].title, "was": rules[id].severity, "now": level} for id, level in data["rules"]["severity"].items() if id in rules and _weaker(level, rules[id].severity)]
@@ -221,6 +223,45 @@ def _programs(ctx, rows: list):
         rows.append(_row(f"program:{ref}", what, PASS if b.ok else FAIL, programs.in_words(b), **({"sha256": toolchain.sha(body), "for": b.fqbn or "python"} if b.ok else {})))
 
 
+def _answers(design) -> list[tuple[str, dict, str, str]]:
+    """The last answer of each program from outside that was asked about the design: what about, its record, and what it is worth now."""
+    from .elec import fpga, kicad_board, silicon
+    from .elec.chips import chips
+    if design.root is None:
+        return []
+    asked = [(of, name, f"{name} {made}") for name, c in chips(design.data).items() for key, of, made in (("fpga", fpga, "is built for its FPGA"), ("silicon", silicon, "is laid out as silicon")) if key in c]
+    out = [(what, r, *outside.state(design.root, r, of.basis(design.data, name))) for of, name, what in asked if (r := outside.latest(design.root, of.KIND, name))]
+    for kind, what in ((kicad_board.KIND, "KiCad's check of the board"), (kicad_board.FACTORY, "KiCad's factory files")):
+        if r := outside.latest(design.root, kind, "board"):
+            out.append((what, r, *outside.state(design.root, r, kicad_board.basis(design.data))))
+    return out
+
+
+def _outside(design, rows: list, warnings: list):
+    """What programs from outside found in order. What they didn't is for the rules C01, C02 and P13, except for a second opinion of KiCad that nothing rests on."""
+    from .elec import kicad_board
+    for what, r, state, why in _answers(design):
+        id = f"outside:{r['kind']}:{r['about']}"
+        if r["kind"] == kicad_board.FACTORY:
+            continue
+        if state == PASS:
+            rows.append(_row(id, what, PASS, f"Found in order by {', '.join(f'{t['name']} {t['version']}' for t in r['tools'])}, in record {r['id']}"))
+        elif r["kind"] == kicad_board.KIND and not design.data["pcb"].get("kicad"):
+            warnings.append({"id": id, "what": what, "said": f"It {WORDS[state].lower()}. {why}" if state == FAIL else f"It is {state}. {why}"})
+
+
+def _drives(design, rows: list, warnings: list):
+    """What the real robot has shown. A goal that it missed is a problem of its own, and too few drives are only told."""
+    from . import drives
+    if design.root is None or not drives.of(design.data):
+        return
+    got, what = drives.standing(design), "The real robot does what was promised"
+    if got["state"] == "proven":
+        rows.append(_row("drives:proven", what, PASS, got["said"]))
+    elif got["state"] != "failed":
+        warnings.append({"id": "drives:proven", "what": f"Not proven: {what[0].lower()}{what[1:]}", "said": got["said"]})
+
+
 def open_ones(got: dict) -> list[dict]:
     return [r for r in got["rows"] if r["state"] not in GOOD]
 
@@ -270,7 +311,7 @@ def make(design: Design, name: str, why: str, by: str, number: int = 0) -> Path:
         written(old, new / "making")
         ckt = Circuit(old.data)
         about = {"format": 1, "name": name, "why": why.strip(), "by": by.strip(), "when": time.time(), "design": {"name": old.data["name"], "version": old.shown.number, "id": old.shown.id, "tree": old.shown.tree},
-                 "needs": got["needs"], "firmware": _firmware(ckt, new / "firmware"), "parts": _parts(ckt, old), "tools": toolchain.found(), "tools_needed": sorted(toolchain.needed(old.data)),
+                 "needs": got["needs"], "firmware": _firmware(ckt, new / "firmware"), "parts": _parts(ckt, old), "tools": _tools(old), "tools_needed": sorted(toolchain.needed(old.data)),
                  **{k: got[k] for k in ("rows", "warnings", "off", "limits", "remarks")}}
         _evidence(old, got, new / "evidence")
         about |= _since(design, old, got)
@@ -336,15 +377,28 @@ def _parts(ckt, design) -> dict[str, dict]:
     return out
 
 
+def _tools(old) -> dict[str, dict]:
+    """What there is on this computer, and the programs from outside whose answers count here, in the versions that gave them."""
+    out = toolchain.found()
+    for _, r, state, _ in _answers(old):
+        if state not in (PASS, FAIL):
+            continue
+        for t in [*r["tools"], *([{"name": f"{r['settings']['process']} process", "version": r["settings"]["process files"]}] if "process files" in r["settings"] else [])]:
+            same = out.get(t["name"], {}).get("version") in (None, "", t["version"])
+            out[t["name"] if same else f"{t['name']} for {r['kind']}"] = {"version": t["version"]}
+    return out
+
+
 def _evidence(old, got: dict, to: Path):
     """What the checks rest on, laid out as in .atlas, so that they can be judged again from it alone."""
+    from . import drives
     from .mech import loads, moves
     here = old.root / ".atlas"
 
     def bring(f: Path, need=True):
         if not f.is_file():
             if need:
-                raise CommandError(f"{f.name}, which a check rests on, is gone. Simulate it again")
+                raise CommandError(f"{f.name}, which a check rests on, is gone, so what it showed has to be done again")
             return
         at = to / f.relative_to(here)
         at.parent.mkdir(parents=True, exist_ok=True)
@@ -367,6 +421,18 @@ def _evidence(old, got: dict, to: Path):
                 run(home, r["run"])
     for name in loads.of(old.data):
         bring(loads._file(old.root, name), need=False)
+    for _, r, _, _ in _answers(old):
+        home = outside.folder_of(old.root, r)
+        bring(home / "record.json")
+        for name in ("log.txt", *r["inputs"], *r["files"]):
+            bring(home / name, need=False)
+    if drives.of(old.data):
+        for n in (x["n"] for x in drives.standing(old)["rows"] if not x["old"]):
+            for end in ("json", "txt", "design"):
+                bring(drives._file(old.root, n, end))
+    if own := old.data["pcb"].get("kicad"):
+        layout = Path(own["file"]).parent
+        shutil.copytree(old.root / layout, to.parent / layout)
 
 
 # ---- from one release to the next
@@ -379,7 +445,7 @@ def _since(design, old, got: dict) -> dict:
     was, first = about(had), 0
     log, _ = design.log()
     first = next((v.number for v in log if v.id == was["design"]["id"]), 0)
-    aims = lambda rows: {r["id"]: r["what"] for r in rows if r["id"].partition(":")[0] in ("goal", "code_test", "assert", "load", "rules", "program", "code_test_board")}
+    aims = lambda rows: {r["id"]: r["what"] for r in rows if r["id"].partition(":")[0] in ("goal", "code_test", "assert", "load", "rules", "program", "code_test_board", "outside", "drives")}
     a, b = aims(was["rows"]), aims(got["rows"])
     return {"before": {"name": was["name"], "digest": digest(had)}, "changes": runs.changes(_filled(had), {k: v for k, v in old.data.items() if k != "rev"}),
             "versions": [{"number": v.number, "by": v.author, "when": v.time, "note": v.title} for v in log if first < v.number <= old.shown.number] if first else [],
@@ -457,6 +523,8 @@ def judged_again(had: Path) -> list[str]:
     a, was = about(had), {}
     with tempfile.TemporaryDirectory(prefix="atlas_release_", ignore_cleanup_errors=True) as t:
         shutil.copytree(Path(had) / "evidence", Path(t, ".atlas"))
+        if (Path(had) / "kicad").is_dir():
+            shutil.copytree(Path(had) / "kicad", Path(t, "kicad"))
         for f in (Path(had) / "design").iterdir():
             if f.name == FILE:
                 body = json.loads(f.read_text(encoding="utf-8"))

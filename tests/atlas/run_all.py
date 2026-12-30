@@ -30,6 +30,9 @@ def one(name: str) -> int:
         found, bad = [], traceback.format_exc()
         print(json.dumps({"test": "import", "seconds": 0, "wrong": bad}), file=out, flush=True)
     for k, fn in found:
+        if getattr(fn, "skip", False):
+            print(json.dumps({"test": k, "seconds": 0, "wrong": "", "skipped": True}), file=out, flush=True)
+            continue
         began, wrong = time.time(), ""
         try:
             fn()
@@ -61,7 +64,7 @@ def report(path: str, got: list[tuple[str, list[dict]]]):
         out.append(f'<testsuite name={quoteattr(name)} tests="{len(rows)}" failures="{sum(bool(r["wrong"]) for r in rows)}">')
         for r in rows:
             wrong = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", r["wrong"])
-            out.append(f'<testcase classname={quoteattr(name)} name={quoteattr(r["test"])} time="{r["seconds"]}">' + (f"<failure>{escape(wrong)}</failure>" if wrong else "") + "</testcase>")
+            out.append(f'<testcase classname={quoteattr(name)} name={quoteattr(r["test"])} time="{r["seconds"]}">' + (f"<failure>{escape(wrong)}</failure>" if wrong else "<skipped/>" if "skipped" in r else "") + "</testcase>")
         out.append("</testsuite>")
     Path(path).write_text("\n".join([*out, "</testsuites>"]), encoding="utf-8")
 
@@ -81,13 +84,13 @@ def main() -> int:
         for name, rows in pool.map(tried, files):
             got.append((name, rows))
             bad = [r for r in rows if r["wrong"]]
-            print(f"{'FAIL' if bad or not rows else 'ok  '} {name}: {len(rows) - len(bad)} of {len(rows)}, {sum(r['seconds'] for r in rows):.0f} s", flush=True)
+            print(f"{'FAIL' if bad or not rows else 'ok  '} {name}: {len(rows) - len(bad)} of {len(rows)}, {sum(r['seconds'] for r in rows):.0f} s{f', {n} skipped because a program is missing' if (n := sum('skipped' in r for r in rows)) else ''}", flush=True)
             for r in bad:
                 print(f"     {r['test']}: {r['wrong'].strip().splitlines()[-1][:300]}", flush=True)
     if a.report:
         report(a.report, got)
     every, bad = sum(len(rows) for _, rows in got), sum(bool(r["wrong"]) for _, rows in got for r in rows)
-    print(f"{every - bad} of {every} tests in {len(files)} files passed, in {time.time() - began:.0f} s")
+    print(f"{every - bad} of {every} tests in {len(files)} files passed{f' ({n} of them skipped)' if (n := sum('skipped' in r for _, rows in got for r in rows)) else ''}, in {time.time() - began:.0f} s")
     return int(bool(bad) or not files or any(not rows for _, rows in got))
 
 

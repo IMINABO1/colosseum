@@ -4,6 +4,7 @@ import json
 import math
 import os
 import pickle
+import shutil
 import sys
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from stand_in import StandIn
 from test_code_tests import saved
 from test_room import BROWN, WHITE, Made, glb
 
-from atlas import bench, drives, goals, runs, trials
+from atlas import bench, drives, goals, release, runs, trials, units
 from atlas.doc import CommandError, Design
 from atlas.elec import gauge, mcu, plugged, programs
 from atlas.elec.circuit import Circuit
@@ -271,6 +272,42 @@ def test_a_drive_that_corrects_the_model_is_no_check_any_more():
     assert drives.learn(d.root, d, n) == [], "the same drive isn't given twice"
 
 
+def released(d) -> tuple[Path, dict]:
+    """Release it with every open check accepted that has nothing to do with drives."""
+    open_ = {r.get("finding") for r in release.open_ones(release.review(d))} | {r["id"] for r in release.open_ones(release.review(d))}
+    if known := [f.key for f in check(d).findings if f.key in open_]:
+        d.apply([{"do": "waive", "finding": k, "reason": "only a test"} for k in known])
+    to = release.make(d, "A", "First one", "Ada")
+    return to, release.about(to)
+
+
+def test_a_release_holds_the_drives_that_prove_it():
+    d, r = predicted()
+    driven(d, r, hand={**by_tape(d), "touched": True})
+    drives._save(d.root, {**drives.load(d.root, 1), "print": "of another version"})
+    for _ in range(drives.NEEDED):
+        driven(d, r, hand=by_tape(d))
+    to, a = released(d)
+    assert next(x["state"] for x in a["rows"] if x["id"] == "drives:proven") == release.PASS and not any(w["id"] == "drives:proven" for w in a["warnings"])
+    kept = {f for f in a["files"] if f.startswith("evidence/drives/")}
+    assert kept == {f"evidence/drives/{n:04d}.{end}" for n in range(2, 7) for end in ("json", "txt", "design")}, "only the drives of this version belong to it"
+    shutil.rmtree(d.root / ".atlas" / "drives")
+    assert release.verify(to) == [] and release.judged_again(to) == []
+    raw = to / "evidence" / "drives" / "0003.txt"
+    raw.write_bytes(raw.read_bytes() + b"\n")
+    assert release.verify(to) and any("real robot" in s for s in release.judged_again(to))
+
+
+def test_too_few_drives_are_told_and_a_failed_one_stops_a_release():
+    d, r = predicted()
+    told = lambda: [w["said"] for w in release.review(d)["warnings"] if w["id"] == "drives:proven"]
+    assert "hasn't driven" in told()[0]
+    driven(d, r, hand=by_tape(d))
+    assert "4 more to go" in told()[0]
+    n = driven(d, r, hand={**by_tape(d), "touched": True})
+    assert not told() and [x["id"] for x in release.open_ones(release.review(d)) if x["id"].startswith("drive")] == [f"drive:clear:{n}"]
+
+
 # ---- a whole drive, with two stand-ins
 
 class World(threading.Thread):
@@ -362,6 +399,23 @@ def test_a_whole_drive():
     v = drives.verdict(d.root)
     assert v["came"] == "passed", drives.in_words(v)
     assert "stand-in" in drives.in_words(v)[1] and drives.standing(d)["state"] == "none"
+
+
+def test_both_programs_of_a_drive_are_written_into_the_units_history():
+    d, _ = predicted()
+    with boards(d) as (a, b, _):
+        d.reload()
+        to, about = released(d)
+        release.decide(to, "approved", "Ben")
+        units.build(d.root, "SN1", "A", "Ada")
+        by = {p.port: p for p in plugged.found()}
+        for ref, s in (("A1", a), ("A2", b)):
+            units.pair(d.root, "SN1", ref, by[s.address], "Ada")
+        j, _ = drive(d, a, b)
+        assert not j.get("wrong"), j
+    put = [(e["ref"], e["sha256"], e["real"]) for e in units.of(d.root, "SN1")["events"] if e["what"] == "programmed"]
+    assert put == [(ref, about["firmware"][ref]["sha256"], False) for ref in ("A1", "A2")], put
+    assert {ref: sha for ref, sha, _ in put} == drives.load(d.root)["programs"]
 
 
 def test_a_robot_that_does_not_stop_is_told_to_and_fails():

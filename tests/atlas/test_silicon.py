@@ -3,7 +3,6 @@
 A layout takes one to two minutes, so the tests that need one run at the same time. Without LibreLane they are skipped, and say so."""
 import copy
 import json
-import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +10,7 @@ from pathlib import Path
 
 from test_chips import COUNTER, TEST, refused
 
-from atlas import export, outside
+from atlas import export, outside, release
 from atlas.doc import CommandError, Design
 from atlas.elec import chips, circuit, silicon  # noqa: F401
 from atlas.rules import check
@@ -86,6 +85,16 @@ def wrong_gate_is_noticed(d, netlist):
     assert r["verdict"] == outside.FAIL and r["findings"][0]["kind"] == "changed", outside.words(r)
 
 
+def goes_out_with_its_proof(d, r):
+    to = release.make(d, "A", "First one", "Ada")
+    a = release.about(to)
+    assert a["tools"]["LibreLane"]["version"] == r["tools"][0]["version"] and a["tools"]["sky130A process"]["version"] == r["settings"]["process files"] and "Yosys for silicon" in a["tools"], a["tools"]
+    assert {"making/counter.gds", f"evidence/outside/{r['id']:05d}-silicon/layout.gds"} <= set(a["files"]), sorted(a["files"])
+    (d.root / ".atlas" / outside.FOLDER).rename(d.root / "away")
+    assert release.verify(to) == [] and release.judged_again(to) == []
+    (d.root / "away").rename(d.root / ".atlas" / outside.FOLDER)
+
+
 def layout_that_passes():
     d = made()
     r = silicon.build(d, "counter")
@@ -97,6 +106,7 @@ def layout_that_passes():
     assert {"layout.gds", "netlist.v", "wires.spef", "metrics.json"} <= set(r["files"]) and not (outside.folder_of(d.root, r) / "runs").exists()
     assert not c02(d)
     wrong_gate_is_noticed(d, (outside.folder_of(d.root, r) / "netlist.v").read_text(encoding="utf-8"))
+    goes_out_with_its_proof(d, r)
     with tempfile.TemporaryDirectory() as t:
         files = {f.name: f for f in export.chip_files(d, Path(t))}
         assert files["counter.gds"].read_bytes() == raw and "counter-netlist.v" in files
@@ -114,18 +124,22 @@ def layout_that_is_too_fast():
     return silicon.summary(r)
 
 
+def test_real_layouts():
+    with ThreadPoolExecutor(2) as pool:
+        for job in [pool.submit(f) for f in (layout_that_passes, layout_that_is_too_fast)]:
+            print("  ", job.result().replace("\n", "\n   "))
+
+
+try:
+    silicon.tools()
+except CommandError as e:
+    test_real_layouts.skip = True
+    print("skipped, all that need LibreLane:", e)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
-        if name.startswith("test_"):
+        if name.startswith("test_") and not getattr(fn, "skip", False):
+            t = time.time()
             fn()
-            print("ok", name)
-    try:
-        silicon.tools()
-    except CommandError as e:
-        print("skipped, all that need LibreLane:", e)
-        sys.exit()
-    t = time.time()
-    with ThreadPoolExecutor(2) as pool:
-        for name, job in [(f.__name__, pool.submit(f)) for f in (layout_that_passes, layout_that_is_too_fast)]:
-            said = job.result()
-            print("ok", name, round(time.time() - t), "s\n  ", said.replace("\n", "\n   "))
+            print("ok", name, round(time.time() - t), "s")

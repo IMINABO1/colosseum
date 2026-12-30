@@ -13,11 +13,13 @@ from pathlib import Path
 from test_bench import board, until
 from test_board import small
 from test_code_tests import add, lamp, saved
+from test_fpga import made as chip_for_fpga
+from test_kicad import KICAD, buried, needs_kicad, whole
 from test_solve import build, supply, sym, wire
 
-from atlas import bench, code_tests, export, release, toolchain, units
+from atlas import bench, code_tests, export, outside, release, toolchain, units
 from atlas.doc import CommandError, Design
-from atlas.elec import plugged, spice
+from atlas.elec import fpga, kicad_board, plugged, spice
 from atlas.elec.circuit import Circuit
 from atlas.elec.plugged import Plug
 from atlas.elec.sourcing import instead, kept
@@ -243,6 +245,50 @@ def test_the_checks_come_out_the_same_from_the_package_alone():
         assert release.verify(far) == [] and release.judged_again(far) == []
         shutil.rmtree(far / "evidence" / "runs")
         assert any("calm" in s for s in release.judged_again(far))
+
+
+def test_a_chip_goes_out_with_the_proof_of_its_build():
+    d = chip_for_fpga()
+    assert "open" in refused(lambda: made(d))
+    r = fpga.build(d, "counter")
+    to = made(d)
+    a, home = release.about(to), f"evidence/outside/{r['id']:05d}-fpga"
+    assert stands(a, "outside:fpga:counter") == release.PASS and "nextpnr-ice40" in a["tools_needed"]
+    assert {t["name"]: t["version"] for t in r["tools"]}.items() <= {k: x["version"] for k, x in a["tools"].items()}.items()
+    assert {f"{home}/record.json", f"{home}/log.txt", f"{home}/chip.bin", "making/counter.bin"} <= set(a["files"]), sorted(a["files"])
+    assert "nextpnr-ice40" in (to / "release.md").read_text(encoding="utf-8")
+    shutil.rmtree(d.root / ".atlas" / outside.FOLDER)
+    assert release.verify(to) == [] and release.judged_again(to) == []
+    (to / home / "chip.bin").write_bytes(b"another one")
+    assert release.verify(to) and any("counter" in s for s in release.judged_again(to))
+
+
+@needs_kicad
+def test_a_board_kept_in_kicad_goes_out_with_kicads_file_and_proof():
+    if not KICAD:
+        return
+    with design(whole()) as d:
+        d.apply([{"do": "layout_from_kicad", "file": str(buried(d, "released")), "keep_in_kicad": True}])
+        assert "KiCad" in refused(lambda: made(d))
+        r = kicad_board.check(d)
+        assert r["verdict"] == outside.PASS, outside.words(r)
+        to = made(d)
+        a = release.about(to)
+        assert a["tools"]["KiCad"]["version"] == r["tools"][0]["version"] and "KiCad" in a["tools_needed"]
+        assert {d.data["pcb"]["kicad"]["file"], f"evidence/outside/{r['id']:05d}-{r['kind']}/record.json", "making/gerbers/board-F_Cu.gtl"} <= set(a["files"]), sorted(a["files"])
+        shutil.rmtree(d.root / "kicad")
+        shutil.rmtree(d.root / ".atlas" / outside.FOLDER)
+        assert release.verify(to) == [] and release.judged_again(to) == []
+
+
+def test_kicads_second_opinion_is_told_but_stops_nothing():
+    with design(small()) as d:
+        with outside.Work(d.root, kicad_board.KIND, "board", kicad_board.basis(d.data), d.data) as job:
+            job.find("a track is cut")
+            job.end()
+        got = release.review(d)
+        assert any(w["id"] == "outside:kicad-check:board" and "a track is cut" in w["said"] for w in got["warnings"]), got["warnings"]
+        assert not any(x["id"].startswith("outside:") for x in got["rows"])
 
 
 def test_what_is_different_from_the_last_release_is_in_the_next():
