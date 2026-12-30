@@ -56,13 +56,13 @@ class Plug:
 # ---- which are there
 
 def _stand_in() -> list[Plug]:
-    """Tests put the address of something that behaves like a board in a file."""
+    """Tests put the address of what behaves like a board in a file, a line for each."""
     f = os.environ.get("ATLAS_STAND_IN")
     try:
-        port, _, title = Path(f).read_text(encoding="utf-8").strip().partition(" ") if f else ("", "", "")
+        rows = [x.split(" ", 1) for x in Path(f).read_text(encoding="utf-8").splitlines() if x.strip()] if f else []
     except OSError:
         return []
-    return [Plug(port, "arduino:avr:uno", title or "Stand-in for an Arduino Uno", "0000", "stand-in")] if port else []
+    return [Plug(port, "arduino:avr:uno", title[0] if title else "Stand-in for an Arduino Uno", "0000", f"stand-in {i}" if i else "stand-in") for i, (port, *title) in enumerate(rows)]
 
 
 def ports() -> list[str]:

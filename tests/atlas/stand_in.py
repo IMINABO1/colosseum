@@ -22,7 +22,7 @@ class StandIn:
         """deaf: nothing answers the uploader. dull: the bootloader doesn't answer, but the program runs."""
         self.flash, self.deaf, self.dull, self.signature = bytearray(program.ljust(0x7E00, b"\xff")), deaf, dull, signature
         self.levels, self.uploads, self.resets, self.crashes = 0xFFFFFF, 0, 0, 0
-        self.lock, self.client, self.chip, self.gone, self.knob = threading.RLock(), None, None, False, 2.5       # knob: V on the analog pins
+        self.lock, self.client, self.chip, self.gone, self.knob = threading.RLock(), None, None, False, 2.5       # knob: V on the analog pins, or on each by its number
         while True:
             self.port = self._free()
             try:
@@ -143,7 +143,7 @@ class StandIn:
         while self.chip.cycle < round(until * mcu.HZ):
             why = self.chip.run(until)
             if why == mcu.VOLTS:
-                self.chip.volts(self.knob, 5, 5)
+                self.chip.volts(self.knob.get(self.chip.asked & 15, 0) if isinstance(self.knob, dict) else self.knob, 5, 5)
             elif why == mcu.LOST:       # a real chip runs on through empty memory into the bootloader, which starts the program again
                 self.crashes += 1
                 return self._start()

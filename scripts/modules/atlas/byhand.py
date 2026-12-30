@@ -701,6 +701,8 @@ form("Programs and chips", "delete_code", "Delete a program", "All of it, or one
 form("Programs and chips", "set_code_test", "Write a code test", "Steps on lines of their own, such as SW1 = closed, wait 50 ms, check A1.D9 = high. New test in the Code tests panel starts you off with an example.", name=("Name", Words("code_test")), test=("Test", Words(long=True)), why=("Why", Words()))
 form("Programs and chips", "atlas_tests", "Run the code tests", "Your program, circuit and movement run together, and each test says what it found.", names=picks("code_test", "Only these"), run=("Run", Choice({"changed": "Those that haven't passed on this design", "all": "All of them", "none": "Nothing, only say how they stand"})))
 form("Programs and chips", "delete_code_test", "Delete a code test", "", name=pick("code_test", "Test"))
+form("Programs and chips", "set_drive", "Set up real drives", "A second Arduino Uno on the robot measures while it drives by itself. This writes its program from its wiring, so do it again when that changes.", robot=("Board that drives", Words("symbol")), gauge=("Board that measures", Words("symbol")), go=("Motors run while this is high", Words("pin"), "Such as A1.D9. Wire it to the board that measures"), base=pick("component", "Part whose way counts"), stop=("Letter that stops it", Words(), "s unless you say"), front=("Drives towards", Vec(""), "Along that part's own axes"), wheel_mm=("Wheel diameter", Num("mm"), "Measured on the real one. 0 takes it from the model"), track_mm=("Between the wheels' middles", Num("mm"), "0 takes it from the model"))
+form("Programs and chips", "remove_drive", "Forget real drives", "The program of the board that measures stays.", minor=True)
 form("Programs and chips", "atlas_pins", "Write the pins file for the code", "Pin numbers from the schematic, for Arduino or Raspberry Pi, in the export folder.")
 form("Programs and chips", "design_chip", "Chip from Verilog", "The Chip tab has room to write it. This takes text you already have.", name=pick("chip", "Chip"), verilog=("Verilog", Words(long=True)), top=("Main module", Words(), "Only if there are several"), test=("Test", Words(long=True)), volts=("Supply", Num("V"), "3.3 unless you say"), amps=("Draws", Num("A"), "0.001 unless you say"))
 form("Programs and chips", "set_chip_test", "Change a chip's test", "", name=pick("chip", "Chip"), test=("Test", Words(long=True)))
@@ -736,7 +738,7 @@ form("Notes and copies", "dismiss_import_notes", "Hide the import notes", "", mi
 # ---- what has no form, because something else does it
 
 BUTTONS = {     # tool: the button that does the same
-    "atlas_get": "atlas.script", "atlas_library": "atlas.add_device", "atlas_import_design": "atlas.import_design", "atlas_check": "atlas.open_checks", "atlas_code": "atlas.program", "atlas_chip": "atlas.chip_run", "atlas_board": "atlas.board_upload", "atlas_jobs": "atlas.form_stop",
+    "atlas_get": "atlas.script", "atlas_library": "atlas.add_device", "atlas_import_design": "atlas.import_design", "atlas_check": "atlas.open_checks", "atlas_code": "atlas.program", "atlas_chip": "atlas.chip_run", "atlas_board": "atlas.board_upload", "atlas_drive": "atlas.drive_start", "atlas_jobs": "atlas.form_stop",
     "atlas_render": "atlas.frame", "atlas_sketch": "atlas.pad", "atlas_look": "atlas.look", "atlas_show": "atlas.hide", "atlas_undo": "atlas.undo", "atlas_history": "atlas.history", "atlas_restore": "atlas.version_restore", "atlas_name_version": "atlas.version_name",
     "atlas_apply": "atlas.form_run", "atlas_start": "atlas.form_run", "atlas_commands": "atlas.find", "atlas_guide": "atlas.find", "atlas_screen": "atlas.chat_picture"}
 THROUGH = {     # a command that only carries what a tool worked out: that tool's form
@@ -748,7 +750,7 @@ INSIDE = {"atlas_insert": "insert_design"}      # a tool that is a command with 
 
 def everything():
     """Load all that adds commands, so that none is missed."""
-    from . import code_tests, goals, harness, importers, reuse, rules, trials  # noqa: F401
+    from . import code_tests, drives, goals, harness, importers, reuse, rules, trials  # noqa: F401
     from .elec import arrange, board, chips, place, programs, sourcing, spice  # noqa: F401
     from .mech import commands, gears, loads, meshed, room, stack, surroundings, wired  # noqa: F401
     rules.all_rules()
