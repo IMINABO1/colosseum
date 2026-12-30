@@ -103,7 +103,7 @@ class ATLAS_OT_board_own(bpy.types.Operator):
     bl_idname, bl_label, bl_options = "atlas.board_own", "Add your own board", {"INTERNAL"}
     name: StringProperty(name="Name", options={"SKIP_SAVE"})
     like: StringProperty(name="Compiled as", description="The board that its programs are compiled for, usually one with the same chip", search=_known, options={"SKIP_SAVE"})
-    volts: FloatProperty(name="Pins work at", description="0 if it is the same as that board", min=0, max=6, precision=1, options={"SKIP_SAVE"})
+    volts: FloatProperty(name="Pins work at (V)", description="0 if it is the same as that board", min=0, max=6, precision=1, options={"SKIP_SAVE"})
     pins: StringProperty(name="Pins", description="Its pins and the number of each in programs. Leave this empty if they are the same as that board's", options={"SKIP_SAVE"})
     wrong: StringProperty(options={"SKIP_SAVE", "HIDDEN"})
 

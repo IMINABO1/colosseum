@@ -32,6 +32,7 @@ class AtlasPartKind(bpy.types.PropertyGroup):
     group: StringProperty()
     family: StringProperty()
     count: IntProperty()
+    tip: StringProperty()
 
 
 class AtlasPartRow(bpy.types.PropertyGroup):
@@ -44,6 +45,7 @@ class AtlasPartRow(bpy.types.PropertyGroup):
     family: StringProperty()
     count: IntProperty()
     simulates: BoolProperty()
+    tip: StringProperty()
 
 
 def _searched(self, context):
@@ -135,10 +137,12 @@ def _add(rows, **what):
     row = rows.add()
     for k, v in what.items():
         setattr(row, k, v)
+    if not what.get("id"):
+        row.tip = f"{row.family or row.group or 'All parts'}: {row.count:,}"
 
 
 def _part(rows, it: browse.Item):
-    _add(rows, id=it.id, title=it.name, about=it.brief, tags="\n".join(it.tags[:2]), source=it.source, group=it.group, family=it.family, simulates=it.simulates)
+    _add(rows, id=it.id, tip="\n".join(filter(None, dict.fromkeys((it.name, it.about)))), title=it.name, about=it.brief, tags="\n".join(it.tags[:2]), source=it.source, group=it.group, family=it.family, simulates=it.simulates)
 
 
 def look_up(id_: str) -> dict:
@@ -288,10 +292,10 @@ class ATLAS_OT_add_device(bpy.types.Operator):
         top.prop(p, "query", text="", icon="VIEWZOOM", placeholder="Try Arduino, Adafruit, ESP32 or Pico" if p.group == browse.DEV else "Try voltage, battery, op-amp, NE555 or sot-23")
         top.prop(p, "only")
         cols = la.split(factor=.24)
-        cols.template_list("ATLAS_UL_part_kinds", "", p, "kinds", p, "kind", rows=self.tall, maxrows=self.tall)
+        cols.template_list("ATLAS_UL_part_kinds", "", p, "kinds", p, "kind", item_dyntip_propname="tip", rows=self.tall, maxrows=self.tall)
         cols = cols.split(factor=.74)
         mid = cols.column()
-        mid.template_list("ATLAS_UL_part_rows", "", p, "rows", p, "row", rows=self.tall - 1, maxrows=self.tall - 1)
+        mid.template_list("ATLAS_UL_part_rows", "", p, "rows", p, "row", item_dyntip_propname="tip", rows=self.tall - 1, maxrows=self.tall - 1)
         foot = mid.row()
         foot.active = False
         foot.label(text="Nothing matches. Try fewer words." if not p.found else f"The first {MOST} of {p.found:,}. Type more to narrow it down." if p.family and p.found > MOST else f"{p.found:,} part{'s' * (p.found != 1)}")
