@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import textwrap
 
 import bpy
 from bpy.props import FloatProperty, StringProperty
@@ -11,6 +12,7 @@ from ..doc import CommandError
 from ..elec import kits, packages, programs, support
 from .state import S, redraw
 
+WIDE = 72           # letters in a line of a question, which Blender doesn't break by itself
 _seen: dict = {"state": ""}
 
 
@@ -38,6 +40,17 @@ def _refused(do) -> bool:
         return True
 
 
+def _filled_in(form, do) -> bool:
+    """Do what a form is for. If that can't be done, the form comes back as it was filled in, and says why."""
+    try:
+        do()
+        return True
+    except (CommandError, OSError) as e:
+        wrong = f"{str(e)[:1].upper()}{str(e)[1:]}."
+    getattr(bpy.ops.atlas, type(form).__name__.partition("_OT_")[2])("INVOKE_DEFAULT", **{**{k: getattr(form, k) for k in type(form).__annotations__}, "wrong": wrong})
+    return False
+
+
 class ATLAS_OT_board_lists(bpy.types.Operator):
     """Get the lists of the boards of Adafruit, Raspberry Pi Pico, STM32 and other brands. It first says how big they are and asks"""
     bl_idname, bl_label, bl_options = "atlas.board_lists", "Get more brands", {"INTERNAL"}
@@ -46,7 +59,7 @@ class ATLAS_OT_board_lists(bpy.types.Operator):
         if not (lists := packages.missing()):
             S.say("The lists of all brands are here already.")
             return {"CANCELLED"}
-        return context.window_manager.invoke_confirm(self, event, title="Get more brands?", message=kits.offer_lists(lists), confirm_text="Download the lists", icon="IMPORT")
+        return context.window_manager.invoke_confirm(self, event, title="Get more brands?", message=textwrap.fill(kits.offer_lists(lists), WIDE), confirm_text="Download the lists", icon="QUESTION")
 
     def execute(self, context):
         return {"CANCELLED"} if _refused(lambda: kits.fetch(packages.missing(), redraw)) else {"FINISHED"}
@@ -57,6 +70,7 @@ class ATLAS_OT_board_link(bpy.types.Operator):
     bl_idname, bl_label, bl_options = "atlas.board_link", "Add a brand by its link", {"INTERNAL"}
     name: StringProperty(name="Brand", options={"SKIP_SAVE"})
     url: StringProperty(name="Link", description="Begins with https:// and ends with package_…_index.json", options={"SKIP_SAVE"})
+    wrong: StringProperty(options={"SKIP_SAVE", "HIDDEN"})
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self, width=520, confirm_text="Add and fetch its list")
@@ -67,14 +81,16 @@ class ATLAS_OT_board_link(bpy.types.Operator):
         la.use_property_split = True
         la.prop(self, "name", placeholder="My brand")
         la.prop(self, "url", placeholder="https://example.com/package_mybrand_index.json")
-        paragraphs(la, context, "Add only links of brands that you trust. What you install from them runs on this computer.", "INFO", wide=500)
+        paragraphs(la, context, "Add only links of brands that you trust. What you install from them runs on this computer.", "INFO", wide=520 * context.preferences.system.ui_scale)
+        if self.wrong:
+            paragraphs(la, context, self.wrong, "ERROR", wide=520 * context.preferences.system.ui_scale)
 
     def execute(self, context):
         def do():
             packages.add_link(self.name, self.url)
             if new := {n: u for n, u in packages.missing().items() if n == self.name.strip()}:
                 kits.fetch(new, redraw)
-        return {"CANCELLED"} if _refused(do) else {"FINISHED"}
+        return {"FINISHED"} if _filled_in(self, do) else {"CANCELLED"}
 
 
 def _known(self, context, edit_text):
@@ -89,17 +105,21 @@ class ATLAS_OT_board_own(bpy.types.Operator):
     like: StringProperty(name="Compiled as", description="The board that its programs are compiled for, usually one with the same chip", search=_known, options={"SKIP_SAVE"})
     volts: FloatProperty(name="Pins work at", description="0 if it is the same as that board", min=0, max=6, precision=1, options={"SKIP_SAVE"})
     pins: StringProperty(name="Pins", description="Its pins and the number of each in programs. Leave this empty if they are the same as that board's", options={"SKIP_SAVE"})
+    wrong: StringProperty(options={"SKIP_SAVE", "HIDDEN"})
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self, width=520, confirm_text="Add")
 
     def draw(self, context):
+        from .panels import paragraphs
         la = self.layout
         la.use_property_split = True
         la.prop(self, "name", placeholder="My robot board")
         la.prop(self, "like", placeholder="esp32:esp32:esp32s3")
         la.prop(self, "volts")
         la.prop(self, "pins", placeholder="MOTOR_LEFT=4, SDA=8, SCL=9")
+        if self.wrong:
+            paragraphs(la, context, self.wrong, "ERROR", wide=520 * context.preferences.system.ui_scale)
 
     def execute(self, context):
         def do():
@@ -107,7 +127,7 @@ class ATLAS_OT_board_own(bpy.types.Operator):
             if bad := [x for x in rows if not re.fullmatch(r"\w+ *= *\w+", x)]:
                 raise CommandError(f"write each pin as a name and its number, such as SDA=8, not {bad[0]!r}")
             packages.add_own({"name": self.name, "as": self.like.strip(), "volts": round(self.volts, 2) or None, "pins": {a.strip(): b.strip() for a, b in (x.split("=") for x in rows)}})
-        if _refused(do):
+        if not _filled_in(self, do):
             return {"CANCELLED"}
         S.say(f"{self.name.strip()} is in Parts now, under {packages.GROUP}.")
         return {"FINISHED"}
@@ -150,7 +170,7 @@ class ATLAS_OT_kit_install(bpy.types.Operator):
         if self._refused():
             return {"CANCELLED"}
         kit = packages.kit(self.kit)
-        return context.window_manager.invoke_confirm(self, event, title=f"Install {kit.name}?", message=kits.offer(kit), confirm_text="Download and install", icon="IMPORT")
+        return context.window_manager.invoke_confirm(self, event, title=f"Install {kit.name}?", message=textwrap.fill(kits.offer(kit), WIDE), confirm_text="Download and install", icon="QUESTION")
 
     def execute(self, context):
         if self._refused():

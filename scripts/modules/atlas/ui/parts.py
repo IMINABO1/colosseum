@@ -225,9 +225,10 @@ class ATLAS_UL_part_rows(bpy.types.UIList):
             n.alignment, n.active = "RIGHT", False
             n.label(text=f"See all {it.count:,}" if it.count > FEW else "")
             return
-        s = layout.split(factor=.3)
+        long = it.group == browse.DEV       # the names of boards are, and often differ only at their end
+        s = layout.split(factor=.52 if long else .3)
         s.label(text=it.title, icon="GRAPH" if it.simulates else "BLANK1")
-        s = s.split(factor=.46)
+        s = s.split(factor=.7 if long else .46)
         about = s.row()
         about.active = False
         about.label(text=it.about)
@@ -304,7 +305,7 @@ class ATLAS_OT_add_device(bpy.types.Operator):
         facts, small = look_up(row.id), self.tall < 12
         it = next((i for i in browse.items(S.data) if i.id == row.id), None)
         if facts["icon"]:
-            col.template_icon(facts["icon"], scale=max(3, min(9, self.tall - 7)))
+            col.template_icon(facts["icon"], scale=max(3, min(9, self.tall - (11 if facts["board"] else 7))))
         col.label(text=row.title)
         words = col.column(align=True)
         words.scale_y = .8
