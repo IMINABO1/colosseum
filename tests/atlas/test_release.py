@@ -14,6 +14,8 @@ from stand_in import StandIn
 from stand_in_esp import StandInEsp
 from test_bench import board, until
 from test_board import small
+from test_chips import COUNTER
+from test_chips import TEST as COUNTS
 from test_code_tests import add, lamp, saved
 from test_fpga import made as chip_for_fpga
 from test_kicad import KICAD, buried, needs_kicad, whole
@@ -456,6 +458,23 @@ def test_a_part_that_atlas_cannot_check_stays_open_until_it_is_accepted():
         release.refresh(d)
         got = release.review(release.frozen(d))
         assert [r["state"] for r in got["rows"] if r["id"].startswith("E16")] == ["unmeasured"] and not got["ready"], got["rows"]
+
+
+def test_a_made_up_package_stays_open_until_it_is_accepted():
+    ends = [("PS1.+", "U1.VCC"), ("PS1.-", "U1.GND"), ("U1.rst_n", "PS1.+"), ("U1.en", "PS1.+"), ("U1.clk", "PS1.-")]
+    d = build({"do": "design_chip", "name": "counter", "verilog": COUNTER, "test": COUNTS}, supply(3.3), sym("counter", "U1"), *(wire(a, b) for a, b in ends))
+    with design(d) as d:
+        package = lambda: [f for f in check(d).findings if f.rule == "P18"]
+        assert not package(), "without a board nobody needs a package"
+        d.apply([{"do": "set_board", "size": [40, 30]}, {"do": "place_part", "ref": "U1", "at": [20, 15]}, {"do": "autoroute"}])
+        f, = package()
+        assert f.severity == "warning" and "made up the DIP-10" in f.message and "U1" in f.where["symbols"], f
+        row = lambda: next(r for r in release.review(d)["rows"] if r["id"].startswith("P18"))
+        assert row()["state"] == "unmeasured" and "checks are open" in refused(lambda: made(d))
+        d.apply({"do": "waive", "finding": f.key, "reason": "an adapter with these legs carries the FPGA"})
+        assert row()["state"] == "waived", row()
+        d.apply({"do": "design_chip", "name": "counter", "verilog": COUNTER.replace("[3:0]", "[5:0]"), "test": COUNTS})
+        assert row()["state"] == "unmeasured" and "accepted before" in row()["said"], "other legs, so it counts again"
 
 
 def test_units_are_only_built_from_approved_releases():

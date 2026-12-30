@@ -457,7 +457,7 @@ def list_checks(la, context, wide=None):
         shut.operator("atlas.close_checks", text="Close", icon="X")
     if S.stale:
         la.label(text="Checking the assembly…", icon="SORTTIME")
-    if came := S.data.get("imported"):
+    if (came := S.data.get("imported")) and came["notes"]:
         b = la.box()
         top = b.row()
         top.label(text=f"Imported from {came['from']}", icon="IMPORT")

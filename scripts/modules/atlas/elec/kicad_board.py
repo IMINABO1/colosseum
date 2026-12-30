@@ -29,7 +29,7 @@ NEAR = .002                 # mm that a thing may have moved by rounding
 NOT_ASKED = ("lib_footprint_issues", "lib_footprint_mismatch", "footprint_symbol_mismatch", "silk_overlap", "silk_over_copper", "silk_edge_clearance", "text_height", "text_thickness", "missing_courtyard", "track_dangling", "via_dangling")
 SECONDS = 600
 WRITTEN = ".atlas-written.json"     # what Atlas put in a project folder, to tell it from what was done in KiCad
-JUDGED_BY_KICAD = ("P01", "P02", "P03", "P04", "P05", "P06", "P08", "P10", "P11", "P12", "P14", "P15", "P16")      # rules that would look at Atlas's sketch when the layout is KiCad's file
+JUDGED_BY_KICAD = ("P01", "P02", "P03", "P04", "P05", "P06", "P08", "P10", "P11", "P12", "P14", "P15", "P16", "P17")      # rules that would look at Atlas's sketch when the layout is KiCad's file
 
 
 # ---- finding it
