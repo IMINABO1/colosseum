@@ -11,7 +11,7 @@ def runs(board: dict | None) -> bool:
 
 def loads(board: dict | None) -> bool:
     """Whether its program can be put on a real one."""
-    return bool(board) and board["language"] == "arduino"
+    return bool(board) and (board["language"] == "arduino" or board["language"] == "python" and board.get("model") in programs.PYTHON)
 
 
 def rows(board: dict) -> list[tuple[bool, str]]:
@@ -19,7 +19,7 @@ def rows(board: dict) -> list[tuple[bool, str]]:
     python, kit = board["language"] == "python", kits.of(board)
     return [(True, "Atlas keeps its program" if python else "Atlas writes and compiles its program"),
             (True, "Its program runs in simulations") if runs(board) else (False, "Its program can't run in simulations yet"),
-            (True, "Its program can be put on a real one by USB") if loads(board) else (False, "Its program can't be put on a real one from here yet"),
+            (True, f"Its program can be put on a real one {'over the network' if python else 'by USB'}") if loads(board) else (False, "Its program can't be put on a real one from here yet"),
             *([(False, f"{kit.name} have to be installed first, {kits.size(kit.down)} to download")] if kit and not kits.here(kit) else []),
             *([(False, f"Its package, {kits.core_of(board)}, isn't in the lists on this computer. Get the lists of other brands first")] if not kit and not python and kits.core_of(board) not in packages.here() else [])]
 

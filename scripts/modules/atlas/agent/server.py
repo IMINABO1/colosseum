@@ -1084,12 +1084,12 @@ def atlas_tests(names: list[str] = [], run: str = "changed") -> str:
 
 @tool
 def atlas_board(do: str = "look", ref: str = "", port: str = "", text: str = "", names: list[str] = [], speed: int = 0, last: int = 60) -> str:
-    """The real board on the person's desk, such as an Arduino Uno on USB. Use it only when they want something on the real one.
+    """The real board on the person's desk, such as an Arduino Uno on USB or a Raspberry Pi on the network. Use it only when they want something on the real one.
     do: look says which boards are plugged in and what is on them; read gives the last lines that the board printed (last: how many; text: only lines with this in them); listen shows what it prints from now on, and stop ends that.
-    upload puts the program of a board of the design on it, and replaces what is there; test runs the code tests in names (all if empty) on it, after the same upload; restart is its reset button; send writes text to its serial port, with "\n" at the end if the program waits for a line.
-    Those four act on real things: motors can start. So each asks the person first and waits for their yes, which can take minutes. If they say no, leave it.
-    ref: which board of the design, if several have a program. port: which one, such as COM3, if several are plugged in. speed: baud, 0 for the one in Serial.begin.
-    So far an Arduino Uno, an Arduino Nano and an ESP32-DevKitC take a program; for another board, tell the person how to do it by hand, as look says. If what a kind of board needs isn't installed, only the person can install it, with the button in the Real board panel: say how big it is and leave it to them. A test on the board can check only what the program prints, so have the program print what matters; atlas_tests shows each result beside the simulated one."""
+    upload puts the program of a board of the design on it, and replaces what is there; test runs the code tests in names (all if empty) on it, after the same upload; restart is its reset button, or starts a computer's program again; send writes text to its serial port, or types it to a computer's program, with "\n" at the end if the program waits for a line; end stops the program of a Raspberry Pi or Jetson, which otherwise goes on when nobody listens.
+    Those five act on real things: motors can start. So each asks the person first and waits for their yes, which can take minutes. If they say no, leave it.
+    ref: which board of the design, if several have a program. port: which one, such as COM3 or pi@raspberrypi.local, if there are several. speed: baud, 0 for the one in Serial.begin.
+    Every board that the Arduino tools can program takes one, and a Raspberry Pi or Jetson too, once the person has connected it with the button in the Real board panel; you can't do that for them. Code tests can't run on a Raspberry Pi or Jetson. If what a kind of board needs isn't installed, only the person can install it, with the button in the Real board panel: say how big it is and leave it to them. A test on the board can check only what the program prints, so have the program print what matters; atlas_tests shows each result beside the simulated one."""
     from atlas.elec import plugged
     if do not in ("look", "read", *bench.FREE, *bench.ACTS):
         raise CommandError(f"do is look, read, {', '.join((*bench.FREE, *bench.ACTS))}")
@@ -1101,25 +1101,37 @@ def atlas_board(do: str = "look", ref: str = "", port: str = "", text: str = "",
         return "\n".join([f"{r.about.get('board')}, from {time.strftime('%d %b %H:%M', time.localtime(r.about['begun']))}, {'still listening' if j['state'] == 'listening' else 'not listening any more'}. {len(rows)} lines; times are from the program's start.", *map(bench.said, rows[-max(last, 1):])])
     data = design().data
     if do == "look":
-        have, others = plugged.found(), bench.unable(circuit.Circuit(data))
-        if not have:
-            return "\n".join([plugged.none_there() + ".", *others])
+        ckt = circuit.Circuit(data)
+        others, far = bench.unable(ckt), [programs.board_of(ckt.devices[r])["language"] == "python" for r in bench.able(ckt)]
+        try:
+            have = plugged.found()
+        except programs.CantCompile:
+            if not far or not all(far):
+                raise
+            have = []       # what is missing is only needed for boards on USB
+        if any(far) and not any(p.far for p in have):
+            others.append(plugged.FAR + ".")
+        if not all(far or [False]) and all(p.far for p in have):
+            others.append(plugged.none_there() + ".")
         return "\n".join([*others, *(f"{p.words()}. {bench.on_it(ROOT, data, p)}." for p in have), *([bench.headline(j) + "."] if j["state"] != "ended" else [])])
     if drafts.current(ROOT):
         raise CommandError("this is a scratch copy, and the board gets the program of the real design. Bring the change over or leave the copy first")
-    if do in ("stop", "send", "restart"):
+    if do in ("stop", "send", "restart", "end"):
         if j["state"] != "listening":
             raise CommandError("nothing is listening to the board now")
         if do == "send" and not text:
             raise CommandError("give the text to send")
+        if do == "end" and not j.get("far"):
+            raise CommandError("the program of this board runs as long as it has power. Only one on a Raspberry Pi or Jetson can be ended")
         return bench.ask(ROOT, do, port=j["port"], title=j.get("title", ""), **({"text": text} if do == "send" else {}))["said"]
-    which, plug = bench.chosen(data, ref), plugged.at(port)
-    more = {"speed": speed}
+    which, ckt = bench.chosen(data, ref), circuit.Circuit(data)
+    board, title = programs.board_of(ckt.devices[which]), ckt.devices[which].title
+    plug, more = plugged.at(port, board), {"speed": speed}
+    if do == "test" and plug.far:
+        raise CommandError("code tests can't run on a Raspberry Pi or Jetson yet. Put the program on it and look at what it prints")
     if do != "listen":
-        ckt = circuit.Circuit(data)
-        kind = programs.board_of(ckt.devices[which])["fqbn"]
-        plugged.fits(kind, plug)
-        more["kind"] = plugged.way(kind).name
+        plugged.meant(board, title, plug)
+        more["kind"] = plugged.way_of(board, title).name
         if (b := programs.build(ckt, which)).mistakes:
             raise CommandError(f"the program of {which} doesn't compile. {programs.in_words(b)}")
     if do == "test":
@@ -1134,7 +1146,7 @@ def atlas_board(do: str = "look", ref: str = "", port: str = "", text: str = "",
                 cannot.append(f"{n} can't be run on a board: {e}")
         if not more["names"]:
             raise CommandError("; ".join(cannot) or "there are no code tests yet")
-    got = bench.ask(ROOT, do, ref=which, port=plug.port, title=plug.title, unknown=not plug.fqbn, **more)
+    got = bench.ask(ROOT, do, ref=which, port=plug.port, title=plug.title, unknown=not (plug.title if plug.far else plug.fqbn), **more)
     if do != "test" or got["state"] == "no":
         return got["said"]
     return "\n".join([got["said"], *(code_tests.in_words(r) for r in code_tests.standing(ROOT, data) if r["name"] in more["names"]), *cannot])

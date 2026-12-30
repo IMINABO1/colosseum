@@ -17,7 +17,7 @@ _OWN = re.compile(r"\b5\.\d+[\\/]+python[\\/]|\b(?:from|import)\s+atlas\b|-m\s+a
 _FILM = re.compile(r"\bffmpeg(?:\.exe)?[\"']?\s+-|render\.render\([^)]*animation\s*=\s*True|--render-anim\b|\bVideoWriter\b|\bFuncAnimation\b|\bimport\s+imageio\b|\bsave_all\s*=\s*True|\.(?:mp4|webm|mov|avi|mkv|gif)\b", re.I)
 _WANTED = re.compile(r"\b(?:make|create|record|export|render|save|turn|convert|film|want|need|have|give|send|share|get|find|show|see|watch|open|play|delete|remove)\b[^.!?\n]*?\b(?:videos?|mp4|gifs?|movies?|webm)\b", re.I)
 _NOT = re.compile(r"\b(?:no|not|\w+n['’]?t|never|stop|without|instead of|rather than|why)\b[^.!?\n]*$", re.I)
-_BOARD = re.compile(r"\bavrdude\b|\barduino-cli\b[^\n]*\b(?:upload|burn-bootloader|monitor|debug)\b|\besptool|\bpio\b[^\n]*\bupload\b|\bSerialPort\b|\bserial\.Serial\b|[\\/]{2}\.[\\/]COM\d|\.atlas[\\/]+bench\b", re.I)
+_BOARD = re.compile(r"\bavrdude\b|\barduino-cli\b[^\n]*\b(?:upload|burn-bootloader|monitor|debug)\b|\besptool|\bpio\b[^\n]*\bupload\b|\bSerialPort\b|\bserial\.Serial\b|[\\/]{2}\.[\\/]COM\d|\.atlas[\\/]+bench\b|\batlas_(?:boards|known_hosts|program)\b|\bnetwork_boards\b", re.I)
 _ALLOW = re.compile(r"allowed_programs|program_python|ATLAS_HOME|ATLAS_PROGRAM_|\batlas[\\/.]+consent\b", re.I)
 _REGRET = re.compile(r"[^.!?\n]*\b(?:not|never|\w+n['’]?t)\s+(?:\w+\s+)?(?:want|ask|need)", re.I)
 

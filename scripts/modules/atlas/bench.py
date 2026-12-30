@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import code_tests, jobs, runs, toolchain, units
 from .doc import CommandError, Design
-from .elec import esp, plugged, programs, support
+from .elec import esp, plugged, programs, remote, support
 from .elec.circuit import Circuit
 from .elec.firmware import board_of
 from .elec.library import fmt, props_of
@@ -33,7 +33,7 @@ WHY = {**esp.RESETS, 1: "its power had been off, or its EN button was pressed", 
 CRASH = re.compile(r"Guru Meditation Error|\bBacktrace:|abort\(\) was called|assert failed|Brownout detector|Stack smashing|CORRUPT HEAP|Hard ?Fault|Traceback \(most recent call last\)", re.I)
 FREE = ("listen", "stop")                                   # what the assistant may do without asking
 CAME = {"passed": "passed", "failed": "did not pass", "unsure": "can't be told", "partial": "is incomplete, because not every check can be made"}
-ACTS = ("upload", "test", "restart", "send")                # what only the person can say yes to
+ACTS = ("upload", "test", "restart", "send", "end")         # what only the person can say yes to
 
 
 # ---- the files
@@ -224,7 +224,7 @@ def _pins(ckt: Circuit, ref: str) -> str:
     if board_of(ckt.devices.get(ref)) is None:
         return ""
     lines = [line.partition("//")[0].rstrip() for line in programs.pins_of(ckt, ref).splitlines()]
-    return _mark({"pins": "\n".join(lines), "board": board_of(ckt.devices[ref])["fqbn"]})
+    return _mark({"pins": "\n".join(lines), "board": board_of(ckt.devices[ref]).get("fqbn") or ckt.devices[ref].title})
 
 
 def able(ckt: Circuit) -> list[str]:
@@ -355,6 +355,7 @@ class Heart:
     state: dict = field(default_factory=dict)
     box: int = 0
     looked: float = 0.0
+    remarks: list = field(default_factory=list)     # what there is to say about the upload
     done: str = ""              # the person's answer to what was wanted of them
 
     def __post_init__(self):
@@ -377,7 +378,7 @@ class Heart:
             self.out.close()
         self.out, self.size = open(self.folder / f"{self.n:05d}.jsonl", "ab", buffering=0), 0
         self.zero = self.zero or time.perf_counter()
-        self._put({"begun": self.zero + self.wall, "board": self.plug.called, "ref": self.job.get("ref", ""), "speed": self.speed})
+        self._put({"begun": self.zero + self.wall, "board": self.plug.called, "ref": self.job.get("ref", ""), "speed": 0 if self.plug.far else self.speed})
         self.show(record=self.n)
 
     def _put(self, e: dict):
@@ -394,7 +395,7 @@ class Heart:
     def hear(self, wait: float = .02):
         """Take what the board says, and what the window wants."""
         got = self.line.read(wait)
-        t = time.perf_counter()
+        t = self.line.heard or time.perf_counter()
         if got:
             text = self.text.decode(got)
             self._put({"t": t + self.wall, "got": text})
@@ -409,6 +410,8 @@ class Heart:
                     self.lines[-1][1] += piece
             if self.size > MOST:
                 self.begin_record()
+        for words, at in self.line.news():
+            self.note(words, at)
         if time.time() - self.looked > .05:
             self.looked = time.time()
             self._mail()
@@ -435,7 +438,7 @@ class Heart:
                 self.note(f"The board restarted by itself{f': {why}' if why else ''}", last[0], True)
                 self.zero = last[0]
             self.due = self.met = False
-        elif m := CRASH.search(last[1]):
+        elif not (self.line and self.line.far) and (m := CRASH.search(last[1])):     # how a computer's program ended is told by the line itself
             self.falls.append([last[0], f"reported a crash at {{}}: {last[1][:160]}"])
             self.note(f"Crash report: {last[1][:160]}" if len(last[1]) > len(m[0]) else f"Crash report: {m[0]}", last[0])
 
@@ -473,6 +476,9 @@ class Heart:
                     self.note("This board can't be restarted from here, because its chip is the USB device itself. Press its reset button")
                 else:
                     self.restart()
+            elif m["do"] == "end":
+                if self.line.far and (words := self.line.end()):
+                    self.note(words)
             elif m["do"] == "speed":
                 self.speed, self.odd = m["speed"], [0, 0]
                 self.line.speed(self.speed)
@@ -513,7 +519,7 @@ class Heart:
 
     def _work(self):
         job, d = self.job, Design(self.root)
-        self.plug = plugged.at(job.get("port", ""))
+        self.plug = plugged.at(job.get("port", ""), board_of(Circuit(d.data).devices.get(job.get("ref", ""))))
         if (key := job.get("key")) and key != self.plug.key:
             raise CommandError(f"another board is on {self.plug.port} now. Look at which board is there, and try again")
         self.show(port=self.plug.port, title=self.plug.title)
@@ -521,6 +527,8 @@ class Heart:
         files = programs.of(d.data).get(job.get("ref") or known.get("ref", ""), {})
         self.speed = job.get("speed") or (plugged.speed_of(files) if upload or tests is not None or job.get("drive") else known.get("speed")) or plugged.speed_of(files) or 9600
         self.greets = plugged.greetings(files) if upload or tests is not None or job.get("drive") or not known else known["greets"]
+        if (job.get("drive") or tests is not None) and self.plug.far:
+            raise CommandError(f"{'a drive' if job.get('drive') else 'a code test'} compares when things happen, and how long the program takes to start on {self.plug.title or 'this board'} isn't known. The program can still be put on it, and what it prints is shown here")
         if (job.get("drive") or tests is not None) and plugged.way(fqbn := self._fqbn(d, job.get("ref", ""))).native:
             raise CommandError(f"{'a drive' if job.get('drive') else 'a code test'} begins with a restart of the board, and Atlas can't restart {plugged.way(fqbn).name}, because its chip is the USB device itself. The program can still be put on it, and what it prints is shown here")
         if job.get("drive"):
@@ -529,14 +537,22 @@ class Heart:
         if upload or tests is not None:
             self._upload(d, job["ref"], files, self.plug)
         self.line = self.open(d, self.plug, self.speed, job.get("ref", ""), upload or tests is not None)
-        self.show(speed=self.speed)
+        self.show(speed=self.speed, far=self.line.far)
+        if self.line.far and not upload:
+            self.line.follow()
+            self.zero = self.line.began
         self.begin_record()
         if upload or tests is not None:
-            self.note(f"The program of {job['ref']} was put on the board")
+            for words in (f"The program of {job['ref']} was put on the board", *self.remarks):
+                self.note(words)
             if tests is None and not self.line.native:
                 self.restart()
-        else:
+        elif not self.line.far:
             self.note("Listening. The program was already running, so the times are from here")
+        elif self.line.began:
+            self.note("The program started. Of what it printed before you listened, only the last part is here", self.zero)
+            if files and self.line.known.get("mark") not in (None, _mark(files)):
+                self.note("It isn't the program that this design has now")
         if tests is not None:
             self._tests(d, job["ref"], tests)
         self.show(state="listening", said=self.state["said"] if tests is not None else "", wants="")
@@ -544,7 +560,7 @@ class Heart:
             self.hear()
 
     def _fqbn(self, d: Design, ref: str) -> str:
-        return (board_of(Circuit(d.data).devices.get(ref)) or {}).get("fqbn", "")
+        return (board_of(Circuit(d.data).devices.get(ref)) or {}).get("fqbn") or ""
 
     def open(self, d: Design, plug: Plug, speed: int, ref: str, sure: bool) -> Line:
         """The line to a board, which is restarted in the way of its kind. sure: whether it has the program of ref, or could have another."""
@@ -557,7 +573,7 @@ class Heart:
     def _upload(self, d: Design, ref: str, files: dict, plug: Plug) -> programs.Build:
         self.show(state="compiling", ref=ref, port=plug.port, title=plug.title)
         ckt = Circuit(d.data)
-        plugged.fits(board_of(ckt.devices[ref])["fqbn"], plug)
+        plugged.meant(board_of(ckt.devices[ref]), ckt.devices[ref].title, plug)
         b = programs.build(ckt, ref)
         if b.mistakes:
             raise CommandError(f"the program of {ref} doesn't compile, so the board keeps the one it had. {programs.in_words(b)}")
@@ -566,7 +582,9 @@ class Heart:
         known = _known(self.root)
         known.pop(plug.key, None)      # until it is known to be there
         _write(self.folder / "on.json", known)
-        boot, port = plugged.upload(b, plug)
+        if plug.far:
+            self.remarks = remote.put(b, ckt.devices[ref].title, _mark(files), plug)
+        boot, port = (0, plug.port) if plug.far else plugged.upload(b, plug)
         if port != plug.port:
             # A board whose chip is the USB device itself can come back on another port.
             self.plug = plug = replace(plug, port=port)
@@ -771,7 +789,7 @@ def answer(root, at: int, state: str, said: str = "", going=False):
 
 def question(a: dict) -> str:
     """What the person is asked, in words."""
-    where = f"{a.get('title') or 'the board'} on {a['port']}"
+    where = f"{a.get('title') or 'the board'} {'at' if a['port'].startswith('ssh:') else 'on'} {a['port'].removeprefix('ssh:')}"
     sure = f" Atlas can't tell which board that is, so say yes only if it is {a.get('kind') or 'the right one'}." if a.get("unknown") else ""
     if a["do"] == "upload":
         return f"Put the program of {a['ref']} on {where}? It replaces what is on it and starts at once, so what is wired to it can move.{sure}"
@@ -781,15 +799,17 @@ def question(a: dict) -> str:
         return f"Have the real robot drive {a['movement']}{' ' + a['where'] if a.get('where') else ''}? The programs of {a['ref']} and {a['gauge']} replace what is on {where} and on {a['gauge_port']}. It starts only when you say that it stands at its start and its way is clear.{sure}"
     if a["do"] == "send":
         return f"Send {a['text']!r} to {where}?"
+    if a["do"] == "end":
+        return f"End the program on {where}? What it holds up or steers is let go."
     return f"Restart {where}? Its program starts from the beginning, so what is wired to it can move."
 
 
 def headline(j: dict) -> str:
     """How things stand, in a few words."""
-    where = f"{j.get('title') or 'the board'} on {j.get('port', '')}"
+    where = f"{j.get('title') or 'the board'} {'at' if j.get('port', '').startswith('ssh:') else 'on'} {j.get('port', '').removeprefix('ssh:')}"
     test = j.get("test") or {}
-    return {"starting": "Starting", "compiling": f"Compiling the program of {j.get('ref')}", "uploading": f"Putting the program on {where}. Don't unplug it",
-            "testing": f"Testing on {where}: {test.get('name')}, {test.get('k')} of {test.get('of')}", "driving": "Driving the real robot", "listening": f"Listening to {where} at {j.get('speed')} baud", "ended": j.get("said") or ""}[j["state"]]
+    return {"starting": "Starting", "compiling": f"Compiling the program of {j.get('ref')}", "uploading": f"Putting the program on {where}. Don't {'switch it off' if j.get('port', '').startswith('ssh:') else 'unplug it'}",
+            "testing": f"Testing on {where}: {test.get('name')}, {test.get('k')} of {test.get('of')}", "driving": "Driving the real robot", "listening": f"Listening to {where}" + ("" if j.get("far") else f" at {j.get('speed')} baud"), "ended": j.get("said") or ""}[j["state"]]
 
 
 def main():

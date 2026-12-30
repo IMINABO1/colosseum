@@ -1,4 +1,4 @@
-"""The real board: which one is plugged in, putting the design's program on it, watching what it prints and writing to it, and running the code tests on it."""
+"""The real board: which one is there, putting the design's program on it, watching what it prints and writing to it, and running the code tests on it."""
 from __future__ import annotations
 
 import os
@@ -14,7 +14,7 @@ from ..agent.providers import python_exe
 from ..doc import CommandError
 from ..mech import under
 from ..elec import plugged, programs
-from . import kits, motion, typed
+from . import far, kits, motion, typed
 from .state import S, redraw, view_of
 
 KEY = "atlas_bench"
@@ -59,8 +59,23 @@ def look():
 
 def plug():
     """The board that is chosen, or the only one."""
-    have = _now["plugs"] or []
+    have = plugs()
     return next((p for p in have if p.port == _now["port"]), have[0] if len(have) == 1 else None)
+
+
+def plugs() -> list:
+    """The boards that the chosen program could be for."""
+    return [p for p in _now["plugs"] or [] if plugged.suits(_board(), p)]
+
+
+def _board() -> dict | None:
+    """What the chosen program is for."""
+    return programs.board_of(S.ctx.ckt.devices.get(ref())) if ref() and S.ctx else None
+
+
+def _far() -> bool:
+    """Whether that is a computer on the network."""
+    return (_board() or {}).get("language") == "python"
 
 
 def ref() -> str:
@@ -223,7 +238,7 @@ def answer(yes: bool):
         bench.answer(root, a["at"], "seen", going=True)
         return begin({"ref": a["ref"], "port": a["port"], **({"drive": True, **{k: a[k] for k in ("gauge_port", "movement", "where", "purpose")}} if a["do"] == "drive" else {"upload": True} if a["do"] == "upload" else {"tests": a["names"]} if a["do"] == "test" else {"speed": a.get("speed") or 0})}, a)
     ok = pass_on(a["do"], **({"text": a["text"]} if a["do"] == "send" else {}))
-    bench.answer(root, a["at"], "done", {"send": "Sent.", "restart": "Restarted.", "stop": "Stopped listening."}[a["do"]] if ok else "Nothing is listening to the board. Listen first.")
+    bench.answer(root, a["at"], "done", {"send": "Sent.", "restart": "Restarted.", "end": "Its program is being ended.", "stop": "Stopped listening."}[a["do"]] if ok else "Nothing is listening to the board. Listen first.")
 
 
 # ---- the whole output as a text
@@ -265,7 +280,7 @@ class WithDesign:
 
 
 class ATLAS_OT_board_look(WithDesign, bpy.types.Operator):
-    """Look again which boards are plugged in by USB"""
+    """Look again which boards are plugged in by USB or can be reached over the network"""
     bl_idname, bl_label, bl_options = "atlas.board_look", "Look for boards", {"INTERNAL"}
 
     def execute(self, context):
@@ -295,17 +310,17 @@ class Acts(WithDesign):
 
     def _missing(self) -> str:
         if _now["plugs"] is None:
-            return "Still looking which boards are plugged in. Try again in a moment."
-        if not _now["plugs"]:
-            return _now["trouble"]
-        if plug() is None:
-            return "Several boards are plugged in. Choose one first."
+            return "Still looking which boards are there. Try again in a moment."
         if not ref():
             return f"Nothing in this design has a program for {plugged.ABLE}."
+        if not plugs():
+            return _nobody()
+        if plug() is None:
+            return "Several boards are there. Choose one first."
         if occupied():
             return "The board is still busy."
         try:
-            plugged.fits(_kind(), plug())
+            plugged.meant(_board(), S.ctx.ckt.devices[ref()].title, plug())
         except CommandError as e:
             return str(e)[:1].upper() + str(e)[1:] + "."
         return ""
@@ -319,18 +334,19 @@ class Acts(WithDesign):
 
     def unknown(self) -> str:
         p = plug()
-        return "" if p.fqbn else f"\nAtlas can't tell which board this is. Go on only if it is {plugged.way(_kind()).name}."
+        return "" if p.fqbn or p.far and p.title else f"\nAtlas can't tell which board this is. Go on only if it is {plugged.way_of(_board(), S.ctx.ckt.devices[ref()].title).name}."
 
 
 class ATLAS_OT_board_upload(Acts, bpy.types.Operator):
-    """Put the program of this design on the board that is plugged in. It asks first, because that replaces what is on it"""
+    """Put the program of this design on the real board. It asks first, because that replaces what is on it"""
     bl_idname, bl_label = "atlas.board_upload", "Put the program on it"
 
     def invoke(self, context, event):
         if self.refuse():
             return {"CANCELLED"}
+        gone = "It ends the program that Atlas put there before and takes its place.\nEverything else on the board stays." if plug().far else "It replaces the program that is on the board, which can't be brought back from here."
         return context.window_manager.invoke_confirm(self, event, title=f"Put the program of {ref()} on {plug().called}?", confirm_text="Replace the program", icon="WARNING",
-                                                     message=f"It replaces the program that is on the board, which can't be brought back from here.\nIt starts at once, so motors and other things wired to it can move.{self.unknown()}")
+                                                     message=f"{gone}\nIt starts at once, so motors and other things wired to it can move.{self.unknown()}")
 
     def execute(self, context):
         if self.refuse():
@@ -346,6 +362,9 @@ class ATLAS_OT_board_test(Acts, bpy.types.Operator):
     @classmethod
     def description(cls, context, props):
         return "Run this test on the real board" if props.name else "Run the code tests on the real board, and show what it did beside the simulation"
+
+    def _missing(self) -> str:
+        return super()._missing() or ("Code tests can't run on a Raspberry Pi or Jetson yet, because how long its program takes to start isn't known. Put the program on it and look at what it prints." if plug().far else "")
 
     def _split(self) -> tuple[list[str], list[str]]:
         """The tests that can be run on a board, and why the others can't."""
@@ -379,7 +398,7 @@ class ATLAS_OT_board_test(Acts, bpy.types.Operator):
 
 
 def _others(self, context):
-    _others.kept = [(p.port, p.called[:1].upper() + p.called[1:], "") for p in _now["plugs"] or []]     # Blender needs the texts to stay
+    _others.kept = [(p.port, p.called[:1].upper() + p.called[1:], "") for p in _now["plugs"] or [] if not p.far]     # Blender needs the texts to stay
     return _others.kept or [("", "None", "")]
 
 
@@ -421,7 +440,7 @@ class ATLAS_OT_drive_start(Acts, bpy.types.Operator):
             if occupied():
                 raise CommandError("the board is still busy")
             plan = drives.ready(S.design, self.movement if self.movement != "-" else "")
-            if len(_now["plugs"] or []) < 2:
+            if len(_others(self, None)) < 2:
                 raise CommandError("plug in both boards of the robot by USB first")
             return plan
         except CommandError as e:
@@ -436,7 +455,7 @@ class ATLAS_OT_drive_start(Acts, bpy.types.Operator):
             robot, other = drives.pair(S.design.root, S.data, _now["plugs"])
             self.robot, self.gauge = robot.port, other.port
         except CommandError:
-            self.gauge = _now["plugs"][1].port
+            self.gauge = _others.kept[1][0]
         return context.window_manager.invoke_props_dialog(self, width=460, confirm_text="Replace the programs and drive")
 
     def draw(self, context):
@@ -547,7 +566,7 @@ class ATLAS_OT_board_listen(WithDesign, bpy.types.Operator):
 
     def execute(self, context):
         if plug() is None:
-            S.say(_now["trouble"] or "Choose a board first.", True)
+            S.say(_nobody() if not plugs() else "Choose a board first.", True)
             return {"CANCELLED"}
         begin({"ref": ref()})
         return {"FINISHED"}
@@ -571,6 +590,15 @@ class ATLAS_OT_board_restart(WithDesign, bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ATLAS_OT_board_end(WithDesign, bpy.types.Operator):
+    """End the program that runs on the board. Motors and other things that it steers are let go"""
+    bl_idname, bl_label, bl_options = "atlas.board_end", "End its program", {"INTERNAL"}
+
+    def execute(self, context):
+        pass_on("end")
+        return {"FINISHED"}
+
+
 class ATLAS_OT_board_speed(WithDesign, bpy.types.Operator):
     """How fast the board prints. It must be the same as in Serial.begin of its program"""
     bl_idname, bl_label, bl_options = "atlas.board_speed", "Speed", {"INTERNAL"}
@@ -584,9 +612,9 @@ class ATLAS_OT_board_speed(WithDesign, bpy.types.Operator):
         return {"FINISHED"}
 
 
-def _kind() -> str:
-    """What the chosen program is compiled for."""
-    return programs.board_of(S.ctx.ckt.devices[ref()])["fqbn"]
+def _nobody() -> str:
+    """Why there is no board for the chosen program."""
+    return plugged.FAR + "." if _far() else _now["trouble"] or plugged.none_there() + "."
 
 
 def _own() -> int | None:
@@ -758,16 +786,21 @@ def drawn(la, context, wide=None):
         return
     if _now["plugs"] is None:
         la.label(text="Looking for boards…", icon="SORTTIME")
-    elif not _now["plugs"]:
-        say(la, _now["trouble"], "INFO")
-    for x in _now["plugs"] or []:
+    elif not _far() and not plugs():
+        say(la, _nobody(), "INFO")
+    for x in plugs():
         row = la.row(align=True)
         row.operator("atlas.board_pick", text=x.called[:1].upper() + x.called[1:], icon="RADIOBUT_ON" if x == p else "RADIOBUT_OFF", emboss=False, translate=False).port = x.port
         if x == p:
             row.operator("atlas.board_look", text="", icon="FILE_REFRESH")
-            known = x.words() if not x.title else _now["on"].get(x.port)
+            if x.far:
+                row.operator("atlas.board_forget", text="", icon="X").port = x.port
+            known = _now["on"].get(x.port) if x.title or x.far else x.words()
             if known and j["state"] not in ("compiling", "uploading"):
                 say(la, known + ".")
+    if _far() and _now["plugs"] is not None:
+        far.away(la, {x.port for x in plugs()})
+        far.meet(la, context, wide)
     if not p:
         la.operator("atlas.board_look", text="Look again", icon="FILE_REFRESH")
     if len(_now["able"]) > 1:
@@ -791,24 +824,27 @@ def drawn(la, context, wide=None):
     col = la.column()
     col.enabled = p is not None and not occupied()
     col.operator("atlas.board_upload", text=f"Put the program of {ref()} on it…", icon="EXPORT")
-    if code_tests.of(S.data):
+    if code_tests.of(S.data) and not _far():
         col.operator("atlas.board_test", text="Run code tests on it…", icon="EXPERIMENTAL")
     _drives(la, context, wide)
     row = la.row(align=True)
     if busy():
-        row.operator("atlas.board_stop", icon="CANCEL")
-        sub = row.row(align=True)
+        row.operator("atlas.board_stop", text="Stop listening" if j.get("far") else "Stop", icon="CANCEL")
+        sub = (la if j.get("far") else row).row(align=True)
         sub.enabled = j["state"] == "listening"
         sub.operator("atlas.board_restart", icon="LOOP_BACK")
+        if j.get("far"):
+            sub.operator("atlas.board_end", text="End", icon="SNAP_FACE")
         sub.operator("atlas.board_send", text="Send…", icon="CONSOLE")
     else:
         sub = row.row(align=True)
         sub.enabled = p is not None
         sub.operator("atlas.board_listen", icon="PLAY")
     now = j.get("speed") if j["state"] == "listening" else _now["speed"] or _own()
-    if busy():
-        row = la.row(align=True)
-    row.menu("ATLAS_MT_board_speed", text=f"{now} baud" if now else "Speed")
+    if not _far():
+        if busy():
+            row = la.row(align=True)
+        row.menu("ATLAS_MT_board_speed", text=f"{now} baud" if now else "Speed")
     if r := _now["record"]:
         box = la.box()
         if not r.rows:
@@ -872,14 +908,17 @@ def _header(self, context):
         row = la.row(align=True)
         row.enabled = j["state"] == "listening"
         row.operator("atlas.board_restart", icon="LOOP_BACK")
+        if j.get("far"):
+            row.operator("atlas.board_end", icon="SNAP_FACE")
         row.operator("atlas.board_send", text="Send…", icon="CONSOLE")
     else:
         la.operator("atlas.board_listen", icon="PLAY")
     now = j.get("speed") if j["state"] == "listening" else _now["speed"] or _own()
-    la.menu("ATLAS_MT_board_speed", text=f"{now} baud" if now else "Speed")
+    if not _far():
+        la.menu("ATLAS_MT_board_speed", text=f"{now} baud" if now else "Speed")
 
 
-CLASSES = [ATLAS_OT_drive_start, ATLAS_OT_drive_hand, ATLAS_OT_drive_look, ATLAS_OT_drive_learn, ATLAS_OT_board_look, ATLAS_OT_board_pick, ATLAS_OT_board_upload, ATLAS_OT_board_test, ATLAS_OT_board_listen, ATLAS_OT_board_stop, ATLAS_OT_board_restart, ATLAS_OT_board_speed, ATLAS_MT_board_speed, ATLAS_OT_board_send,
+CLASSES = [ATLAS_OT_drive_start, ATLAS_OT_drive_hand, ATLAS_OT_drive_look, ATLAS_OT_drive_learn, ATLAS_OT_board_look, ATLAS_OT_board_pick, ATLAS_OT_board_upload, ATLAS_OT_board_test, ATLAS_OT_board_listen, ATLAS_OT_board_stop, ATLAS_OT_board_restart, ATLAS_OT_board_end, ATLAS_OT_board_speed, ATLAS_MT_board_speed, ATLAS_OT_board_send,
            ATLAS_OT_board_hands, ATLAS_OT_board_answer, ATLAS_OT_board_output, ATLAS_MT_board_records, ATLAS_OT_test_beside, ATLAS_PT_board, ATLAS_PT_board_2d, ATLAS_PT_board_popup]
 
 

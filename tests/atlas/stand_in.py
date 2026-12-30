@@ -58,6 +58,8 @@ class StandIn:
             except OSError:
                 return
             with self.lock:
+                if self.client and self._left():
+                    self._drop()
                 if self.client or self.gone:
                     got.close()
                     continue
@@ -103,6 +105,15 @@ class StandIn:
         self.unplug()
         for d in self.doors:
             d.close()
+
+    def _left(self) -> bool:
+        """Whether whoever had the port has let go of it, which _live may not have seen yet when this computer is busy."""
+        try:
+            return self.client.recv(1, socket.MSG_PEEK) == b""
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
 
     def _drop(self):
         if self.client:
