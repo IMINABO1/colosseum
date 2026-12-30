@@ -12,7 +12,7 @@ A fork of Blender 5.2 for designing real hardware: precise parts, schematic, wir
 - **Where sketches are:** in `.atlas/sketch.json`, beside the design and not in History. They have their own undo: Ctrl Z on the Sketch tab takes back only what was drawn. The code is `pad.py`, `draw/pad.py` and `ui/pad.py`, and the assistant's tool is `atlas_sketch`. Sketches are flat: a fold is shown from the side.
 - **Build:** `build_atlas.bat` compiles. `sh sync_atlas.sh` copies Python changes into the built app without compiling.
 - **Code:** `scripts/modules/atlas`: `elec` (circuit, solver, board), `mech` (parts, joints, movement), `draw` (views), `ui` (the app), `agent` (assistant and MCP server).
-- **Tests:** run each file in `tests/atlas` with the Python that comes with Blender 5.2 and `PYTHONPATH=scripts/modules`.
+- **Tests:** run `tests/atlas/run_all.py`, or any one file in `tests/atlas`, with the Python that comes with Blender 5.2 and `PYTHONPATH=scripts/modules`.
 
 ## What the rules expect
 
@@ -131,6 +131,20 @@ A fork of Blender 5.2 for designing real hardware: precise parts, schematic, wir
 - **`board-etch.pdf`** is written with every export. It holds each copper side at actual size and already the right way round for toner transfer or photoresist, then a page of holes with drill sizes and the leads to solder on both sides. Print it at 100% and check the 50 mm line with a ruler.
 - **Exporting again** removes files an earlier export wrote that the design no longer has. Files you added or edited stay. If a file can't be made or written, the last export is left as it was.
 - **A board with open errors** in its circuit or layout isn't exported for making. Fix or accept them first, or use **File**, **Export a draft**, which writes the same files into `export-draft`.
+
+## Releases
+
+- **A release** is one version of the design with every check answered, packed with all it takes to make it. It is under **Releases** on the History tab (`release.py`, `ui/release.py`). **What is open?** lists the checks that still stand in the way; **Release…** makes one, or refuses and says why.
+- **How a check can stand:** it holds, was accepted, fails, is out of date, was never made, or can't be made. Only the first two let a release through. A kind of rule that ran no rules, a goal never simulated, or a test made on an earlier version is as open as a failure. **Simulate and test those out of date** runs them again.
+- **Accepted problems** show who accepted them, when, in which version and why. One that has got worse is open again. A goal or test that wasn't run can't be accepted; a part that Atlas has no rules for can.
+- **What it takes** besides the checks is up to you: how many people approve, whether its maker counts, whether the code tests must have passed on a real board, and after how many days an accepted problem has to be accepted again.
+- **The package** is `releases/NAME`: the design, the files to make it, each compiled program, the simulations and tests that the checks rest on, the version of every tool, and a hash of every file. It appears whole or not at all, and never changes. `release.md` is the part to read. It also says what changed since the release before, and which checks are gone.
+- **Approving** is only for people, in the window. The assistant can look, make, compare and verify (`atlas_release`), not approve. Approved releases can be turned down or taken back later; taking back is final.
+- **Anyone can check a package** on another computer with Atlas: `python -m atlas.release verify FOLDER --again` compares every file, then checks the design in it again from its own proof.
+- **For automated testing:** `python -m atlas.release review DESIGN --run` ends with 0 only if nothing is open, `make` releases, and `--json` gives the answer as data. The window runs these same commands. `python -m atlas.toolchain` tries every tool Atlas needs once on a known answer, to see that an installation is complete. `python tests/atlas/run_all.py` runs all of Atlas's own tests, several at once, and `--report FILE` writes them as JUnit XML.
+- **Other parts in a place:** **Allow another part in its place** (`approve_alternate`) lists what may be soldered instead and why. It is in the parts list that an export writes, and ends when the part's value or package changes.
+- **Units:** write down each one you build from an approved release, by its serial number (`units.py`, in `units/`): which parts and lots are really in it, and which board. What is then put on that board and tested on it is added by itself, and the unit says whether it is what was released.
+- **What this can't show:** names are typed, and nothing proves who typed them. The hashes notice a change, but somebody who can write to the folder could make a new package with new hashes. Keep the release's own hash, which `make --json` gives, somewhere else if that matters. Units were tried with a stand-in and made-up boards, not a real one. Only an Arduino Uno can be programmed, and many copies of it have no number on USB, so they can't be tied to a unit.
 
 ## What the assistant sees
 

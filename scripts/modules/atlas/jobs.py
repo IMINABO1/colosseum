@@ -12,7 +12,7 @@ from pathlib import Path
 from .doc import CommandError, locked
 
 KEEP = 30
-SLOW = ("atlas_simulate", "atlas_motion", "atlas_trials", "atlas_faults", "atlas_frequency", "atlas_analyse", "atlas_goals", "atlas_tests", "atlas_designs", "atlas_place", "atlas_stress", "atlas_measured", "atlas_reality", "atlas_robot", "atlas_second_opinion", "atlas_dataset", "atlas_harness", "atlas_kicad", "atlas_fpga", "atlas_silicon")
+SLOW = ("atlas_simulate", "atlas_motion", "atlas_trials", "atlas_faults", "atlas_frequency", "atlas_analyse", "atlas_goals", "atlas_tests", "atlas_designs", "atlas_place", "atlas_stress", "atlas_measured", "atlas_reality", "atlas_robot", "atlas_second_opinion", "atlas_dataset", "atlas_harness", "atlas_kicad", "atlas_fpga", "atlas_silicon", "atlas_release")
 
 
 def _folder(root) -> Path:

@@ -689,6 +689,7 @@ form("Board", "atlas_signals", "Measure fast tracks and supplies", "Lengths, del
 form("Board", "atlas_kicad", "The board in KiCad", "KiCad checks the board as a second opinion, and makes the factory's files once its check passed. It has to be installed.", do=("Do", Choice({"check": "Check the board", "factory": "Make factory files", "write": "Write a project", "look": "Show last check"})))
 form("Board", "layout_from_kicad", "Take a layout back from KiCad", "For a board that began here and was finished in KiCad. Nothing changes if something would be lost.", file=("Board file", Words(file=".kicad_pcb")), keep_in_kicad=("KiCad's file stays the real layout", Switch(), "For what can't be drawn here, such as eight layers or buried vias"))
 form("Board", "detach_kicad", "Leave KiCad's layout", "The board drawn here is the real one again.")
+form("Board", "approve_alternate", "Allow another part in its place", "For when the one to order isn't there. It ends when the part's value or package changes.", "symbol", refs=picks("symbol", "Parts", "Several if they are the same"), mpn=("Its maker's part number", Words()), manufacturer=("Maker", Words()), why=("What you compared", Words(), "Such as the value, rating and package in both datasheets"), remove=("Don't allow it any more", Switch()))
 form("Board", "board_cost", "What do the parts cost?", "From the prices you gave. Changes nothing.", boards=("Boards", Num(whole=True)))
 
 # ---- wires
@@ -730,6 +731,7 @@ form("Rules and goals", "atlas_rules", "List every built-in rule", "With what ea
 form("Rules and goals", "waive", "Accept a finding", "Say why. An empty reason takes it back.", finding=("Finding", Words("finding")), reason=Field("Why", Words(), empty=""))
 form("Rules and goals", "add_goal", "Say what a simulation has to show", "Judged each time that simulation runs again.", id=("Name", Words("goal")), expect=("What has to hold", Words(), "Such as end('elbow') > 80 or highest('V(OUT)') < 5.25"), why=("Why", Words()), run=("Of simulation", Num(whole=True), "0 is the last"))
 form("Rules and goals", "remove_goal", "Delete a goal", "", id=pick("goal", "Goal"))
+form("Rules and goals", "set_release_needs", "Say what a release takes", "Besides every check. A release keeps what was asked when it was made.", approvals=("How many people approve", Num(whole=True)), independent=("Somebody else than its maker", Maybe()), bench=("Code tests on a real board too", Maybe()), accepted_days=("An accepted finding counts for", Num("days", whole=True), "0 is for as long as it gets no worse"))
 form("Rules and goals", "atlas_goals", "How do the goals stand?", "", simulate=("Run again what is out of date", Switch()))
 
 # ---- library
@@ -752,7 +754,7 @@ form("Notes and copies", "dismiss_import_notes", "Hide the import notes", "", mi
 
 BUTTONS = {     # tool: the button that does the same
     "atlas_get": "atlas.script", "atlas_library": "atlas.add_device", "atlas_import_design": "atlas.import_design", "atlas_check": "atlas.open_checks", "atlas_code": "atlas.program", "atlas_chip": "atlas.chip_run", "atlas_board": "atlas.board_upload", "atlas_jobs": "atlas.form_stop",
-    "atlas_render": "atlas.frame", "atlas_sketch": "atlas.pad", "atlas_look": "atlas.look", "atlas_show": "atlas.hide", "atlas_undo": "atlas.undo", "atlas_history": "atlas.history", "atlas_restore": "atlas.version_restore", "atlas_name_version": "atlas.version_name",
+    "atlas_render": "atlas.frame", "atlas_sketch": "atlas.pad", "atlas_look": "atlas.look", "atlas_show": "atlas.hide", "atlas_undo": "atlas.undo", "atlas_history": "atlas.history", "atlas_restore": "atlas.version_restore", "atlas_name_version": "atlas.version_name", "atlas_release": "atlas.release_make",
     "atlas_apply": "atlas.form_run", "atlas_start": "atlas.form_run", "atlas_commands": "atlas.find", "atlas_guide": "atlas.find", "atlas_screen": "atlas.chat_picture"}
 THROUGH = {     # a command that only carries what a tool worked out: that tool's form
     "store_harness": "atlas_harness", "add_step": "atlas_import", "store_room": "atlas_room"}
@@ -763,7 +765,7 @@ INSIDE = {"atlas_insert": "insert_design"}      # a tool that is a command with 
 
 def everything():
     """Load all that adds commands, so that none is missed."""
-    from . import code_tests, goals, harness, importers, reuse, rules, trials  # noqa: F401
+    from . import code_tests, goals, harness, importers, release, reuse, rules, trials  # noqa: F401
     from .elec import arrange, board, chips, place, programs, sourcing, spice  # noqa: F401
     from .mech import commands, gears, loads, meshed, room, stack, surroundings, wired  # noqa: F401
     rules.all_rules()
