@@ -30,7 +30,7 @@ from .elec.cells import STEADY, packs
 from .elec.circuit import Circuit
 from .elec.library import fmt, in_words, props_of
 from .expr import ExprError, evaluate
-from .mech import commands, motion, moves  # noqa: F401 (a run changes joints with the commands)
+from .mech import commands, motion, moves, under  # noqa: F401 (a run changes joints with the commands)
 from .mech.model import material_name
 from .mech.room import Blocked, Room
 from .mech.surroundings import surroundings
@@ -165,7 +165,8 @@ def between_words(unit: str, low: float, high: float) -> str:
 
 def unknowns(design, ask: dict) -> list[Unknown]:
     """What differs from run to run in a movement, and between what: what the person said, or what is usual."""
-    data, out = design.data, []
+    other = ask.get("under") or {}
+    data, out = under.put(design.data, {"floor": other.get("floor")}), []
     around, room = surroundings(data), data.get("room")
 
     def add(key, low, high, why, many=False, share=False):
@@ -233,6 +234,9 @@ def unknowns(design, ask: dict) -> list[Unknown]:
             if not sym["type"].startswith("BATTERY"):
                 continue
             pack = cells.get(ref)
+            if ref in other.get("battery", {}):
+                add(f"{ref}.r_internal", .8, 1.6, "it rises with age and cold", share=True)
+                continue
             if pack and pack.kind != STEADY:
                 add(f"{ref}.charge", .4, 1, "it won't always be freshly charged", share=True)
             else:

@@ -9,7 +9,7 @@ from pathlib import Path
 from ..doc import CommandError
 
 FILE = "moves.json"
-PLAIN = {"seconds": None, "show": [], "release": False, "lift": 0, "drive": {}, "push": [], "throw": {}, "damage": True, "drops": 1, "land": "as it is", "free": [], "circuit": True, "inputs": {}}
+PLAIN = {"seconds": None, "show": [], "release": False, "lift": 0, "drive": {}, "push": [], "throw": {}, "damage": True, "drops": 1, "land": "as it is", "free": [], "circuit": True, "inputs": {}, "under": {}}
 OTHER = {"push": "N", "throw": "m/s", "lift": "mm", "time": "s"}
 
 
@@ -44,7 +44,7 @@ def forget(root, name: str):
 def usable(data: dict, move: dict) -> bool:
     """Whether everything it moves is still in the design."""
     ask, a = move["ask"], data["assembly"]
-    return all(j in a["joints"] for j in [*(ask.get("drive") or {}), *(ask.get("free") or [])]) and all(c in a["components"] for c in [*(p.get("on") for p in ask.get("push") or []), *(ask.get("throw") or {})])
+    return all(j in a["joints"] for j in [*(ask.get("drive") or {}), *(ask.get("free") or [])]) and all(c in a["components"] for c in [*(p.get("on") for p in ask.get("push") or []), *(ask.get("throw") or {}), *((ask.get("under") or {}).get("load") or {})])
 
 
 def adjusted(move: dict, values: list[float]) -> dict:

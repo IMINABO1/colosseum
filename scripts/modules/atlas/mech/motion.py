@@ -22,6 +22,7 @@ from ..elec import programs, spice
 from ..elec.circuit import Circuit
 from ..elec.library import fmt, in_words
 from ..elec.live import Stuck
+from . import under as circumstances
 from .coupled import Coupled, wanted
 from .damage import SHAKES, Damage, Hit, Link, Member
 from .engine import CREEPS, FREE, EngineMissing, World
@@ -487,7 +488,7 @@ def _apart(m: Model) -> list[str]:
 
 
 def simulate(data: dict, params: dict, seconds: float | None = None, show=None, release: bool = False, lift: float = 0, drive: dict | None = None, push: list | None = None, throw: dict | None = None,
-             limit: float = spice.PATIENCE, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, circuit: bool = True, inputs: dict | None = None, tell=None, jam: dict | None = None, other: dict | None = None) -> dict:
+             limit: float = spice.PATIENCE, damage: bool = True, drops: int = 1, land: str = "as it is", free: list | None = None, circuit: bool = True, inputs: dict | None = None, tell=None, jam: dict | None = None, other: dict | None = None, under: dict | None = None) -> dict:
     """seconds: how long, or None to go on until everything has settled.
     release: let go of what is grounded, so it stands on the floor. lift: how many mm above the floor or its place it starts, which also lets go.
     drive: what the motors do, {"elbow": [[0, 0], [1, 90]]} in degrees or mm, a formula (see reacts.py), or "loose". A joint with a motor and no plan holds where it is.
@@ -495,6 +496,7 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
     push: [{"on": "lid", "force": [x, y, z] in N, "from": 0, "to": 0.1}]. throw: {"ball": {"speed": [x, y, z] in m/s, "spin": [x, y, z] in rad/s}}.
     jam: joints that seize for a while, {"elbow": [from, to]} in seconds.
     other: what is other than usual this once, as a share of it: {"grip": {"rubber": .9, "floor": .8, "walls": 1.1}, "thing_grip": {"chair": 1.1}, "weight": {"PLA": .8}, "strength": {"PLA": .6}}, by material or thing in the room.
+    under: other circumstances than the design's own, {"floor": "carpet", "battery": {"BT1": 30} in % left, "load": {"base": 300} in grams on top of it, "loose": ["US1.TRIG"]}; see under.py.
     damage: hard hits bend, crack and break parts and work on the screws. limit: after this many seconds of work the hits are no longer looked into, so that it can still come to rest. drops: how many times in a row, keeping the damage.
     free: rigid joints that only park something where it starts, and hold nothing during this run.
     land: "as it is", or on every one of its "faces", "edges", "corners" or "all" 26 in turn, going round again if there are more drops."""
@@ -507,6 +509,8 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
         drops = len(LANDINGS[land])
     if drops > 1 and not lift:
         raise CommandError("give a height to drop it from (lift)")
+    under = circumstances.checked(data, under)
+    data = circumstances.put(data, under)
     m, around = Model(data, params), surroundings(data)
     m.meshes  # noqa: B018  finds the gears that don't meet
     if wrong := {**m.part_errors, **m.joint_errors, **m.mesh_errors}:
@@ -525,7 +529,7 @@ def simulate(data: dict, params: dict, seconds: float | None = None, show=None, 
         raise CommandError("the circuit can only run along with one drop. Set drops to 1, or circuit to false")
     if seconds is None and (powered or any(isinstance(p, dict) for p in drive.values())):
         seconds = 3.0
-    asked.update(circuit=bool(circuit), inputs=inputs or {}, jam=_jams(jam, m.joints), other=other or {})
+    asked.update(circuit=bool(circuit), inputs=inputs or {}, jam=_jams(jam, m.joints), other={**(other or {}), **({"load": under["load"]} if "load" in under else {})}, under=under)
     if powered:
         ckt = Circuit(data)
         powered = ckt, programs.loaded(ckt, without=True)
@@ -606,7 +610,21 @@ def _members(m: Model, data: dict, faces: dict, let_go: bool, celsius: float, dr
         out.append(Member(k, k, c.mesh, s.volume, s.centre, s.inertia, s.points, _hulls(c, driven), material(c.material)[0] * 1000 * other.get("weight", {}).get(_made_of(c), 1.0), _strong(c.material, celsius, other), faces[k],
                           not let_go and bool(data["assembly"]["components"][k].get("ground")), T[:, :3], T[:, 3] / 1000, kept=c.built.__dict__.setdefault("_bricks", {}),
                           solid=data["parts"][c.part].get("library") != "screw"))
+        if k in other.get("load", {}):
+            _burden(out[-1], other["load"][k] / 1000)
     return out
+
+
+def _burden(x: Member, kg: float):
+    """Fix a weight on top of a part, in its middle. It stays the same part, only heavier and with another centre."""
+    here = x.points @ x.R.T + x.p
+    low, high = here.min(0), here.max(0)
+    top = x.R.T @ (np.array([*(low + high)[:2] / 2, high[2]]) - x.p)
+    mass = x.mass + kg
+    centre = (x.centre * x.mass + top * kg) / mass
+    turning = (x.inertia + x.volume * _shift(x.centre - centre)) * x.density + kg * _shift(top - centre)
+    x.density = mass / x.volume
+    x.centre, x.inertia = centre, turning / x.density
 
 
 def _links(m: Model, celsius: float, free=(), other: dict = {}) -> list[Link]:
@@ -1138,6 +1156,7 @@ class Run:
         frames = probe.frames(pick)
         name_pieces(self.shapes, {c["id"] for c in self.cracks if c.get("gone")}, self.m.components)
         over, notes = _story(self, probe)
+        notes = [*circumstances.notes(self.asked["under"]), *notes]
         powered = {}
         if self.circuit:
             more, said, told = self.circuit.story()

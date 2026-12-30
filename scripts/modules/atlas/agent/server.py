@@ -485,7 +485,7 @@ def atlas_simulate(seconds: float, show: list[str] = [], start: str = "off", dri
 @tool
 def atlas_motion(seconds: float | None = None, show: list[str] = [], release: bool = False, lift: float = 0, drive: dict = {}, push: list[dict] = [], throw: dict = {},
                  damage: bool = True, drops: int = 1, land: str = "as it is", free: list[str] = [], name: str = "", controls: list[dict] = [],
-                 circuit: bool = True, inputs: dict = {}) -> list:
+                 circuit: bool = True, inputs: dict = {}, under: dict = {}, like: str = "") -> list:
     """Run the assembly over time as real solids: gravity, friction, bouncing, air or water drag, buoyancy, wind, magnets, joint friction and motors. The person sees it play on the Simulation tab, with the graphs.
     It runs until everything has come to rest, however high the drop; give seconds only to stop it sooner or later.
     Hard hits do real damage, worked out from the stress in every part: they dent, bend, crack and break parts, slip and loosen screws, strip threads and snap screws, also inside where nothing shows. What held says how close it came.
@@ -501,13 +501,24 @@ def atlas_motion(seconds: float | None = None, show: list[str] = [], release: bo
     name: what the thing does here, such as "Raise the bridge". Always give one to a movement the design is made for, once it works: the person gets it on the Simulation tab, to run themselves. Leave it out while you're still trying things.
     controls: up to 5 sliders for it, only what they'd want to try, in their words: [{"label": "How far it opens", "of": ["bend_a", "bend_b"]}, {"label": "How long it takes", "of": "time"}]. of is the joints in drive it turns together, or "time", "push", "throw" or "lift". It starts at what you simulated and stops at the joints' limits; most ends the slider sooner.
     show: up to 8 of a joint "elbow", "x(lid)", "y(lid)", "z(lid)", "speed(lid)", "tilt(lid)" or "spin(lid)", and of a circuit that runs along "I(M1)", "V(BATT)", "charge(BT1)", "told(A1, speed)" and so on; empty picks what moves most.
+    under: other circumstances for this movement only, while the design stays as it is: {"floor": "carpet", "battery": {"BT1": 30} in % left, "load": {"base": 300} in grams on top of it, "loose": ["US1.TRIG"], pins whose wire is off}, any of them. like: a kept movement to start from, all of it but name, show, controls and under. So {"name": "Go on carpet", "like": "Go", "under": {"floor": "carpet"}} is Go on another floor. It needs goals of its own.
     With a scanned room (atlas_room) it runs in there, from where place_in_room puts it, and x(chair), speed(chair) or tilt(chair) shows a thing in it that can be pushed.
     Change what is around it with set_surroundings, grip between materials with set_friction, and one part's friction, bounce, drag or magnet with set_physics. Surfaces grip harder until they slip. Gears have the play they are cut for, a motor's own gearbox only what wire_joint gives it, and batteries run down. Say which values are typical ones."""
     from atlas.draw.display import render_png
     from atlas.draw.scope import draw
     from atlas.mech import motion, moves
+    from atlas.mech import under as circumstances
     d, out = design(), _picture()
     ask = dict(seconds=seconds, show=show, release=release, lift=lift, drive=drive, push=push, throw=throw, damage=damage, drops=drops, land=land, free=free, circuit=circuit, inputs=inputs)
+    if like:
+        if like not in (kept := moves.load(here())):
+            raise CommandError(f"there is no kept movement {like!r}" + (f"; there is {', '.join(kept)}" if kept else ""))
+        if other := [k for k, v in ask.items() if k != "show" and v != moves.PLAIN[k]]:
+            raise CommandError(f"like takes everything from {like}, so leave out {', '.join(other)}")
+        if name == like:
+            raise CommandError(f"give it another name than {like}, or that one is lost")
+        ask = {**moves.PLAIN, **kept[like]["ask"], "show": show}
+    ask["under"] = circumstances.checked(d.data, under or ask.get("under"))
     move = moves.make(d.data, name, controls, ask) if name or controls else None
     with _working(name or "how it moves"):
         result = motion.simulate(d.data, d.params, **ask)
@@ -1136,7 +1147,8 @@ def atlas_drive(do: str = "look", drive: int = 0, movement: str = "", port: str 
     hand adds what the person measured after a drive: went_mm in a straight line from start to end, aside_mm to the left of where it was aimed (right is negative), error_mm for how exact the tape is, touched if it hit anything, battery_v by a multimeter while the motors rest. Give only what they told you they measured, never a value of your own.
     learn has Real versus predicted correct the model with a drive. That drive never counts as a check again. fit=True with start says beforehand that a drive is for that.
     movement: which one, if several have goals. port and gauge_port: the robot's board and the gauge, if they can't be told apart. where: the place and floor, in a few words.
-    A design is proven by five drives on the real robot that all passed, made after its last change. Drives that failed or couldn't be judged are kept and count as what they are; never tell the person that a goal is met on the real robot when it says too close to tell or not measured."""
+    A real robot should also be tried as it will be used and when something is wrong: a sensor's wire off, another floor, a battery that is low, a load. Each is a movement of its own, made with like and under in atlas_motion, with goals of its own, such as that it stops soon when its distance sensor is silent. The drive then has the person do that first and undo it after. require_drives says how many each needs.
+    A design is proven by five drives of each movement with goals (or as many as require_drives says) on the real robot that all passed, made after its last change. Drives that failed or couldn't be judged are kept and count as what they are; never tell the person that a goal is met on the real robot when it says too close to tell or not measured."""
     from atlas.elec import plugged
     if do not in ("look", "start", "hand", "learn"):
         raise CommandError("do is look, start, hand or learn")

@@ -38,9 +38,16 @@ def _source(ckt, ref) -> tuple[float, float] | None:
     return (float(pr["volts"]), float(pr.get("r_internal", 0))) if dev and any(m[0] == "V" for m in dev.model) and "volts" in pr else None
 
 
-def _cut(data: dict, wires: list[tuple[str, str]], n: str):
+STRAY = 5e7     # ohms to ground at a loose end. An open switch leaks a little, which alone would carry a signal on to an input that draws nothing
+
+
+def _cut(data: dict, ckt: Circuit, wires: list[tuple[str, str]], n: str):
     """Put a switch in the way at these ends of wires."""
     c = data["circuit"]
+    if ground := next((p for p in ckt.net_of if (pin := ckt.pin(p)) and pin.type == "ground"), None):
+        for k in (1, 2):
+            c["symbols"][f"{n}S{k}"] = {"type": "R", "at": [0, 0], "rot": 0, "mirror": False, "props": {"ohms": STRAY}}
+            c["wires"] |= {f"{n}S{k}_a": {"from": f"{n}S{k}.1", "to": f"{n}.{k}"}, f"{n}S{k}_b": {"from": f"{n}S{k}.2", "to": ground}}
     inner = {c["wires"][w][end] for w, end in wires}
     c["symbols"][n] = {"type": "SWITCH", "at": [0, 0], "rot": 0, "mirror": False, "props": {"closed": True}}
     for w, end in wires:
@@ -79,7 +86,7 @@ def broken(data: dict, fault: dict, seconds: float, drive: dict | None = None) -
             if not ends:
                 raise CommandError(f"nothing is wired to {pin}")
             words = f"{what} comes loose"
-        _cut(data, ends, n)
+        _cut(data, ckt, ends, n)
         drive[n] = ([[0, "closed"]] if a > 0 else []) + [[a, "open"]] + ([[b, "closed"]] if b is not None else [])
     elif way == "short":
         pair = what if isinstance(what, (list, tuple)) else two(get(c["symbols"], what, "symbol") and what)

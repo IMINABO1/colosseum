@@ -12,6 +12,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 from .. import bench, code_tests, drives, jobs
 from ..agent.providers import python_exe
 from ..doc import CommandError
+from ..mech import under
 from ..elec import plugged, programs
 from . import kits, motion, typed
 from .state import S, redraw, view_of
@@ -382,9 +383,32 @@ def _others(self, context):
     return _others.kept or [("", "None", "")]
 
 
+def _drivable(self, context):
+    left = (_now["drives"] or {}).get("left", {})
+    _drivable.kept = [(m, f"{m}, {k} more needed" if k else m, "") for m, k in sorted(left.items(), key=lambda x: -x[1])]
+    return _drivable.kept or [("-", "None yet", "")]
+
+
+_drivable.kept = []
+
+
+def _say_drive(self, context):
+    """What the dialog says of the chosen movement. It isn't kept on self, because that is only the dialog's values when Blender calls this."""
+    try:
+        plan = drives.ready(S.design, self.movement if self.movement != "-" else "")
+    except CommandError as e:
+        _say_drive.text = [f"{str(e)[:1].upper()}{str(e)[1:]}."]
+        return
+    _say_drive.text = [f"{plan['movement']}: {len(plan['goals'])} goal{'s' * (len(plan['goals']) != 1)} of simulation {plan['run']} will judge it.",
+                 f"The programs of {plan['setup']['robot']} and {plan['setup']['gauge']} replace what is on the two boards, which can't be brought back from here.",
+                 *([f"This one is driven {under.in_words(plan['under'])}. It says when to do that, and when to undo it."] if plan["under"] else []), *plan["beware"],
+                 "It asks you to switch the battery on and starts only when you press Done. Stay within reach of its switch."]
+
+
 class ATLAS_OT_drive_start(Acts, bpy.types.Operator):
     """Have the real robot drive by itself while the second board on it measures, and judge that by the goals of the movement"""
     bl_idname, bl_label = "atlas.drive_start", "Drive the real robot"
+    movement: EnumProperty(name="Movement", items=_drivable, update=_say_drive, options={"SKIP_SAVE"})
     robot: EnumProperty(name="Board that drives", items=_others, options={"SKIP_SAVE"})
     gauge: EnumProperty(name="Board that measures", items=_others, options={"SKIP_SAVE"})
     where: StringProperty(name="Where", description="The place and floor, in a few words")
@@ -396,7 +420,7 @@ class ATLAS_OT_drive_start(Acts, bpy.types.Operator):
                 return None
             if occupied():
                 raise CommandError("the board is still busy")
-            plan = drives.ready(S.design)
+            plan = drives.ready(S.design, self.movement if self.movement != "-" else "")
             if len(_now["plugs"] or []) < 2:
                 raise CommandError("plug in both boards of the robot by USB first")
             return plan
@@ -405,11 +429,9 @@ class ATLAS_OT_drive_start(Acts, bpy.types.Operator):
             return None
 
     def invoke(self, context, event):
-        if (plan := self._plan()) is None:
+        if self._plan() is None:
             return {"CANCELLED"}
-        self.text = [f"{plan['movement']}: {len(plan['goals'])} goal{'s' * (len(plan['goals']) != 1)} of simulation {plan['run']} will judge it.",
-                     f"The programs of {plan['setup']['robot']} and {plan['setup']['gauge']} replace what is on the two boards, which can't be brought back from here.",
-                     "It asks you to switch the battery on and starts only when you press Done. Stay within reach of its switch."]
+        _say_drive(self, context)
         try:
             robot, other = drives.pair(S.design.root, S.data, _now["plugs"])
             self.robot, self.gauge = robot.port, other.port
@@ -420,9 +442,9 @@ class ATLAS_OT_drive_start(Acts, bpy.types.Operator):
     def draw(self, context):
         from .panels import paragraphs
         k = context.preferences.system.ui_scale
-        for text in self.text:
+        for text in _say_drive.text:
             paragraphs(self.layout, context, text, wide=440 * k)
-        for name in ("robot", "gauge", "where", "fit"):
+        for name in (*(["movement"] if len(_drivable.kept) > 1 else []), "robot", "gauge", "where", "fit"):
             self.layout.prop(self, name)
         if self.robot == self.gauge:
             row = self.layout.row()
@@ -711,7 +733,8 @@ def _drives(la, context, wide):
         row = box.row(align=True)
         came = {"passed": "passed", "failed": "failed", "unsure": "not settled", "unusable": "can't be judged"}[x["came"]]
         more = "older design" if x["old"] else "for the model" if x["purpose"] == "fit" else "stand-in" if x["why_not"] else ""
-        row.operator("atlas.drive_look", text=f"{x['n']}: {came}{', ' + more if more else ''}", icon={"passed": "CHECKMARK", "failed": "CANCEL"}.get(x["came"], "QUESTION"), translate=False).drive = x["n"]
+        name = f"{x['movement']}, " if len(got.get("left", {})) > 1 else ""
+        row.operator("atlas.drive_look", text=f"{x['n']}: {name}{came}{', ' + more if more else ''}", icon={"passed": "CHECKMARK", "failed": "CANCEL"}.get(x["came"], "QUESTION"), translate=False).drive = x["n"]
         row.operator("atlas.drive_hand", text="", icon="DRIVER_DISTANCE").drive = x["n"]
         if not x["old"] and x["purpose"] == "check" and x["came"] != "unusable":
             row.operator("atlas.drive_learn", text="", icon="MOD_PHYSICS").drive = x["n"]

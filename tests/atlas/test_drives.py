@@ -22,7 +22,8 @@ from atlas.doc import CommandError, Design
 from atlas.elec import gauge, mcu, plugged, programs
 from atlas.elec.circuit import Circuit
 from atlas.importers import scan
-from atlas.mech import motion, moves, room
+from atlas.mech import motion, moves, room, under
+from atlas.mech.model import Model
 from atlas.rules import check
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "doc" / "closed-loop-robot"))
@@ -77,9 +78,9 @@ def predicted(wanted=GOALS) -> tuple[Design, dict]:
     return d, r
 
 
-def driven(d, r, raw=None, state="done", real=True, purpose="check", hand=None) -> int:
+def driven(d, r, raw=None, state="done", real=True, purpose="check", hand=None, name="") -> int:
     """Keep what the measuring board said in the simulation, as if it had come from a drive."""
-    plan = drives.ready(d)
+    plan = drives.ready(d, name)
     raw = [text for _, text in r["told"]["A2"]] if raw is None else raw
     return drives.keep(d.root, {**plan, "when": time.time(), "purpose": purpose, "where": "", "state": state, "said": "It was stopped.", "hand": hand or {}, "told": [], "real": real}, raw, d.data)
 
@@ -313,9 +314,9 @@ def test_too_few_drives_are_told_and_a_failed_one_stops_a_release():
 class World(threading.Thread):
     """What is between the two boards: motors that follow the robot's pin, wheels with slotted discs, a battery."""
 
-    def __init__(self, robot, meter, speed=(2.0, 2.0), go=True, stuck=False):
+    def __init__(self, robot, meter, speed=(2.0, 2.0), go=True, stuck=False, volts=6.3):
         super().__init__(daemon=True)
-        self.robot, self.meter, self.speed, self.go, self.stuck = robot, meter, speed, go, stuck
+        self.robot, self.meter, self.speed, self.go, self.stuck, self.volts = robot, meter, speed, go, stuck, volts
         self.turned, self.on, self.over = [0.0, 0.0], False, False
         for pin in ("D2", "D3", "D4", "D5"):
             meter.set(pin, False)
@@ -339,7 +340,7 @@ class World(threading.Thread):
                 if a != b:
                     self.meter.set(pin, b)
             was = levels
-            self.meter.knob = {0: (.6 if on else 0) * .1, 1: (5.9 if on else 6.3) * 1500 / 11500}
+            self.meter.knob = {0: (.6 if on else 0) * .1, 1: (self.volts - .4 * on) * 1500 / 11500}
             time.sleep(.001)
 
 
@@ -465,3 +466,135 @@ def test_the_assistant_asks_before_a_drive_and_can_not_make_up_a_result():
         assert "too close to tell" in server.atlas_drive(drive=n)
         assert "stand-in" in server.atlas_drive("hand", drive=n, went_mm=by_tape(d)["went"], aside_mm=by_tape(d)["aside"], touched=False)
         assert drives.verdict(d.root, n)["came"] == "passed" and goals.standing(d)
+
+
+# ---- under other circumstances
+
+UNDER = {"Weak": {"battery": {"BT1": 30}}, "Loaded": {"load": {"gauge": 400}}, "Deaf": {"loose": ["US1.TRIG"]}}
+
+
+@functools.lru_cache(4)
+def harder(name: str) -> bytes:
+    """What a simulation of the same movement gives under other circumstances."""
+    data, _ = pickle.loads(simulated())
+    d = Design.from_data(data)
+    return pickle.dumps(motion.simulate(d.data, d.params, **ASK, under=UNDER[name]))
+
+
+def with_harder(name: str, wanted: dict) -> tuple[Design, dict]:
+    d, _ = predicted()
+    r, ask = pickle.loads(harder(name)), {**ASK, "under": UNDER[name]}
+    moves.keep(d.root, moves.make(d.data, name, [], ask))
+    motion.save(d.root, d.data, r, ask)
+    d.apply([{"do": "add_goal", "id": f"{name}_{k}", "expect": g} for k, g in wanted.items()])
+    return d, r
+
+
+def test_a_movement_under_other_circumstances_leaves_the_design_as_it_is():
+    d, r = with_harder("Weak", {"far": "end('went(base)') > 80"})
+    before = json.dumps(d.data, sort_keys=True)
+    easy, hard = runs.reader(d.root, 1), runs.reader(d.root, 2)
+    assert hard.line("went(base)").y[-1] < .8 * easy.line("went(base)").y[-1] and hard.line("I(RS1)").highest()[0] < easy.line("I(RS1)").highest()[0]
+    assert any("BT1 at 30 %" in x for x in r["notes"]) and json.dumps(d.data, sort_keys=True) == before
+    assert runs.facts(d.root, 2)["name"] == "Weak" and goals.of(d.data)["Weak_far"]["movement"] == "Weak", "it isn't taken for the other movement"
+    assert "BT1.charge" in {u.key for u in trials.unknowns(d, ASK)} and "BT1.charge" not in {u.key for u in trials.unknowns(d, {**ASK, "under": UNDER["Weak"]})}
+
+
+def test_circumstances_that_make_no_sense_are_refused():
+    d, _ = predicted()
+    for given, why in (({"wind": 3}, "under takes"), ({"floor": "lava"}, "lava"), ({"battery": {"R1": 30}}, "isn't a battery"), ({"battery": 30}, "a value for each"), ({"battery": {"BT1": 130}}, "battery BT1"),
+                       ({"load": {"hat": 300}}, "hat"), ({"load": {"base": 0}}, "load base"), ({"loose": "US1.NO"}, "no pin"), ({"loose": ["BT1"]}, "no pin")):
+        refused(why, under.checked, d.data, given)
+    assert under.checked(d.data, {"floor": " Carpet ", "load": {}, "loose": "US1.TRIG"}) == {"floor": "carpet", "loose": ["US1.TRIG"]}
+
+
+def test_a_load_moves_the_middle_of_its_weight_up():
+    d, _ = predicted()
+    m, take = Model.of(d), lambda other: next(x for x in motion._members(Model.of(d), d.data, dict.fromkeys(m.components, 0), True, 20.0, other=other) if x.id == "gauge")
+    a, b = take({}), take({"load": {"gauge": 400}})
+    top = (a.points @ a.R.T + a.p)[:, 2].max()
+    assert abs(b.mass - a.mass - .4) < 1e-9 and abs(b.middle[2] * b.mass - (a.middle[2] * a.mass + .4 * top)) < 1e-9
+    box = lambda x: np.linalg.eigvalsh(x.turning() + x.mass * motion._shift(x.middle))
+    assert (np.linalg.eigvalsh(b.turning()) > 0).all() and (box(b) > box(a) - 1e-12).all()
+
+
+def test_only_what_a_person_can_safely_do_is_asked_for_a_real_drive():
+    d, _ = predicted()
+    s, ask = drives.of(d.data), lambda **k: drives.by_hand_before(d.data, drives.of(d.data), k)
+    for pin, why in (("M1.+", "sensor's wire"), ("A1.D9", "sensor's wire"), ("RS1.2", "sensor's wire"), ("US1.GND", "not its ground"), ("EN1.A", "counts the turns"), ("US1.ECHO", "Take off US1.TRIG instead")):
+        refused(why, ask, loose=[pin])
+    got = ask(loose=["US1.TRIG"], load={"base": 250}, floor="carpet", battery={"BT1": 30})
+    assert "US1.TRIG" in got["off"][0] and "US1.TRIG" in got["after"][0] and "250 g" in got["after"][1] and [w for x in got["start"] for w in ("carpet", "250 g", "V at rest") if w in x] == ["carpet", "250 g", "V at rest"]
+    assert 4.5 < got["volts"] < 5.6 and s == drives.of(d.data)
+
+
+def test_harder_drives_are_needed_as_often_as_the_design_says():
+    d, r = predicted()
+    hard = pickle.loads(harder("Loaded"))
+    moves.keep(d.root, moves.make(d.data, "Loaded", [], {**ASK, "under": UNDER["Loaded"]}))
+    motion.save(d.root, d.data, hard, {**ASK, "under": UNDER["Loaded"]})
+    d.apply({"do": "add_goal", "id": "loaded", "expect": "end('went(base)') > 80"})
+    refused("several movements", drives.ready, d)
+    refused("at least 5", d.apply, {"do": "require_drives", "movement": "Go", "times": 2})
+    refused("no goal is about", d.apply, {"do": "require_drives", "movement": "Fly", "times": 2})
+    d.apply({"do": "require_drives", "movement": "Loaded", "times": 2})
+    for _ in range(drives.NEEDED):
+        driven(d, r, hand=by_tape(d), name="Go")
+    now = drives.standing(d)
+    assert now["state"] == "few" and now["left"] == {"Go": 0, "Loaded": 2} and "with 400 g on gauge" in now["said"], now["said"]
+    for _ in range(2):
+        n = driven(d, hard, name="Loaded")
+    now = drives.standing(d)
+    assert now["state"] == "proven" and "2 of Loaded (with 400 g on gauge)" in now["said"], now["said"]
+    assert "It drove with 400 g on gauge" in " ".join(drives.in_words(drives.verdict(d.root, n)))
+    d.apply({"do": "set_drive", **{k: drives.of(d.data)[k] for k in ("robot", "gauge", "go", "base")}})
+    assert drives.of(d.data)["needs"] == {"Loaded": 2}, "setting the drive up again keeps what is needed"
+    moves.keep(d.root, moves.make(d.data, "Loaded", [], {**ASK, "under": {"load": {"gauge": 900}}}))
+    assert drives.standing(d)["state"] == "few" and drives.standing(d)["left"]["Loaded"] == 2, "drives with another load say nothing about this one"
+    d.apply({"do": "require_drives", "movement": "Loaded", "times": 0})
+    assert drives.standing(d)["state"] == "proven" and "Not driven for real, as you said: Loaded" in drives.standing(d)["said"]
+    refused("no real drive", d.apply, {"do": "require_drives", "movement": "Go", "times": 0})
+    d.apply([{"do": "require_drives", "movement": "Loaded", "times": 2}, {"do": "remove_goal", "id": "loaded"}])
+    assert drives.standing(d)["state"] == "few" and "no goals any more" in drives.standing(d)["said"], "taking the goals away doesn't prove it"
+
+
+def test_a_drive_with_a_weak_battery_counts_only_if_it_was_weak():
+    d, r = with_harder("Weak", {"far": "end('went(base)') > 80"})
+    raw = [text for _, text in r["told"]["A2"]]
+    go = next(i for i, x in enumerate(raw) if x.startswith("E ") and int(x.split()[3], 16) >> mcu.BITS["D4"] & 1)
+    rest = [x for x in raw[:go] if x.startswith("E ")]
+    n = driven(d, r, [raw[0], rest[-1], *raw[go:]], name="Weak")      # it trembles as it is put down, just where a slot begins, and a real drive leaves that out
+    volts = drives.load(d.root, n)["volts"]
+    v = drives.verdict(d.root, n)
+    assert v["came"] == "unsure" and "multimeter" in " ".join(v["notes"]), drives.in_words(v)
+    drives.by_hand(d.root, n, battery=volts * 1.02)
+    assert drives.verdict(d.root, n)["came"] == "passed", drives.in_words(drives.verdict(d.root, n))
+    drives.by_hand(d.root, n, battery=volts * 1.2, battery_error=2)
+    assert drives.verdict(d.root, n)["came"] == "unsure", "a meter that can be off by 2 V shows nothing"
+    drives.by_hand(d.root, n, battery=volts * 1.2, battery_error=.05)
+    v = drives.verdict(d.root, n)
+    assert v["came"] == "unusable" and "simulated with" in v["wrong"]
+    drives._save(d.root, {**drives.load(d.root, n), "goals": [{"id": "Weak_far", "expect": "end('went(base)') > 2000", "predicted": ""}]})
+    assert drives.verdict(d.root, n)["came"] == "failed", "a failed drive can't be talked away with another voltage"
+
+
+def test_a_whole_drive_with_a_wire_off():
+    d, _ = with_harder("Deaf", {"short": "end('went(base)') < 400"})
+    with boards(d) as (a, b, w):
+        j, asked = drive(d, a, b, movement="Deaf")
+        assert not j.get("wrong"), j
+    assert "pull the wire off US1.TRIG" in asked[0] and "US1" not in asked[1] and "put the wire back on US1.TRIG" in asked[2], asked
+    r, v = drives.load(d.root), drives.verdict(d.root)
+    assert r["under"] == {"loose": ["US1.TRIG"]} and v["came"] == "passed", drives.in_words(v)
+
+
+def test_a_battery_that_is_not_weak_is_refused_before_the_start():
+    d, _ = with_harder("Weak", {"far": "end('went(base)') > 80"})
+    with boards(d, volts=6.6) as (a, b, w):
+        j, asked = drive(d, a, b, movement="Weak")
+        assert "Put in a battery BT1 that gives about" in asked[1] and j["wrong"] and "was simulated with" in j["said"] and not w.on and not drives.numbers(d.root), j
+    with boards(d, volts=5.1) as (a, b, w):
+        j, _ = drive(d, a, b, movement="Weak")
+        assert not j.get("wrong") and w.on, j
+    drives.by_hand(d.root, 1, battery=5.1)
+    assert drives.verdict(d.root)["came"] == "passed", drives.in_words(drives.verdict(d.root))

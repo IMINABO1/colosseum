@@ -358,7 +358,8 @@ class Reader:
     @functools.cached_property
     def ckt(self):
         from .elec.circuit import Circuit
-        return Circuit(self.more["data"])
+        from .mech import under
+        return Circuit(under.put(self.more["data"], (self.facts.get("ask") or {}).get("under")))
 
     def hits(self, a: str | None = None, b: str | None = None) -> tuple[float, float, str]:
         """The hardest hit between two things in a movement, in m/s, when it was and what hit what. One thing: whatever hits it. None: whatever hits the room, but not its floor or what the design stands on."""

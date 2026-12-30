@@ -23,7 +23,7 @@ from .elec import gauge, plugged, programs
 from .elec.circuit import Circuit
 from .elec.live import SERIAL
 from .expr import ExprError, evaluate
-from .mech import motion, moves
+from .mech import motion, moves, under, wired
 from .rules import ERROR, Accepted, Finding, digest
 from .runs import Line, say
 
@@ -36,6 +36,8 @@ SIZE = .03              # how much a wheel's turns can mislead: its size under l
 SHUNT = .02             # how far a resistor of the kind that measures current can be off
 TAPE = 5.0              # mm that a tape measure is off by, when nobody says
 GRID = .005
+SPENT = .05             # how far a battery's voltage may be from the one it was simulated with
+GUESS = .2              # how far the gauge alone can be off when it reads that voltage
 SAID = {"passed": "passed", "failed": "FAILED", "close": "too close to tell", "unmeasured": "not measured"}
 UNUSED = "The drive can't be judged: "
 
@@ -67,7 +69,8 @@ def set_drive(d: Design, robot: str, gauge: str, go: str, base: str, stop: str =
     if ckt.net_of[go] not in w.watches.values():
         raise CommandError(f"wire {go} to a digital pin of {gauge}, so that it sees when the motors are switched on")
     files = gauges.program(ckt, gauge)
-    d.data["rules"]["drive"] = {"robot": robot, "gauge": gauge, "go": go, "base": base, "stop": stop, "front": [real(v, "front") for v in front], "wheel_mm": real(wheel_mm, "wheel_mm", least=0), "track_mm": real(track_mm, "track_mm", least=0)}
+    needs = (of(d.data) or {}).get("needs")
+    d.data["rules"]["drive"] = {"robot": robot, "gauge": gauge, "go": go, "base": base, "stop": stop, "front": [real(v, "front") for v in front], "wheel_mm": real(wheel_mm, "wheel_mm", least=0), "track_mm": real(track_mm, "track_mm", least=0), **({"needs": needs} if needs else {})}
     programs.set_code(d, gauge, files)
     missing = [] if len(w.turns) == 2 else ["both wheels' sensors, so how far it went can only be measured by hand"]
     told = gauges.meanings(ckt, w)
@@ -76,11 +79,36 @@ def set_drive(d: Design, robot: str, gauge: str, go: str, base: str, stop: str =
 
 
 @command
+def require_drives(d: Design, movement: str, times: int = NEEDED):
+    """Say how many real drives of a movement must all pass before the design counts as proven on the real robot. Every movement with goals needs five unless you say otherwise.
+    A movement under other circumstances (under in atlas_motion: another floor, a weak battery, a load, a sensor's wire off) can need fewer, but one as the design is needs at least five. 0: this movement isn't driven for real."""
+    s, times = of(d.data), int(real(times, "times", least=0, most=100))
+    if s is None:
+        raise CommandError("real drives aren't set up yet; do that with set_drive")
+    judged = _judged(d.data)
+    if movement not in judged:
+        raise CommandError(f"no goal is about a movement {movement!r}" + (f"; there is {', '.join(judged)}" if judged else ". Simulate it, keep it under a name and add goals to it first"))
+    saved = moves.load(d.root).get(movement) if d.root else None
+    if 0 < times < NEEDED and not (saved and saved["ask"].get("under")):
+        raise CommandError(f"{movement} is driven as the design is, and that takes at least {NEEDED} drives. Only one under other circumstances can need fewer")
+    needs = {**{k: v for k, v in s.get("needs", {}).items() if k in judged}, movement: times}
+    if not any(needs.get(m, NEEDED) for m in judged):
+        raise CommandError("then no real drive would be needed at all. Use remove_drive for that")
+    s["needs"] = needs
+    return f"{movement}: " + (f"{times} real drive{'s' * (times != 1)} must pass" if times else "not driven for real")
+
+
+@command
 def remove_drive(d: Design):
     """Forget how real drives are set up. The program of the gauge stays."""
     if of(d.data) is None:
         raise CommandError("real drives aren't set up")
     del d.data["rules"]["drive"]
+
+
+def _judged(data: dict) -> list[str]:
+    """The movements that have goals."""
+    return list(dict.fromkeys(g["movement"] for g in goals.of(data).values() if g.get("movement")))
 
 
 def renamed(data: dict, ref: str, to: str):
@@ -263,7 +291,7 @@ def reading(root, n: int = 0) -> Reading:
 
 def work_out(design, r: dict, raw: list[str]) -> Reading:
     """What the raw readings of a gauge mean."""
-    s, ckt = r["setup"], Circuit(design.data)
+    s, ckt = r["setup"], Circuit(under.put(design.data, r.get("under")))
     w = gauge.wiring(ckt, s["gauge"])
     seen, out = gauge.read(raw, len(w.volts)), Reading(ckt=ckt, touched=r["hand"].get("touched"))
     out.why["ground"] = w.ground
@@ -530,7 +558,16 @@ def verdict(root, n: int = 0) -> dict:
     rows = [{**g, "state": "unmeasured", "said": ""} if got.wrong else {**g, **dict(zip(("state", "said"), judge(got, g["expect"], r["params"])))} for g in r["goals"]]
     states = {g["state"] for g in rows}
     came = "failed" if r.get("fault") else "unusable" if got.wrong else "failed" if "failed" in states else "passed" if states == {"passed"} else "unsure"
-    return {"n": r["n"], "drive": r, "goals": rows, "wrong": got.wrong, "notes": [*([r["fault"]] if r.get("fault") else []), *got.notes], "came": came, "reading": got}
+    wrong, notes = got.wrong, [*([r["fault"]] if r.get("fault") else []), *got.notes]
+    # Only what speaks for the robot hangs on this. A drive that failed stays failed, whatever is said of its battery afterwards.
+    if came in ("passed", "unsure") and (volts := r.get("volts")):
+        read, off = r["hand"].get("battery"), r["hand"].get("battery_error", .05)
+        if read is None or off > SPENT * volts:
+            came = "unsure"
+            notes.append(f"Measure the battery with a multimeter, to {say(SPENT * volts, 'V')} or better, while the motors rest. This drive counts only if it gives about {say(volts, 'V')}.")
+        elif abs(read - volts) > SPENT * volts + off:
+            came, wrong = "unusable", f"the battery gave {say(read, 'V')}, not the {say(volts, 'V')} that it was simulated with"
+    return {"n": r["n"], "drive": r, "goals": rows, "wrong": wrong, "notes": notes, "came": came, "reading": got}
 
 
 def counts(r: dict) -> str:
@@ -545,28 +582,41 @@ def counts(r: dict) -> str:
 def standing(design) -> dict:
     """Whether the real robot has shown what the design promises. state: none, old, failed, few or proven."""
     root, out = design.root, {"rows": [], "state": "none", "said": "The real robot hasn't driven yet."}
-    now, wants = motion.fingerprint(design.data), {}
+    now, wants, have = motion.fingerprint(design.data), {}, moves.load(root)
     for id, g in goals.of(design.data).items():
         if g.get("movement"):
             wants.setdefault(g["movement"], {})[id] = g["expect"]
+    needs = {**{move: NEEDED for move in wants}, **(of(design.data) or {}).get("needs", {})}
     for n in numbers(root):
         r, v = load(root, n), verdict(root, n)
-        old = r["print"] != now or {g["id"]: g["expect"] for g in r["goals"]} != wants.get(r["movement"])
+        old = r["print"] != now or {g["id"]: g["expect"] for g in r["goals"]} != wants.get(r["movement"]) or _other(r, have)
         out["rows"].append({**{k: v[k] for k in ("n", "came", "wrong")}, **{k: r[k] for k in ("purpose", "when", "movement", "where", "real")}, "old": old, "why_not": counts(r)})
-    if not out["rows"]:
-        return out
     fresh = [x for x in out["rows"] if not x["old"] and not x["why_not"]]
-    good = {move: sum(x["came"] == "passed" for x in fresh if x["movement"] == move) for move in wants}
+    good = {move: sum(x["came"] == "passed" for x in fresh if x["movement"] == move) for move, k in needs.items() if k}
+    out["left"] = {move: max(needs[move] - k, 0) for move, k in good.items() if move in wants and move in have}
     if bad := [x["n"] for x in out["rows"] if missed(x)]:
         return {**out, "state": "failed", "said": f"The real robot failed drive {', '.join(map(str, bad))} of this revision."}
+    if not out["rows"]:
+        return out
     if not fresh:
         old = all(x["old"] for x in out["rows"])
         return {**out, "state": "old" if old else "none", "said": "The design or its goals have changed since the last drives, so they say nothing about this revision." if old else "No drive counts as a check of this revision yet."}
     spoilt = sum(x["came"] == "unusable" for x in fresh)
     also = f" {spoilt} more couldn't be judged." if spoilt else ""
-    if min(good.values()) >= NEEDED:
-        return {**out, "state": "proven", "said": f"The real robot met every goal in {sum(good.values())} drives of this revision that the model had never seen.{also}"}
-    return {**out, "state": "few", "said": "; ".join(f"{move}: {k} good drive{'s' * (k != 1)} of this revision so far" + (f", {NEEDED - k} more to go" if k < NEEDED else "") for move, k in good.items()) + f".{also}"}
+    if skipped := [move for move, k in needs.items() if not k]:
+        also += f" Not driven for real, as you said: {', '.join(skipped)}."
+    called = lambda move: move + (f" ({words})" if (words := under.in_words(have.get(move, {}).get("ask", {}).get("under"))) else "")
+    if not good:
+        return {**out, "state": "none", "said": f"No movement has goals that a real drive is needed for.{also}"}
+    if all(good[move] >= needs[move] for move in good):
+        each = f": {', '.join(f'{k} of {called(move)}' for move, k in good.items())}" if len(good) > 1 else ""
+        return {**out, "state": "proven", "said": f"The real robot met every goal in {sum(good.values())} drives of this revision that the model had never seen{each}.{also}"}
+    return {**out, "state": "few", "said": "; ".join(f"{called(move)}: " + (f"{k} good drive{'s' * (k != 1)} of this revision so far" + (f", {needs[move] - k} more to go" if k < needs[move] else "") if move in wants else "it has no goals any more, so no drive can show it") for move, k in good.items()) + f".{also}"}
+
+
+def _other(r: dict, have: dict) -> bool:
+    """Whether the movement of this name is another one now than the one that was driven."""
+    return bool(r.get("ask") and r["movement"] in have and not moves.same(r["ask"], have[r["movement"]]["ask"]))
 
 
 def missed(x: dict) -> bool:
@@ -577,6 +627,8 @@ def missed(x: dict) -> bool:
 def in_words(v: dict) -> list[str]:
     r = v["drive"]
     about = [f"Drive {v['n']}, {r['movement']}, {time.strftime('%d %b %H:%M', time.localtime(r['when']))}{', ' + r['where'] if r.get('where') else ''}: " + {"unusable": f"{UNUSED}{v['wrong']}", "failed": "FAILED", "passed": "passed", "unsure": "not settled"}[v["came"]] + "."]
+    if words := under.in_words(r.get("under")):
+        about.append(f"It drove {words}. That was made by hand, and nothing measured it" + (" but the battery's voltage." if r.get("volts") else "."))
     if why := counts(r):
         about.append(f"It doesn't count as a check of the design, because {why}.")
     for g in v["goals"] if not v["wrong"] else []:
@@ -606,8 +658,8 @@ def learn(root, design, n: int) -> list[str]:
     r, v = load(root, n), verdict(root, n)
     if v["wrong"]:
         raise CommandError(f"{UNUSED[0].lower()}{UNUSED[1:]}{v['wrong']}")
-    if r["print"] != motion.fingerprint(design.data):
-        raise CommandError(f"the design has changed since drive {n}, so it can't correct this one")
+    if r["print"] != motion.fingerprint(design.data) or _other(r, moves.load(root)):
+        raise CommandError(f"the design or the movement has changed since drive {n}, so it can't correct this one")
     folder = reality.of_movement(root, design, moves.load(root)[r["movement"]]["ask"])
     b, got = r["setup"]["base"], v["reading"]
     use = [q for q in (f"went({b})", f"heading({b})", *(q for q in got.lines if q.startswith("I("))) if q in got.lines]
@@ -637,7 +689,7 @@ def learn(root, design, n: int) -> list[str]:
 def movement(design, name: str = "") -> str:
     """The movement to drive: the one with this name, or the only one with goals."""
     have = moves.load(design.root)
-    judged = [m for m in dict.fromkeys(g.get("movement") for g in goals.of(design.data).values()) if m in have]
+    judged = [m for m in _judged(design.data) if m in have]
     if name:
         if name not in have:
             raise CommandError(f"there is no movement {name!r}" + (f"; there is {', '.join(have)}" if have else ""))
@@ -647,6 +699,42 @@ def movement(design, name: str = "") -> str:
     if len(judged) != 1:
         raise CommandError(f"several movements have goals: {', '.join(judged)}. Say which one" if judged else "a drive is judged by the goals of a movement that has a name. Simulate it, keep it under a name and add goals to it first")
     return judged[0]
+
+
+def by_hand_before(data: dict, s: dict, given: dict) -> dict:
+    """What a person has to do for a drive under these circumstances: while everything is off, at the start and afterwards. Refuses what a person shouldn't do to a real robot, or what would spoil the measuring."""
+    given, ckt = under.checked(data, given), Circuit(data)
+    out = {"off": [], "start": [], "after": [], "volts": 0.0, "beware": []}
+    w, boards = gauge.wiring(ckt, s["gauge"]), (s["robot"], s["gauge"])
+    then = Circuit(under.put(data, given))
+    counters = {ref for j in w.turns for ref in data["assembly"]["joints"][j]["wired"] if ckt.symbols[ref]["type"] == "ENCODER"}
+    others = lambda c, pin: [p for p in c.pins_on(c.net_of[pin]) if p.partition(".")[0] not in boards]
+    for pin in given.get("loose", ()):
+        ref = pin.partition(".")[0]
+        dev, kind = ckt.devices[ref], ckt.pin(pin).type
+        if ref in boards or dev.category != "Sensor" and dev.type not in wired.SENSORS or kind == "ground":
+            raise CommandError(f"a real drive can only have a sensor's wire off, and not its ground, and {pin} isn't one. Pulling others could harm the robot or make it run away")
+        if ref in counters:
+            raise CommandError(f"{s['gauge']} counts the turns of a wheel with {ref}, so without {pin} nothing would be measured")
+        watched = [p for p in w.watches if f"{s['gauge']}.{p}" in ckt.pins_on(ckt.net_of[pin]) and not others(then, f"{s['gauge']}.{p}")]
+        if watched:
+            better = [f"{ref}.{p.name}" for p in dev.pins if p.type == "input" and others(ckt, f"{ref}.{p.name}") != ckt.pins_on(ckt.net_of[f"{ref}.{p.name}"])]
+            raise CommandError(f"without {pin}, {s['gauge']}.{watched[0]} hangs loose and picks up so much noise that readings get lost" + (f". Take off {' or '.join(better)} instead" if better else ""))
+        if kind == "output":
+            out["beware"].append(f"Without {pin} the board's pin hangs loose and can read anything. The simulation takes it as low.")
+        out["off"].append(f"pull the wire off {pin} so that it touches nothing")
+        out["after"].append(f"put the wire back on {pin}")
+    if "floor" in given:
+        out["start"].append(f"use a floor of {given['floor']}")
+    for id, grams in given.get("load", {}).items():
+        out["start"].append(f"fix {grams:g} g in the middle on top of {id} so that it can't slide")
+        out["after"].append(f"take the {grams:g} g off {id}")
+    if len(low := given.get("battery", {})) > 1:
+        raise CommandError("a real drive can have only one battery that is low, because only one is measured")
+    for ref, left in low.items():
+        out["volts"] = under.pack(data, ref, ckt).at(left)[0]
+        out["start"].append(f"put in a battery {ref} that gives about {say(out['volts'], 'V')} at rest")
+    return out
 
 
 def ready(design, name: str = "") -> dict:
@@ -671,6 +759,8 @@ def ready(design, name: str = "") -> dict:
         send += [[float(t), str(text)] for t, text in rows]
     if not send:
         raise CommandError(f"{name} starts by itself. A robot that is plugged in must wait until it is told to go, so have the program of {s['robot']} wait for a letter on its serial port, and send that in the movement's inputs")
+    given = ask.get("under") or {}
+    todo = by_hand_before(data, s, given)
     want = {id: g for id, g in goals.of(data).items() if g.get("movement") == name}
     r = goals.latest(root, next(iter(want.values())))
     if r is None or r["print"] != motion.fingerprint(data):
@@ -684,7 +774,7 @@ def ready(design, name: str = "") -> dict:
     for id, g in want.items():
         ok, said = goals.judge(root, r["run"], g["expect"], design.params)
         rows.append({"id": id, "expect": g["expect"], "predicted": f"{'met' if ok else 'not met' if ok is False else 'unclear'}, {said}"})
-    return {"setup": s, "movement": name, "send": sorted(send), "goals": rows, "run": r["run"], "print": r["print"], "params": dict(design.params), "seconds": float(r["seconds"]), "began": float(began), "from": [first(f"{q}({b})") for q in ("x", "y", "heading")]}
+    return {"setup": s, "movement": name, "ask": ask, "under": given, "todo": {k: todo[k] for k in ("off", "start", "after")}, "beware": todo["beware"], "volts": todo["volts"], "send": sorted(send), "goals": rows, "run": r["run"], "print": r["print"], "params": dict(design.params), "seconds": float(r["seconds"]), "began": float(began), "from": [first(f"{q}({b})") for q in ("x", "y", "heading")]}
 
 
 def pair(root, data: dict, have: list, port: str = "", gauge_port: str = "") -> tuple:
@@ -719,7 +809,7 @@ def take(heart, d: Design, job: dict):
     code = programs.of(d.data)
     r = {**plan, "when": time.time(), "purpose": job.get("purpose", "check"), "where": job.get("where", ""), "state": "broken off", "said": "", "hand": {}, "told": [], "real": heart.plug.vid != "0000" and other.vid != "0000",
          "boards": {k: {"port": p.port, "title": p.title, "vid": p.vid, "serial": p.serial} for k, p in (("robot", heart.plug), ("gauge", other))}, "programs": {}}
-    heart.please("Switch the motors' battery off, and keep the robot's wheels off the floor", "The programs are put on now")
+    heart.please(_and("Switch the motors' battery off", *r["todo"]["off"], "keep the robot's wheels off the floor"), "The programs are put on now")
     for ref, p in ((s["robot"], heart.plug), (s["gauge"], other)):
         r["programs"][ref] = hashlib.sha256(heart._upload(d, ref, code[ref], p).program).hexdigest()
     heart.line = heart.open(d, heart.plug, heart.speed, s["robot"], True)
@@ -741,10 +831,14 @@ def take(heart, d: Design, job: dict):
             n = keep(d.root, r, two.text(), d.data)
             heart.show(drive=n)
     try:
-        heart.please("Switch the motors' battery off", "The drive is over")
+        heart.please(_and("Switch the motors' battery off", *r["todo"]["after"]), "The drive is over")
     except CommandError:
         pass        # the drive is kept, whatever they say
     heart.show(state="ended", said=f"Drive {r['n']} is kept. Now measure with a tape how far it went and how far it stands aside, and give that to it.", wants="")
+
+
+def _and(*things: str) -> str:
+    return ", ".join(things[:-1]) + ", and " + things[-1] if len(things) > 1 else things[0]
 
 
 class _Gauge:
@@ -812,12 +906,15 @@ def _drive(heart, two: _Gauge, plan: dict, r: dict, ckt: Circuit):
     if two.seen(len(w.volts)).level(go_pin)[-1:].any():
         raise CommandError(f"{s['go']} is high although nobody told the robot to go, so its motors would start as soon as the battery is on")
     where = f" {r['where']}" if r["where"] else ""
-    heart.please(f"Put the robot at its start{where}, clear its way, stay within reach of its switch, and switch the battery on. Done starts it", "Waiting for you to put it at its start", two.hear)
+    extra = f"{_and(*r['todo']['start'])}. " if r["todo"]["start"] else ""
+    heart.please(f"{extra[:1].upper()}{extra[1:]}Put the robot at its start{where}, clear its way, stay within reach of its switch, and switch the battery on. Done starts it", "Waiting for you to put it at its start", two.hear)
     mark = len(two.raw)
     _listen(two, REST)
     before = two.seen(len(w.volts))
     if before.level(go_pin)[-1:].any():
         raise CommandError(f"{s['go']} is high although nobody told the robot to go")
+    if r["volts"]:
+        _low_enough(before, plan, w, ckt)
     if (lost := heart.falls):
         raise CommandError(f"the robot's board {lost[0][1].replace('{}', 'the start')}")
     heart.note("Told to go")
@@ -857,6 +954,17 @@ def _drive(heart, two: _Gauge, plan: dict, r: dict, ckt: Circuit):
         _, pc, own = min(two.pairs)
         r["robot_zero"] = float(got.edges(go_pin)[0][0]) - own + pc
     r["state"] = "done"
+
+
+def _low_enough(seen, plan: dict, w, ckt: Circuit):
+    """Refuse a battery that is clearly another than the one that was simulated, if the gauge is wired to it. The multimeter has the last word."""
+    ref = next(iter(plan["under"]["battery"]))
+    nets = {ckt.net_of[f"{ref}.{p.name}"] for p in ckt.devices[ref].pins} - {w.ground}
+    for i, (q, by) in enumerate(gauge.meanings(ckt, w).values()):
+        if q[2:-1] in nets and q.startswith("V(") and len(seen.t):
+            read = float(np.mean(seen.mean[:, i])) * gauge.REF / gauge.STEPS * by
+            if abs(read - plan["volts"]) > GUESS * plan["volts"]:
+                raise CommandError(f"{ref} gives about {say(read, 'V')}, and {plan['movement']} was simulated with {say(plan['volts'], 'V')}. Put in one that is as low as that")
 
 
 def _listen(two: _Gauge, seconds: float):
