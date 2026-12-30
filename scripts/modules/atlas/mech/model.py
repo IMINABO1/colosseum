@@ -5,6 +5,7 @@ import fnmatch
 import itertools
 import json
 import math
+import re
 import time
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
@@ -120,10 +121,12 @@ class Joint:
 
 def part_built(data: dict, params: dict, name: str) -> Built:
     spec = data["parts"][name]
-    key = json.dumps([spec, params, data["pcb"] if spec.get("library") == "pcb" else None,
-                      {r: [s["type"], s.get("props")] for r, s in data["circuit"]["symbols"].items()} if spec.get("library") == "pcb" else None,
-                      [f.get("solid") in data.get("solids", {}) for f in spec.get("features", []) if f.get("type") == "step"]],
-                     sort_keys=True, default=str)
+    made = json.dumps([spec, data["pcb"] if spec.get("library") == "pcb" else None,
+                       {r: [s["type"], s.get("props")] for r, s in data["circuit"]["symbols"].items()} if spec.get("library") == "pcb" else None,
+                       [hash(data.get("solids", {}).get(f.get("solid"))) for f in spec.get("features", []) if f.get("type") == "step"]],
+                      sort_keys=True, default=str, ensure_ascii=False)
+    words = set(re.findall(r"\w+", re.sub(r"\\.", " ", made))) if params else ()
+    key = made + json.dumps({k: v for k, v in params.items() if k in words}, sort_keys=True, default=str)     # another dimension changes nothing here
     if key not in _cache:
         try:
             if spec.get("library") == "pcb":
@@ -272,9 +275,13 @@ class Model:
                     self.mesh_errors[j.id] = str(e)
         return out
 
+    @cached_property
+    def _geared(self) -> bool:
+        return any(j.data.get("geared") for j in self.joints.values())
+
     def spread(self, values: dict[str, float]) -> dict[str, float]:
         """These joint values, with those that gears bring along."""
-        if not any(j.data.get("geared") for j in self.joints.values()):
+        if not self._geared:
             return values
         out, going = dict(values), True
         while going:
@@ -311,12 +318,15 @@ class Model:
     def moved_by(self, j: Joint, alone=False) -> list[str]:
         """Everything that was placed by way of this joint, and of those that gears tie to it."""
         movers = {k for k in ({j.id} if alone else self.spread({j.id: j.value})) if self.joints[k].type in ("revolute", "planar", "slider", "cylindrical")}
-        ways = self._ways
-        return [k for k, c in self.components.items() if c.placed and not movers.isdisjoint(ways[k])]
+        carried = self._carried
+        if movers == {j.id}:
+            return [k for k in carried.get(j.id, ()) if self.components[k].placed]
+        on = {k for x in movers for k in carried.get(x, ())}
+        return [k for k, c in self.components.items() if k in on and c.placed]
 
     @property
-    def _ways(self) -> dict[str, frozenset]:
-        """The joints between the ground and each component."""
+    def _carried(self) -> dict[str, list[str]]:
+        """The components whose way to the ground goes through each joint."""
         via = {k: c.via for k, c in self.components.items()}
         if (kept := self.__dict__.get("_kept_ways")) and kept[0] == via:
             return kept[1]
@@ -330,20 +340,26 @@ class Model:
             for c in reversed(chain):
                 out[c] = out.get(k, frozenset()) | ({via[c]} if via[c] in self.joints else set())
                 k = c
-        self.__dict__["_kept_ways"] = via, out
-        return out
+        carried: dict = {}
+        for k in via:
+            for x in out[k]:
+                carried.setdefault(x, []).append(k)
+        self.__dict__["_kept_ways"] = via, carried
+        return carried
 
     def motion(self, j: Joint, carried: list[str]):
         """A function from a joint value to the 3×4 matrix that takes what it carries from where it is now to there, and the axis."""
         carries_a = j.ends[0][0] in carried
         comp, con = j.ends[1 if carries_a else 0]
         axis = self.components[comp].world(con)
-        back, turn, side = axis.inverse(), j.type == "revolute", -1 if carries_a and j.data.get("flush") else 1
+        turn, side = j.type == "revolute", -1 if carries_a and j.data.get("flush") else 1
+        there, back = _mat(axis), np.vstack([_mat(axis.inverse()), [0, 0, 0, 1]])
 
         def at(v: float) -> np.ndarray:
             step = side * (v - j.value)
-            return _mat(axis * (Rot(0, 0, step) if turn else Pos(0, 0, step)) * back)
-        return at, _mat(axis)
+            c, s = (math.cos(math.radians(step)), math.sin(math.radians(step))) if turn else (1.0, 0.0)
+            return there @ np.array([[c, -s, 0, 0], [s, c, 0, 0], [0, 0, 1, 0 if turn else step], [0, 0, 0, 1]]) @ back
+        return at, there
 
     def touching(self, tol: float) -> dict[str, set[str]]:
         items = [c for c in self.components.values() if c.placed]
@@ -544,9 +560,16 @@ class Model:
     def removal_order(self) -> list[tuple]:
         """How the assembly comes apart: (part, way), or (parts that only leave together, way) and then how those come apart. Anything left can't be assembled."""
         from .apart import Apart
-        way = Apart(self)
-        self.stuck, self.turned = way.stuck, way.turned
-        return way.steps
+
+        def work():
+            way = Apart(self)
+            return way.steps, way.stuck, way.turned
+        asm = self.data["assembly"]["components"]
+        lie = [(c.id, c.serial, c.via, bool(asm[c.id].get("ground")), _mat(c.loc).round(6).tolist()) for c in self.components.values() if c.placed]
+        tied = [(j.id, j.type, j.ends, j.value, j.data, j.id in self.meshes) for j in self.joints.values()]
+        steps, stuck, turned = known(("apart", json.dumps([lie, tied], sort_keys=True, default=str)), work)
+        self.stuck, self.turned = list(stuck), dict(turned)
+        return list(steps)
 
     def exploded(self, order=None) -> dict[str, np.ndarray]:
         """Offset for each component at full explosion, following the way it comes apart."""

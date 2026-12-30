@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "modules"))
 from atlas.doc import EMPTY, Design  # noqa: E402
-from atlas.mech import commands  # noqa: E402,F401
+from atlas.mech import apart, commands  # noqa: E402,F401
 from atlas.mech.model import Model  # noqa: E402
 from atlas.rules import check  # noqa: E402
 
@@ -196,6 +196,57 @@ def test_a_joined_hook_moves_without_what_it_holds():
         assert Model.of(d).locked == {"spin": ["arm"]}
         hits = [x for x in check(d, ["mech"]).findings if x.rule == "M05"]
         assert [set(x.where["parts"]) for x in sorted(hits, key=lambda x: x.measured)] == [{"arm", "catch"}, {"arm", "lid"}], [x.message for x in hits]
+
+
+def test_what_is_known_about_the_other_parts_still_holds_once_a_hook_moved():
+    d = hook([-180, 180])
+    way = apart.Apart(Model.of(d))
+    assert way.turned and way.swung, "nothing moved, so this shows nothing"
+    for (i, along, moves), _ in list(way._lines.items()):
+        if moves == way.moves[i]:
+            patched = way._in_line(i, along)
+            del way._lines[i, along, moves]
+            anew = way._in_line(i, along)
+            assert [x[0] for x in patched] == [x[0] for x in anew] and all(abs(p - q) < 1e-9 for x, y in zip(patched, anew) for p, q in zip(x[1:], y[1:]))
+    for (i, r, along, *moves), met in way._met.items():
+        if moves == [way.moves[i], way.moves[r]]:
+            (_, start, end), = [x for x in way._in_line(i, along) if x[0] == r]
+            assert way._look_meet(i, r, along, start, end) == met
+
+
+def test_a_dimension_only_changes_the_parts_that_use_it():
+    d = make({"do": "set_param", "name": "wall", "value": 2}, {"do": "set_param", "name": "deep", "value": "=wall*3"}, block("a", f("b", "box", size=[10, 10, "=1 +\twall"])), block("b", f("b", "box", size=[10, 10, "=deep"])), block("c", f("b", "box", size=[10, 10, 4])),
+             {"do": "add_component", "part": "a", "ground": True}, {"do": "add_component", "part": "b"}, {"do": "add_component", "part": "c"})
+    was = Model.of(d)
+    d._one({"do": "set_param", "name": "wall", "value": 3}, 0)
+    now = Model.of(d)
+    assert [round(now.components[k].shape.bounding_box().size.Z, 3) for k in "abc"] == [4, 9, 4]
+    assert [now.components[k].built is was.components[k].built for k in "abc"] == [False, False, True]
+
+
+def test_how_it_comes_apart_is_worked_out_again_only_when_the_assembly_changed():
+    d, real, ran = box_design(), apart.Apart, []
+    apart.Apart = lambda m: ran.append(1) or real(m)
+    try:
+        def order():
+            before = len(ran)
+            m = Model.of(d)
+            steps = m.removal_order()
+            fresh = real(Model.of(d))
+            assert (steps, m.stuck, m.turned) == (fresh.steps, fresh.stuck, fresh.turned)
+            steps.clear()
+            return len(ran) - before
+        order()
+        assert order() == 0
+        d._one({"do": "set_param", "name": "unrelated", "value": 3}, 0)
+        assert order() == 0
+        joint = next(k for k, j in d.data["assembly"]["joints"].items() if j["type"] != "fastener")
+        d.data["assembly"]["joints"][joint]["offset"] = 1
+        assert order() == 1, "a part lies elsewhere"
+        d.data["parts"][next(iter(d.data["parts"]))]["features"][0]["size"][2] += 1
+        assert order() == 1, "a part has another shape"
+    finally:
+        apart.Apart = real
 
 
 def test_accepting_one_hit_does_not_hide_the_other():

@@ -35,11 +35,15 @@ class Apart:
         self.turned: dict[str, float] = {}      # the joints that had to move, and to where
         self.steps: list = []                   # (part, way), or (parts that leave together, way) and then how those come apart
         self.stuck: list[str] = []
+        self.moves = [0] * len(items)           # how often each part was moved, so that what was found out about the others still counts
+        self.swung: list[list[int]] = []        # the parts that moved, each time
         self._blocked: dict = {}
         self._bound: dict = {}                  # parts that have to leave with this one, while they are all there
         self._lines: dict = {}
         self._leads: dict = {}
         self._outlines: dict = {}
+        self._met: dict = {}
+        self._carried: dict = {}
         self.take(set(self.names))
 
     def take(self, left: set[str]):
@@ -56,14 +60,16 @@ class Apart:
             if len(left) == 1 or k in self.ground and any(o not in self.ground for o in left) or any(s in left for s in self.held.get(k, ())):
                 continue
             for way in self._ways(k):
-                if self._blocked.get((k, way)) in left:
+                here = k, way, self.moves[self.row[k]]
+                if (was := self._blocked.get(here)) and was[0] in left and was[1] == self.moves[self.row[was[0]]]:
                     continue
-                self._blocked[k, way] = hit = next(self._hits(k, way, left), None)
+                hit = next(self._hits(k, way, left), None)
                 if hit is None:
                     self.steps.append((k, way))
                     left.discard(k)
                     any_out = True
                     break
+                self._blocked[here] = hit, self.moves[self.row[hit]]
         return any_out
 
     def _together(self, left, most, limit) -> bool:
@@ -87,7 +93,8 @@ class Apart:
 
     def _with(self, k, way, left, fewer) -> set[str] | None:
         """This part and everything it pushes ahead of it, if that is fewer than so many and nothing grounded."""
-        if (tied := self._bound.get((k, way))) and tied <= left and (len(tied) >= fewer or tied & self.ground):
+        tied, then = self._bound.get((k, way), (None, 0))
+        if tied and tied <= left and (len(tied) >= fewer or tied & self.ground) and then == self._moved(tied):
             return None
         out, todo = {k}, [k]
         while todo:
@@ -98,15 +105,19 @@ class Apart:
                     continue
                 out.add(b)
                 if b in self.ground or len(out) >= fewer:
-                    self._bound[k, way] = out
+                    self._bound[k, way] = out, self._moved(out)
                     return None
                 todo.append(b)
         return out
 
+    def _moved(self, parts) -> int:
+        return sum(self.moves[self.row[k]] for k in parts)
+
     def _ways(self, k) -> list[tuple]:
-        if k not in self._leads:
-            self._leads[k] = self._look_ways(k)
-        return self._leads[k]
+        here = k, self.moves[self.row[k]]
+        if here not in self._leads:
+            self._leads[here] = self._look_ways(k)
+        return self._leads[here]
 
     def _look_ways(self, k) -> list[tuple]:
         c = self.m.components[k]
@@ -131,7 +142,14 @@ class Apart:
 
     def _in_line(self, i, way) -> list[tuple]:
         """The parts whose box its own box goes through on the way out, and from where to where."""
-        if (i, way) not in self._lines:
+        here = i, way, self.moves[i]
+        if here in self._lines:
+            line, seen = self._lines[here]
+            if seen < len(self.swung):
+                rows = set().union(*self.swung[seen:])
+                line = sorted([x for x in line if x[0] not in rows] + [x for r in rows if (x := self._crosses(i, r, way))], key=lambda x: (x[1], x[0]))
+                self._lines[here] = line, len(self.swung)
+        else:
             a, b, d = self.boxes[i], self.boxes, np.array(way)
             flat = np.abs(d) < 1e-9
             with np.errstate(divide="ignore", invalid="ignore"):
@@ -141,24 +159,44 @@ class Apart:
             on = (end > start) & ~(flat & ((a[:3] >= b[:, 3:]) | (b[:, :3] >= a[3:]))).any(1)
             on[i] = False
             rows = np.flatnonzero(on)
-            self._lines[i, way] = [(int(r), float(start[r]), float(end[r])) for r in rows[np.argsort(start[rows], kind="stable")]]
-        return self._lines[i, way]
+            line = [(int(r), float(start[r]), float(end[r])) for r in rows[np.argsort(start[rows], kind="stable")]]
+            self._lines[here] = line, len(self.swung)
+        return line
+
+    def _crosses(self, i, r, way) -> tuple | None:
+        """The same for one other part."""
+        a, b, start, end = self.boxes[i].tolist(), self.boxes[r].tolist(), 0.0, math.inf
+        for n, d in enumerate(way):
+            if abs(d) < 1e-9:
+                if a[n] >= b[n + 3] or b[n] >= a[n + 3]:
+                    return None
+            else:
+                near, far = (b[n] - a[n + 3]) / d, (b[n + 3] - a[n]) / d
+                start, end = max(start, min(near, far)), min(end, max(near, far))
+        return (r, start, end) if end > start else None
 
     def _meet(self, i, r, way, start, end) -> bool:
         """Whether one part runs into another, going this way until it is past it."""
+        here = i, r, way, self.moves[i], self.moves[r]
+        if here not in self._met:
+            self._met[here] = self._look_meet(i, r, way, start, end)
+        return self._met[here]
+
+    def _look_meet(self, i, r, way, start, end) -> bool:
         me, its, d = self.parts[i], self.parts[r], np.array(way)
         key = "leaves", me.serial, its.serial, seen_from(self.at[i], self.at[r], 3), (np.round(self.at[i][:, :3].T @ d, 3) + 0.0).tobytes()
         return known(key, lambda: (self._outline(i, way) ^ self._outline(r, way)).area() >= 5e-4 and self._runs_into(i, r, d, start, end))
 
     def _outline(self, r, way):
         """A part's outline as seen along a direction, laid out the same way for every part. What doesn't overlap there never meets."""
-        if (r, way) not in self._outlines:
+        here = r, way, self.moves[r]
+        if here not in self._outlines:
             built, at = self.parts[r].built, self.at[r]
             own = tuple((np.round(at[:, :3].T @ way, 9) + 0.0).tolist())
             flat = _once(built, f"outline {own}", lambda: self.parts[r].mesh.transform(np.column_stack([_across(own), np.zeros(3)])).project())
             to = _across(way)[:2]
-            self._outlines[r, way] = flat.transform(np.column_stack([to @ at[:, :3] @ _across(own)[:2].T, to @ at[:, 3]]))
-        return self._outlines[r, way]
+            self._outlines[here] = flat.transform(np.column_stack([to @ at[:, :3] @ _across(own)[:2].T, to @ at[:, 3]]))
+        return self._outlines[here]
 
     def _runs_into(self, i, r, d, start, end) -> bool:
         mesh, other = self.mesh[i], self.mesh[r]
@@ -175,7 +213,12 @@ class Apart:
     def _let_go(self, left) -> bool:
         """Moves the hooks that are joined to what they hold as far away as they go. If there are none, everything else that is on a hinge or a slide."""
         joints = [j for j in self.m.joints.values() if j.type in TURNS and j.id not in self.turned]
-        return self._swing([(j, self.m.locked[j.id]) for j in joints if j.id in self.m.locked], left) or self._swing([(j, self.m.moved_by(j)) for j in joints if j.id not in self.m.locked], left)
+        return self._swing([(j, self.m.locked[j.id]) for j in joints if j.id in self.m.locked], left) or self._swing([(j, self._on(j)) for j in joints if j.id not in self.m.locked], left)
+
+    def _on(self, j) -> list[str]:
+        if j.id not in self._carried:
+            self._carried[j.id] = self.m.moved_by(j)
+        return self._carried[j.id]
 
     def _swing(self, joints, left) -> bool:
         any_moved = False
@@ -193,8 +236,8 @@ class Apart:
                 self.at[r] = np.column_stack([T[:, :3] @ self.at[r][:, :3], T[:, :3] @ self.at[r][:, 3] + T[:, 3]])
                 self.mesh[r] = self.mesh[r].transform(T)
                 self.boxes[r] = self.mesh[r].bounding_box()
-            for kept in (self._blocked, self._bound, self._lines, self._leads, self._outlines):
-                kept.clear()
+                self.moves[r] += 1
+            self.swung.append(rows)
             any_moved = True
         return any_moved
 

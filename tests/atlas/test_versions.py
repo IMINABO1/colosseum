@@ -125,6 +125,17 @@ def test_a_damaged_store_never_stops_a_change():
     assert "damaged" in d.unkept and Design(d.root).params["wall"] == 2
 
 
+def test_two_changes_in_the_same_instant_are_both_kept():
+    d = fresh()
+    d.apply({"do": "set_param", "name": "none", "value": 0})
+    other = Design(d.root)
+    then = d.path.stat().st_mtime_ns
+    d.apply({"do": "set_param", "name": "one", "value": 1})
+    os.utime(d.path, ns=(then, then))
+    other.apply({"do": "set_param", "name": "two", "value": 2})
+    assert Design(d.root).data["params"] == {"none": 0, "one": 1, "two": 2}
+
+
 def test_two_at_once():
     root = fresh().root
     size(Design(root), 0)
