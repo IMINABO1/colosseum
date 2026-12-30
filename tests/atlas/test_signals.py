@@ -1,7 +1,6 @@
 """Fast signals on a board. The expected ohms come from Hammerstad and Jensen's formula for a track over a plane and from the exact answer for a thin one between two; the lengths are added up by hand."""
 import math
 
-from scipy.special import ellipk
 from test_layers import refused
 from test_solve import build, sym, wire
 
@@ -10,6 +9,7 @@ from atlas.elec.board import Board
 from atlas.elec.circuit import Circuit
 from atlas.elec.signals import Lines, impedance, width_of
 from atlas.rules import check
+from scipy.special import ellipk  # after atlas, which knows where scipy is
 
 PLANE = [{"net": "GND", "layer": "in1"}]
 
