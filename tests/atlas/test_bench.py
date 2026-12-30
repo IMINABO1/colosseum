@@ -450,6 +450,20 @@ def test_the_assistant_only_asks_and_a_no_leaves_the_board_alone():
         assert bench.now(s.root)["state"] == "ended" and bench.record(s.root) is None and bytes(s.flash[:len(old)]) == old
 
 
+def test_an_answer_arrives_while_the_window_still_reads_the_question():
+    with tempfile.TemporaryDirectory() as t:
+        def person():
+            a = until(lambda: bench.asking(t))
+            with open(bench._folder(t) / "ask.json", encoding="utf-8"):
+                bench.answer(t, a["at"], "no", "They said no.")
+                time.sleep(.25)
+        them = threading.Thread(target=person)
+        them.start()
+        assert bench.ask(t, "upload")["said"] == "They said no."
+        them.join()
+        assert bench.asking(t) is None
+
+
 def test_the_assistant_hears_what_came_of_a_yes():
     with board(lamp()) as s, assistant(s.root, "done", "The program of A1 is on the board and running.") as (tool, asked):
         assert tool("upload") == "The program of A1 is on the board and running." and len(asked) == 1

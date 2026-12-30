@@ -735,7 +735,12 @@ def ask(root, do: str, wait: float = HANDS, **what) -> dict:
                 raise CommandError("they haven't answered. Say what you would like to do with the board, and let them do it from the Real board panel")
             time.sleep(.1)
     finally:
-        f.unlink(missing_ok=True)
+        for _ in range(20):
+            try:
+                f.unlink(missing_ok=True)
+                break
+            except PermissionError:     # Windows refuses while the window is reading it
+                time.sleep(.02)
 
 
 def asking(root) -> dict | None:
