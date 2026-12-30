@@ -55,6 +55,7 @@ ASSERT_CALLS = {"V": "elec", "I": "elec", "P": "elec", "mass": "mech", "gap": "m
 
 
 def all_rules() -> dict[str, Rule]:
+    from . import importers  # noqa: F401
     from .elec import board_rules, chips, rules  # noqa: F401
     from .mech import loads, rules as _m  # noqa: F401
     from . import harness  # noqa: F401
@@ -206,6 +207,7 @@ class Accepted:
 
 
 def check(design, domains: Iterable[str] | None = None, ctx: Context | None = None) -> Report:
+    from . import importers as _i  # noqa: F401
     from .elec import rules as _e  # noqa: F401
     from .elec import board_rules as _b  # noqa: F401
     from .elec import chips as _c  # noqa: F401

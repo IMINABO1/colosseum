@@ -52,7 +52,7 @@ def rom_file() -> Path | None:
 def rom() -> bytes:
     """The start-up code as it lies in the chip: 448 KB from 0x40000000. The last 64 KB of it are also at 0x3FF90000."""
     if (path := rom_file()) is None:
-        raise CommandError("the ESP32's own start-up code isn't on this computer, so its programs can't be run. Download esp-rom-elfs from github.com/espressif/esp-rom-elfs/releases, and put esp32_rev300_rom.elf in atlas_deps/esp-rom-elfs.")
+        raise CommandError("the ESP32's own start-up code isn't on this computer, so its programs can't be run. setup_atlas.bat gets it, or put esp32_rev300_rom.elf in atlas_deps/esp-rom-elfs.")
     elf, out = path.read_bytes(), bytearray(0x70000)
 
     def put(at: int, body: bytes):

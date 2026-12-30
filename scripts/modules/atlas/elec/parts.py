@@ -241,6 +241,9 @@ def _digital(type_, title, ins, outs, number, footprint, art=None, pins=None):
         model=[("LOAD", "VCC", "GND", "$amps", "$v_min", "$v_max", "$v_abs_max"), ("LOGIC", "VCC", "GND", list(ins), list(outs), name)], footprint=footprint)
 
 
+NOBODY_SELLS = {"DFF": "D flip-flop", "JKFF": "JK flip-flop", "SRLATCH": "SR latch"}
+
+
 def _digital_chips():
     from .logic import OPS, chip
     for type_, (title, order) in _CHIPS.items():
@@ -259,7 +262,7 @@ def _digital_chips():
         pins += [Pin("Y", "4", "output", 3, 0, "R", 3 - end, False), Pin("VCC", "5", "power_in", 0, 3, "U", 1.5 if not one else 2.4, False), Pin("GND", "3", "ground", 0, -3, "D", 1.5 if not one else 2.4, False)]
         title = {"not": "Inverter", "buf": "Buffer"}.get(op, f"{op.upper()} gate")
         _digital(f"GATE_{op.upper()}", title, chip(op).ins, ["Y"], {}, "SOT-23-5", art, pins)
-    for type_, title in (("DFF", "D flip-flop"), ("JKFF", "JK flip-flop"), ("SRLATCH", "SR latch")):
+    for type_, title in NOBODY_SELLS.items():
         n = chip(type_.lower())
         _digital(type_, title, n.ins, n.outs, {x: str(i + 1) for i, x in enumerate([*n.ins, "GND", *n.outs, "VCC"])}, "SOIC-8")
 

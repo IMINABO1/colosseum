@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from ..doc import EMPTY, CommandError
-from .kicad import GROUND, _pin_name, arc_points, described, description, kid, kids, nums
+from .kicad import GROUND, Lost, _pin_name, arc_points, described, description, kid, kids, nums
 from .kicad_sheets import Placed, Schematic, Sheet, _numbers, is_power, lib_pins, on_line
 
 GRID = 12700        # one Atlas square is 1.27 mm of a KiCad sheet
@@ -393,13 +393,13 @@ class Drawn:
             out.append(f"KiCad doesn't say everything about {_few(sorted(typical))}, so Atlas filled the gaps with typical values. The Checks tab lists them.")
         for text, n in self.guessed.items():
             out.append(f"The file doesn't give {text.format(n, s='' if n == 1 else 's')}; Atlas assumed the value in brackets.")
-        for names, text in ((self.unread, "Atlas couldn't read the value of {}, so it can't simulate them."),
-                            ([f"{k} (was {v})" for k, v in sch.renamed.items()], "Some parts had no number of their own and got one: {}."),
-                            (self.unfitted, "KiCad marks {} as not fitted. Atlas has no such mark, so they are in the design."),
-                            (sch.missing, "These sheets weren't found and are left out: {}."),
-                            (sch.unread, "These symbols aren't in the file and are left out: {}.")):
+        for kind, names, text in (("values", self.unread, "Atlas couldn't read the value of {}, so it can't simulate them."),
+                                  ("", [f"{k} (was {v})" for k, v in sch.renamed.items()], "Some parts had no number of their own and got one: {}."),
+                                  ("not-fitted", self.unfitted, "KiCad marks {} as not fitted. Atlas has no such mark, so they are in the design."),
+                                  ("sheets", sch.missing, "These sheets weren't found and are left out: {}."),
+                                  ("symbols", sch.unread, "These symbols aren't in the file and are left out: {}.")):
             if names:
-                out.append(text.format(_few(names)))
+                out.append(Lost(kind, text.format(_few(names))) if kind else text.format(_few(names)))
         return out
 
 

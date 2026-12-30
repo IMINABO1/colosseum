@@ -185,6 +185,15 @@ def find_footprint(path: Path, name: str, pins: set[str]) -> Path | None:
     return None
 
 
+class Lost(str):
+    """A note about something of the original that the design doesn't have. kind: a word for what it is."""
+
+    def __new__(cls, kind: str, text: str):
+        out = super().__new__(cls, text)
+        out.kind = kind
+        return out
+
+
 def footprint(path: Path) -> tuple[dict, list[str]]:
     root = _open(path)
     if root[0] not in ("footprint", "module"):

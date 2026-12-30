@@ -138,7 +138,7 @@ class Item:
     @property
     def tags(self) -> list[str]:
         """Short facts to show beside the part: its package, then its ratings. Each finds more like it when searched for."""
-        if self.id.startswith("net:"):
+        if self.id.startswith(("net:", "board:", "more:")):
             return []
         ratings = [f"{m[1]}{m[2] or ''}{m[3]}" for m in RATING.finditer(self.about)]
         return [t for t in dict.fromkeys([self.package, *ratings]) if t and t.lower() in self.text][:7]

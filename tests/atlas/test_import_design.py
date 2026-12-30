@@ -8,7 +8,7 @@ from test_import import files
 
 import atlas.elec.arrange  # noqa: F401
 import atlas.elec.board  # noqa: F401
-from atlas import importers
+from atlas import importers, release
 from atlas.doc import CommandError, Design
 from atlas.elec.circuit import Circuit
 from atlas.importers.kicad_design import _value
@@ -162,6 +162,53 @@ def test_what_a_board_cannot_hold_is_left_off_and_said():
     assert data["pcb"]["placement"]["R1"]["side"] == "bottom" and "layers" not in data["pcb"]
     for says in ("multiple of 90", "slot", "8 copper layers"):
         assert any(says in n for n in notes), (says, notes)
+
+
+CUT_OUT = "".join(f'(gr_line (start {a} {b}) (end {c} {d}) (layer "Edge.Cuts"))' for a, b, c, d in ((104, 114, 108, 114), (108, 114, 108, 118), (108, 118, 104, 118), (104, 118, 104, 114)))
+BLIND = '(via blind (at 125 115) (size 0.6) (drill 0.3) (layers "F.Cu" "In1.Cu") (net 3))'
+KEEP_OUT = '(zone (net 0) (net_name "") (layer "F.Cu") (keepout (tracks not_allowed)) (polygon (pts (xy 130 112) (xy 138 112) (xy 138 118))))'
+ANTENNA = '(gr_line (start 132 116) (end 136 116) (width 0.3) (layer "F.Cu"))'
+
+
+def test_what_an_import_lost_is_open_until_somebody_accepts_it():
+    with files(p__kicad_sch=TRIO, p__kicad_pcb=board(*PLACED, CUT_OUT, BLIND, KEEP_OUT, ANTENNA, layers=4)) as f, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+        d = Design(Path(home))
+        d.apply({"do": "import_design", "file": str(f / "p.kicad_pcb")})
+        lost = lambda: {x.where["items"][0]: x for x in check(d).findings if x.rule == "P17"}
+        assert set(lost()) == {"cut-outs", "vias", "keep-outs", "copper-drawings"} and all(x.severity == "warning" and "p.kicad_pcb" in x.fix for x in lost().values()), lost()
+        d.apply({"do": "autoroute"})
+        d.apply({"do": "dismiss_import_notes"})
+        assert d.data["imported"]["notes"] == [] and len(lost()) == 4, "hiding the notes hides no loss"
+        rows = lambda: {r["id"].partition(":")[2]: r["state"] for r in release.review(d)["rows"] if r["id"].startswith("P17")}
+        assert set(rows().values()) == {"unmeasured"} and not release.review(d)["ready"]
+        d.apply([{"do": "waive", "finding": x.key, "reason": "drawn again by hand"} for x in lost().values()])
+        assert set(rows().values()) == {"waived"} and release.review(d)["ready"], release.in_words(release.review(d))
+
+
+def test_a_plain_import_loses_nothing():
+    with files(p__kicad_sch=TRIO, p__kicad_pcb=board(*PLACED)) as f, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+        d = Design(Path(home))
+        d.apply({"do": "import_design", "file": str(f / "p.kicad_pcb")})
+        assert d.data["imported"]["lost"] == [] and not {x.rule for x in check(d).findings} & {"E24", "P17"}
+        d.data["imported"] = {"from": "p.kicad_pcb", "notes": ["said by an older Atlas"]}
+        assert [x.title for x in check(d).findings if x.rule == "P17"] == ["Import from before"]
+        d.apply({"do": "dismiss_import_notes"})
+        assert [x.title for x in check(d).findings if x.rule == "P17"] == ["Import from before"]
+
+
+def test_rules_that_kicad_keeps_for_some_nets_are_a_loss():
+    one = {"name": "Default", "clearance": .2, "track_width": .25}
+    for classes, own, lost in (([one], "", False), ([one, {**one, "name": "Same"}], "(version 1)", False), ([one, {**one, "name": "Mains", "clearance": 3}], "", True), ([one], '(version 1) (rule "far" (constraint clearance (min 3mm)))', True)):
+        with files(p__kicad_sch=TRIO, p__kicad_pcb=board(*PLACED), p__kicad_pro=json.dumps({"net_settings": {"classes": classes}}), p__kicad_dru=own) as f:
+            notes = importers.whole(f / "p.kicad_pcb")[1]
+            assert ("rules" in {getattr(n, "kind", "") for n in notes}) == lost, (classes, own, notes)
+
+
+def test_what_the_circuit_lost_is_told_apart_from_the_board():
+    with files(p__kicad_sch=page(child("Gone", "gone.kicad_sch", "s1"), part("R", "R1", 0, 0, "1k"))) as f, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+        d = Design(Path(home))
+        d.apply({"do": "import_design", "file": str(f / "p.kicad_sch")})
+        assert ["sheets"] in [x.where["items"] for x in check(d).findings if x.rule == "E24"] and "P17" not in {x.rule for x in check(d).findings}
 
 
 def importers_whole(pcb):

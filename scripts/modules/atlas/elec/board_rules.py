@@ -10,6 +10,7 @@ from ..rules import WARNING, digest, found, rule
 from .board import LAYERS, _boxes, distance, meeting, width_for
 from .copper_current import track_amps
 from .library import fmt
+from .parts import NOBODY_SELLS
 from .place import ROOM, belongs
 from . import sourcing  # noqa: F401
 
@@ -137,6 +138,21 @@ def loose_pour(ctx):
     for z in ctx.board.pcb.get("pours", []) if ctx.board.exists else ():
         if z["net"] not in ctx.ckt.nets:
             yield found(f"The {z['layer']} pour is on {z['net']}, and the circuit has no net with that name.", f"Name a net {z['net']}, or pour a net that exists.", items=[z["net"]])
+
+
+@rule("P18", "Package is only a stand-in", "board", WARNING)
+def made_up_package(ctx):
+    """Atlas made up the package and pin numbers of this part, because nobody sells it or its real package isn't known. A release waits until it is replaced or accepted."""
+    b = ctx.board
+    if not b.exists:
+        return
+    for ref in b.placement:
+        dev = ctx.ckt.devices.get(ref)
+        if dev is None or dev.type not in NOBODY_SELLS and "chip" not in ctx.data["circuit"]["devices"].get(dev.type, {}):
+            continue
+        package = b.footprint_name(ref)
+        yield found(f"{ref} is {dev.title}, which has no real package here: Atlas made up the {package} and which pin is on which leg.",
+                    "Put the real part in its place, with its pins from the datasheet. If something with exactly these legs goes there, accept this and say what.", bound=digest([package, sorted((p.name, p.num) for p in dev.pins)]), symbols=[ref])
 
 
 @rule("P07", "Left off the board", "board", WARNING)

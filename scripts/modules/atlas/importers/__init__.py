@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..doc import CommandError, Design, command
 from ..elec.library import in_words
+from ..rules import WARNING, digest, found, rule
 from . import kicad, kicad_design, shelf
 
 READERS = {".kicad_sym": kicad, ".kicad_symdir": kicad, ".kicad_sch": kicad}
@@ -79,14 +80,43 @@ def import_design(d: Design, file: str, board: bool = True):
         from ..mech.commands import add_bought_part, add_component
         add_bought_part(d, "board", "pcb", title=f"{data['name']} board")
         add_component(d, "board", id="board", ground=True)
-    d.data["imported"] = {"from": Path(file).name, "notes": notes}
+    d.data["imported"] = {"from": Path(file).name, "notes": [str(n) for n in notes], "lost": [[n.kind, str(n)] for n in notes if isinstance(n, kicad.Lost)]}
     return notes
 
 
 @command
 def dismiss_import_notes(d: Design):
-    """Forget what an import said about itself, once the person has read it."""
-    d.data.pop("imported", None)
+    """Hide what an import said about itself, once the person has read it. What was left out stays a finding until it is accepted."""
+    if came := d.data.get("imported"):
+        came["notes"] = []
+        if not came.get("lost", True):
+            del d.data["imported"]
+
+
+SCHEMATIC = ("values", "not-fitted", "sheets", "symbols")       # the other kinds of loss are the board's
+
+
+def _left_out(ctx, circuit: bool):
+    came = ctx.data.get("imported") or {}
+    for kind, text in came.get("lost", ()):
+        if (kind in SCHEMATIC) == circuit:
+            yield found(text, f"Compare it with {came['from']}. Put it right here, then accept this and say how, or accept why it doesn't matter.", items=[kind], bound=digest(text))
+
+
+@rule("E24", "Left out of the circuit's import", "elec", WARNING)
+def lost_circuit(ctx):
+    """Something of the original circuit isn't in the design, and no other rule can know. A release waits until somebody accepts it."""
+    yield from _left_out(ctx, True)
+
+
+@rule("P17", "Left out of the board's import", "board", WARNING)
+def lost_board(ctx):
+    """Something of the original board isn't in the design, and no other rule can know. A release waits until somebody accepts it."""
+    if not ctx.board.exists:
+        return
+    yield from _left_out(ctx, False)
+    if (came := ctx.data.get("imported")) and "lost" not in came:
+        yield found(f"This board was imported from {came['from']} before Atlas kept apart what an import leaves out, so something may be missing.", "Compare it with the original and accept this, or import it again.", title="Import from before", items=["import"])
 
 
 def _there(file) -> tuple[Path, str]:

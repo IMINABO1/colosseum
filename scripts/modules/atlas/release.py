@@ -29,6 +29,7 @@ FOLDER, ABOUT, SHEET, DECISIONS = "releases", "release.json", "release.md", "dec
 PASS, WAIVED, FAIL, STALE, UNMEASURED, BLOCKED = "pass", "waived", "fail", "stale", "unmeasured", "blocked"
 WORDS = {PASS: "holds", WAIVED: "accepted", FAIL: "FAILS", STALE: "OUT OF DATE", UNMEASURED: "NOT CHECKED", BLOCKED: "CAN'T BE CHECKED"}
 GOOD = (PASS, WAIVED)
+UNSEEN = ("E16", "E24", "P17", "P18")       # warnings about what no other rule can know, so a release waits for them
 NEEDS = {"approvals": 1, "independent": False, "bench": False, "accepted_days": 0}
 AREAS = {"elec": "circuit", "board": "board", "mech": "parts and assembly", "chip": "chips", "code": "programs"}
 MADE_OF = {"goal": {"met": PASS, "missed": FAIL, "old": STALE, "unrun": UNMEASURED, "unclear": BLOCKED}, "code_test": {"passed": PASS, "failed": FAIL, "old": STALE, "unrun": UNMEASURED, "wrong": BLOCKED},
@@ -144,7 +145,7 @@ def review(design: Design) -> dict:
     for f in report.findings:
         if f.rule in ("goal", "code_test", "assert") or f.rule == "L01" and f.title != "Load case in doubt":
             continue
-        unseen = f.rule == "E16"
+        unseen = f.rule in UNSEEN
         if f.severity == WARNING and not unseen:
             warnings.append({"id": f.key, "what": f.title, "said": f.message, **({"accepted": _acceptance(data, f)} if f.waived else {})})
             continue

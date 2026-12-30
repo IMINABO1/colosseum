@@ -58,7 +58,7 @@ def _yosys(source: str, top: str) -> tuple[dict, str, str]:
     from ..agent.providers import python_exe
     home = tool()
     if home is None:
-        raise CommandError("Yosys isn't installed, and it is what reads Verilog. Install atlas_deps/yosys-requirements.txt into atlas_deps/yosys with pip's --target.")
+        raise CommandError("Yosys isn't installed, and it is what reads Verilog. setup_atlas.bat gets it.")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "chip.v").write_text(source, encoding="utf-8")

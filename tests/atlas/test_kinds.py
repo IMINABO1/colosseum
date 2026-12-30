@@ -1,5 +1,6 @@
 """The other kinds of board: an ESP32-DevKitC gets its program from Espressif's real uploader, a Nano with either of its bootloaders, and Atlas says what it can and can't do with each."""
 import os
+import re
 import sys
 import tempfile
 import time
@@ -245,6 +246,12 @@ def tools():
                 if v:
                     os.environ[k] = v
             programs._data.cache_clear()
+
+
+def test_every_question_uses_an_icon_that_blender_allows_there():
+    allowed = {"NONE", "WARNING", "QUESTION", "ERROR", "INFO"}      # with any other one, invoke_confirm fails and nobody is asked
+    used = {(f.name, icon) for f in (Path(kits.__file__).parents[1] / "ui").glob("*.py") for icon in re.findall(r"invoke_confirm\([^\n]*\bicon=\"(\w+)\"", f.read_text(encoding="utf-8"))}
+    assert ("kits.py", "QUESTION") in used and {icon for _, icon in used} <= allowed, used
 
 
 def test_installing_shows_how_far_it_is_and_asks_for_the_version_that_was_tried():

@@ -243,7 +243,7 @@ def compiler() -> Path | None:
     """arduino-cli, which also comes with the Arduino IDE."""
     inside = "Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe"
     spots = [os.environ.get("ATLAS_ARDUINO_CLI"), shutil.which("arduino-cli"), *(Path(p) / inside for p in (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs", os.environ.get("ProgramFiles", "")) if str(p)),
-             "/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli"]
+             "/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli", *(p / "atlas_deps" / "arduino-cli" / "arduino-cli.exe" for p in Path(__file__).resolve().parents)]
     return next((Path(p) for p in spots if p and Path(p).is_file()), None)
 
 

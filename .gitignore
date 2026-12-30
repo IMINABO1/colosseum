@@ -94,5 +94,7 @@ blendcache_*
 /atlas_deps/ngspice/
 /atlas_deps/yosys/
 /atlas_deps/esp-rom-elfs/
+/atlas_deps/arduino-cli/
+/atlas_deps/.*/
 /build/
 /build_tools_venv/

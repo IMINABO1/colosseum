@@ -82,9 +82,9 @@ def found() -> dict[str, dict]:
     for name, file in (("chip model", mcu.FILE), ("physics", engine.FILE)):
         path = _native(file)
         out[name] = {"version": _of(path)[:12], "sha256": _of(path)} if path else {"version": ""}
-    data = programs._data()
-    for kind in ("avr", "esp32"):
-        out[f"{kind} compiler"] = {"version": ", ".join(sorted(f.name for f in data.glob(f"packages/*/hardware/{kind}/*"))) if data else ""}
+    here = [*data.glob("packages/*/hardware/*/*")] if (data := programs._data()) else []
+    for kind in sorted({"avr", "esp32", *(f.parent.name for f in here)}):
+        out[f"{kind} compiler"] = {"version": ", ".join(sorted(f.name for f in here if f.parent.name == kind))}
     rom = esp.rom_file()
     out["ESP32 start-up code"] = {"version": _of(rom)[:12], "sha256": _of(rom)} if rom else {"version": ""}
     return out
