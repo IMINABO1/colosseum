@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from .doc import CommandError
+from .doc import CommandError, stamp as written
 
 HIDDEN, SCREEN, LOOK, LOOKED, HELD = "hidden.json", "screen.json", "look.json", "looked.json", "held.json"
 VIEWS = ("model", "schematic", "wiring", "board")
@@ -34,9 +34,8 @@ def _write(root, name, value):
     raise CommandError(f"{f.name} is locked by another program")
 
 
-def stamp(root, name=HIDDEN) -> int:
-    f = Path(root) / ".atlas" / name
-    return f.stat().st_mtime_ns if f.exists() else 0
+def stamp(root, name=HIDDEN):
+    return written(Path(root) / ".atlas" / name)
 
 
 def hidden(root, data) -> list[str]:

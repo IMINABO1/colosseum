@@ -116,6 +116,15 @@ def get(table: dict, key: str, what: str):
     return table[key]
 
 
+def stamp(path: Path):
+    """Changes each time the file is written. Its time alone can stay the same when two programs write right after each other."""
+    try:
+        s = path.stat()
+    except FileNotFoundError:
+        return 0
+    return s.st_mtime_ns, s.st_ino
+
+
 @contextmanager
 def locked(lock: Path, timeout=10.0):
     """Keep other programs out of a file while it is read, changed and written."""
@@ -163,7 +172,7 @@ class Design:
         return d
 
     def reload(self) -> bool:
-        m = self.path.stat().st_mtime_ns if self.path.exists() else 0
+        m = stamp(self.path)
         if m == self.mtime:
             return False
         self.data = _filled(json.loads(self.path.read_text(encoding="utf-8")))
@@ -188,7 +197,7 @@ class Design:
                 time.sleep(0.02)
         else:
             raise CommandError(f"{self.path.name} is locked by another program")
-        self.mtime = self.path.stat().st_mtime_ns
+        self.mtime = stamp(self.path)
 
     def apply(self, commands: list[dict] | dict, author: str = "you", note: str = "") -> list:
         """Run commands in order. If any fails, nothing changes, not even for someone still holding the old data."""
