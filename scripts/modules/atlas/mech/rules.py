@@ -48,7 +48,7 @@ def floating(ctx):
 
 def _across_a_gap(ctx, m):
     """Joints whose two parts neither touch nor stand on something that touches both."""
-    touching = {}
+    pile: dict = {}         # for each tolerance, the parts that touch each other directly or through others
     for j in m.joints.values():
         if j.type == "fastener":
             continue
@@ -56,14 +56,15 @@ def _across_a_gap(ctx, m):
         if a == b or not (m.components[a].placed and m.components[b].placed):
             continue
         tol = ctx.limit("M02", "touch_mm" if j.type == "rigid" else "clearance_mm")
-        if tol not in touching:
-            touching[tol] = m.touching(tol)
-        seen, todo = {a}, [a]
-        while todo:
-            for o in touching[tol][todo.pop()] - seen:
-                seen.add(o)
-                todo.append(o)
-        if b not in seen:
+        if tol not in pile:
+            touching, pile[tol] = m.touching(tol), {}
+            for k in touching:
+                todo = [k] if k not in pile[tol] else []
+                while todo:
+                    if (o := todo.pop()) not in pile[tol]:
+                        pile[tol][o] = k
+                        todo += touching[o]
+        if pile[tol][a] != pile[tol][b]:
             gap = m.components[a].shape.distance_to(m.components[b].shape)
             yield found(f"{j.id} holds {b} {gap:.1f} mm away from {a} with nothing in between.", "Close the gap, or put a spacer, standoff or bearing there.",
                         title="Joined across empty space", measured=round(gap, 2), limit=tol, unit="mm", joints=[j.id], parts=[a, b])
@@ -549,7 +550,8 @@ def torque(ctx):
         lim = j.data.get("limits") or [j.value, j.value + 360]
         mass = sum(m.components[k].mass for k in load) / 1000
         com = sum(_centre(m.components[k]) * m.components[k].mass / 1000 for k in load) / mass
-        worst = max(abs(float(np.cross((place(float(v)) @ np.append(com, 1) - o) / 1000, [0, 0, -gravity * mass]) @ z)) for v in np.linspace(lim[0], lim[1], 73))
+        off = [place(float(v)) @ np.append(com, 1) - o for v in np.linspace(lim[0], lim[1], 73)]
+        worst = max(abs(float(p[1] * z[0] - p[0] * z[1])) for p in off) / 1000 * gravity * mass
         need = worst * ctx.limit("M10", "margin")
         if have < need:
             yield found(f"{j.id} has to hold {worst:.3g} N·m against gravity and its motor gives {have:g} N·m, so it sags or stalls.",
@@ -558,7 +560,7 @@ def torque(ctx):
 
 
 def _centre(c) -> np.ndarray:
-    return _mat(c.loc) @ np.append(np.array(tuple(c.built.solid.center())), 1)
+    return _mat(c.loc) @ np.append(np.array(_once(c.built, "centre", lambda: tuple(c.built.solid.center()))), 1)
 
 
 @rule("M11", "Screw overloaded", "mech", margin=2.0)
