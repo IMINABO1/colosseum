@@ -1,0 +1,230 @@
+"""Gets everything Atlas needs beside itself, always in the same versions, and tries each tool once. setup_atlas.bat starts it with Blender's own Python.
+
+    setup_atlas.bat              say what is missing, ask, and get it
+    setup_atlas.bat --look       only say what is missing; ends with 1 if something is
+    setup_atlas.bat --yes        don't ask
+
+Whatever doesn't have the hash that is written down here is thrown away. A new version takes the place of the old one only once it is complete."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from dataclasses import dataclass, field
+from importlib import metadata
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SPARE = 2e9             # bytes that have to stay free
+AVR = "1.8.8"
+
+
+class Failed(Exception):
+    pass
+
+
+def sha(f: Path) -> str:
+    with open(f, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def size(n: float) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def call(args, **k) -> str:
+    p = subprocess.run([str(a) for a in args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", **k)
+    if p.returncode:
+        raise Failed("\n".join(p.stdout.strip().splitlines()[-6:]) or f"{Path(args[0]).name} ended with {p.returncode}")
+    return p.stdout
+
+
+def put(new: Path, to: Path):
+    """The new folder in the place of the old one, which comes back if that doesn't work."""
+    old = to.with_name(f".old-{to.name}")
+    shutil.rmtree(old, ignore_errors=True)
+    try:
+        if to.exists():
+            to.rename(old)
+    except OSError:
+        raise Failed(f"{to} is in use. Close Colosseum and try again") from None
+    try:
+        new.rename(to)
+    except OSError as e:
+        if old.exists():
+            old.rename(to)
+        raise Failed(f"{to} couldn't be made: {e}") from None
+    shutil.rmtree(old, ignore_errors=True)
+
+
+@dataclass
+class Packages:
+    """Python packages, each with its version and hash in a .lock file."""
+    name: str
+    folder: str
+    down: float
+    disk: float
+    source: str = "pypi.org"
+    pip: list = field(default_factory=list)
+    base: Path = HERE
+
+    def wanted(self) -> dict[str, str]:
+        text = (self.base / f"{self.folder}.lock").read_text(encoding="utf-8")
+        return {n.lower().replace("_", "-"): v for n, v in re.findall(r"^([\w.\-]+)==(\S+)", text, re.M)}
+
+    def missing(self) -> str:
+        have = {(d.metadata["Name"] or "").lower().replace("_", "-"): d.version for d in metadata.distributions(path=[str(self.base / self.folder)])}
+        if not have:
+            return "not here"
+        wrong = [f"{n} {have.get(n, 'is missing')}{f' instead of {v}' if n in have else ''}" for n, v in self.wanted().items() if have.get(n) != v]
+        return f"{', '.join(wrong[:3])}{f' and {len(wrong) - 3} more' if len(wrong) > 3 else ''}" if wrong else ""
+
+    def get(self):
+        with tempfile.TemporaryDirectory(dir=self.base, prefix=".new-", ignore_cleanup_errors=True) as t:
+            new = Path(t, self.folder)
+            call([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--no-deps", "--only-binary", ":all:", "--require-hashes", "--target", new, "-r", self.base / f"{self.folder}.lock", *self.pip])
+            put(new, self.base / self.folder)
+
+
+@dataclass
+class Archive:
+    """One packed file from its maker. proof: a file in it and that file's own hash, which also shows later whether it is still the right one."""
+    name: str
+    folder: str
+    down: float
+    disk: float
+    url: str
+    proof: tuple[str, str]
+    top: str = ""           # the folder in the archive that holds it all
+    base: Path = HERE
+
+    @property
+    def source(self) -> str:
+        return self.url.split("/")[2]
+
+    def missing(self) -> str:
+        f = self.base / self.folder / self.proof[0]
+        return "not here" if not f.is_file() else "" if sha(f) == self.proof[1] else "another version is here"
+
+    def get(self):
+        with tempfile.TemporaryDirectory(dir=self.base, prefix=".new-", ignore_cleanup_errors=True) as t:
+            packed, new = Path(t, "packed"), Path(t, "open")
+            new.mkdir()
+            try:
+                with urllib.request.urlopen(urllib.request.Request(self.url, headers={"User-Agent": "atlas-setup"}), timeout=60) as r, open(packed, "wb") as f:
+                    shutil.copyfileobj(r, f)
+            except OSError as e:
+                raise Failed(f"it couldn't be downloaded from {self.source}: {e}") from None
+            # Windows brings this one, which also opens .7z.
+            call([Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/tar.exe"), "-xf", packed, "-C", new])
+            new = new / self.top
+            f = new / self.proof[0]
+            if not f.is_file() or sha(f) != self.proof[1]:
+                raise Failed(f"what came from {self.source} isn't the file that was expected, so it was thrown away")
+            put(new, self.base / self.folder)
+
+
+@dataclass
+class ArduinoTools(Archive):
+    """arduino-cli, unless the Arduino IDE is there, which has one of its own."""
+
+    def missing(self) -> str:
+        from atlas.elec import programs
+        found = programs.compiler()
+        return super().missing() if found is None or self.base in found.parents else ""
+
+
+@dataclass
+class ArduinoBoards:
+    """The compiler for the Uno and the Nano, which the Arduino tools keep in their own folder."""
+    name: str = "Arduino AVR Boards"
+    down: float = 73e6
+    disk: float = 350e6
+    source: str = "arduino.cc"
+
+    def missing(self) -> str:
+        from atlas.elec import kits
+        return "" if kits.here(kits.KITS["arduino:avr"]) else "not here"
+
+    def get(self):
+        from atlas.elec import programs
+        cli = programs.compiler()
+        call([cli, "core", "update-index", "--no-color"])
+        call([cli, "core", "install", f"arduino:avr@{AVR}", "--skip-post-install", "--no-color"])
+        programs._data.cache_clear()
+
+
+ALL = [Packages("Python packages", "site", 384e6, 854e6),
+       Packages("Yosys and nextpnr, for chips", "yosys", 131e6, 765e6),
+       Archive("ngspice, for circuits", "ngspice", 14e6, 28e6, "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_64.7z",
+               ("bin/ngspice_con.exe", "22d5cae2bd32b2e39157a8d27bf457122f68285b72a9ebefdf41551b628233ab"), "Spice64"),
+       Archive("Start-up code of the ESP32", "esp-rom-elfs", 5e6, 8e6, "https://github.com/espressif/esp-rom-elfs/releases/download/20260528/esp-rom-elfs-20260528.tar.gz",
+               ("esp32_rev300_rom.elf", "920b70635440517866aab2230964a570d2cf2b676658d93c52fbac108c1cca31")),
+       ArduinoTools("Arduino tools", "arduino-cli", 20e6, 50e6, "https://github.com/arduino/arduino-cli/releases/download/v1.6.0/arduino-cli_1.6.0_Windows_64bit.zip",
+                    ("arduino-cli.exe", "27f339b14675ba8d2431082dfb57ff9ef402fff9a276eac461b56c56e49de68d")),
+       ArduinoBoards()]
+
+
+def built(root: Path) -> list[str]:
+    """What Atlas itself still lacks. This script can't make that."""
+    return [f"{name} ({f})" for name, f in (("the app", "build/bin/blender.exe"), ("the chip model", "build/lib/atlas_mcu.dll"), ("the physics", "build/lib/atlas_physics.dll")) if not (root / f).is_file()]
+
+
+def run(todo: list, yes: bool, look: bool, ask=input) -> int:
+    """Get what is missing. 0 if everything is here in the end."""
+    left = [(x, why) for x in todo if (why := x.missing())]
+    for x in todo:
+        why = next((w for y, w in left if y is x), "")
+        print(f"{'get ' if why else 'ok  '} {x.name}" + (f": {why}. {size(x.down)} from {x.source}, {size(x.disk)} on the disk" if why else ""), flush=True)
+    if not left or look:
+        return int(bool(left))
+    need, free = sum(x.disk for x, _ in left), shutil.disk_usage(HERE).free
+    if free < need + SPARE:
+        print(f"This needs about {size(need)}, and {size(SPARE)} has to stay free, but only {size(free)} is free. Make room first.")
+        return 1
+    if not yes and ask(f"Download {size(sum(x.down for x, _ in left))} and use {size(need)} of the {size(free)} that are free? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Nothing was changed.")
+        return 1
+    bad = 0
+    for x, _ in left:
+        print(f"     {x.name}…", flush=True)
+        try:
+            x.get()
+            if why := x.missing():
+                raise Failed(f"it was put there, but {why}")
+        except Failed as e:
+            bad = 1
+            print(f"FAIL {x.name}: {e}", flush=True)
+    return bad
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Gets what Atlas needs beside itself, in fixed versions.")
+    p.add_argument("--look", action="store_true", help="only say what is missing")
+    p.add_argument("--yes", action="store_true", help="don't ask")
+    a = p.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if sys.platform != "win32" or sys.version_info[:2] != (3, 13):
+        print("This is for Windows and the Python 3.13 that comes with Blender 5.2. Start it with setup_atlas.bat.")
+        return 1
+    root = HERE.parent
+    sys.path.insert(0, str(root / "scripts" / "modules"))
+    if lacks := built(root):
+        print(f"FAIL Atlas isn't built here yet: {', '.join(lacks)}. See Setting up in ATLAS.md.")
+    bad = run(ALL, a.yes, a.look)
+    if bad or lacks:
+        return 1
+    env = {**os.environ, "PYTHONPATH": str(root / "scripts" / "modules"), "PYTHONIOENCODING": "utf-8"}
+    print("Trying each tool once:", flush=True)
+    return subprocess.run([sys.executable, "-m", "atlas.toolchain"], env=env, stdin=subprocess.DEVNULL).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -28,7 +28,7 @@ def tool(which: str) -> outside.Tool:
     package, start = CODE[which]
     home = verilog.tool()
     if home is None or not (home / package).is_dir():
-        raise CommandError(f"{package.replace('_', '-')} isn't installed. Install atlas_deps/yosys-requirements.txt into atlas_deps/yosys with pip's --target")
+        raise CommandError(f"{package.replace('_', '-')} isn't installed. setup_atlas.bat gets it")
     version = next((m[1] for f in home.glob(f"{package}-*.dist-info") if (m := re.match(rf"{package}-(.+)\.dist-info", f.name))), "")
     return outside.Tool({"yosys": "Yosys", "ice40": "nextpnr-ice40", "ecp5": "nextpnr-ecp5"}.get(which, which), [python_exe(), "-c", f"import sys, {package} as p; sys.exit(p.{start}(sys.argv[1:]))"],
                         env={"PYTHONPATH": str(home), "YOWASP_CACHE_DIR": str(home / "cache"), "PYTHONIOENCODING": "utf-8"}, version=version, at=package)
