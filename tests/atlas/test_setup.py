@@ -88,15 +88,27 @@ def test_an_archive_is_only_taken_with_the_right_file_in_it():
         inside = base / "make" / "Top" / "bin"
         inside.mkdir(parents=True)
         (inside / "tool.exe").write_bytes(b"the real one")
+        (base / "make" / "Top" / "examples").mkdir()
+        (base / "make" / "Top" / "examples" / "one.txt").write_bytes(b"not wanted")
         subprocess.run([Path("C:/Windows/System32/tar.exe"), "--format", "7zip", "-cf", str(base / "shop" / "a.7z"), "-C", str(base / "make"), "Top"], check=True)
-        x = lambda want: setup.Archive("Tool", "tool", 1e3, 1e3, (base / "shop" / "a.7z").as_uri(), ("bin/tool.exe", hashlib.sha256(want).hexdigest()), "Top", base)
-        code, said = quietly([x(b"another")], True, False)
+        proof = "bin/tool.exe", hashlib.sha256(b"the real one").hexdigest()
+        x = lambda packed, parts=("bin",): setup.Archive("Tool", "tool", 1e3, 1e3, (base / "shop" / "a.7z").as_uri(), packed, proof, "Top", parts, base)
+        code, said = quietly([x("0" * 64)], True, False)
         assert code == 1 and "isn't the file that was expected" in said and not (base / "tool").exists() and left_behind(base) == [], said
-        good = x(b"the real one")
-        assert quietly([good], True, False)[0] == 0 and good.missing() == ""
+        right = setup.sha(base / "shop" / "a.7z")
+        code, said = quietly([x(right, ("bin", "none"))], True, False)
+        assert code == 1 and "none" in said and not (base / "tool").exists() and left_behind(base) == [], said
+        (base / "shop" / "broken.7z").write_bytes((base / "shop" / "a.7z").read_bytes()[:-20])
+        try:
+            setup.unpack(base / "shop" / "broken.7z", base, [])
+            assert False, "a broken archive was taken"
+        except setup.Failed:
+            pass
+        good = x(right)
+        assert quietly([good], True, False)[0] == 0 and good.missing() == "" and [f.name for f in (base / "tool").iterdir()] == ["bin"]
         (base / "tool" / "bin" / "tool.exe").write_bytes(b"older")
         assert good.missing() == "another version is here" and quietly([good], True, False)[0] == 0 and good.missing() == ""
-        gone = setup.Archive("Tool", "other", 1e3, 1e3, (base / "shop" / "none.7z").as_uri(), ("a", ""), "", base)
+        gone = setup.Archive("Tool", "other", 1e3, 1e3, (base / "shop" / "none.7z").as_uri(), "", ("a", ""), "", (), base)
         assert "couldn't be downloaded" in quietly([gone], True, False)[1]
 
 

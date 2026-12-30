@@ -45,6 +45,15 @@ def call(args, **k) -> str:
     return p.stdout
 
 
+def unpack(packed: Path, to: Path, parts: list[str]):
+    """With the tar that Windows brings, which also opens .7z."""
+    p = subprocess.run([str(Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/tar.exe")), "-xf", str(packed), "-C", str(to), *parts], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    # It ends with 1 over any name in the archive that it can't read, also in a part nobody asked for: some of ngspice's examples have one.
+    wrong = [line for line in p.stdout.splitlines() if "empty or unreadable filename" not in line and "Error exit delayed" not in line]
+    if p.returncode and (wrong or p.returncode != 1):
+        raise Failed("\n".join(wrong[-6:]) or f"tar ended with {p.returncode}")
+
+
 def put(new: Path, to: Path):
     """The new folder in the place of the old one, which comes back if that doesn't work."""
     old = to.with_name(f".old-{to.name}")
@@ -94,14 +103,16 @@ class Packages:
 
 @dataclass
 class Archive:
-    """One packed file from its maker. proof: a file in it and that file's own hash, which also shows later whether it is still the right one."""
+    """One packed file from its maker, and its hash. proof: a file in it and that file's own hash, which shows later whether it is still the right one."""
     name: str
     folder: str
     down: float
     disk: float
     url: str
+    packed: str
     proof: tuple[str, str]
     top: str = ""           # the folder in the archive that holds it all
+    parts: tuple = ()       # what to take of that folder, if not everything
     base: Path = HERE
 
     @property
@@ -121,12 +132,10 @@ class Archive:
                     shutil.copyfileobj(r, f)
             except OSError as e:
                 raise Failed(f"it couldn't be downloaded from {self.source}: {e}") from None
-            # Windows brings this one, which also opens .7z.
-            call([Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/tar.exe"), "-xf", packed, "-C", new])
-            new = new / self.top
-            f = new / self.proof[0]
-            if not f.is_file() or sha(f) != self.proof[1]:
+            if sha(packed) != self.packed:
                 raise Failed(f"what came from {self.source} isn't the file that was expected, so it was thrown away")
+            unpack(packed, new, [f"{self.top}/{p}" for p in self.parts])
+            new = new / self.top
             put(new, self.base / self.folder)
 
 
@@ -163,11 +172,11 @@ class ArduinoBoards:
 ALL = [Packages("Python packages", "site", 384e6, 854e6),
        Packages("Yosys and nextpnr, for chips", "yosys", 131e6, 765e6),
        Archive("ngspice, for circuits", "ngspice", 14e6, 28e6, "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_64.7z",
-               ("bin/ngspice_con.exe", "22d5cae2bd32b2e39157a8d27bf457122f68285b72a9ebefdf41551b628233ab"), "Spice64"),
+               "59225971bd68cdd1199443649aa4615a9e6d684933f205ab49006a3942518f5a", ("bin/ngspice_con.exe", "22d5cae2bd32b2e39157a8d27bf457122f68285b72a9ebefdf41551b628233ab"), "Spice64", ("bin", "lib", "share", "docs")),
        Archive("Start-up code of the ESP32", "esp-rom-elfs", 5e6, 8e6, "https://github.com/espressif/esp-rom-elfs/releases/download/20260528/esp-rom-elfs-20260528.tar.gz",
-               ("esp32_rev300_rom.elf", "920b70635440517866aab2230964a570d2cf2b676658d93c52fbac108c1cca31")),
+               "caa463d3cbef2430a5a35847c1d9f2f152403b17a802050927ff60c8da54fe46", ("esp32_rev300_rom.elf", "920b70635440517866aab2230964a570d2cf2b676658d93c52fbac108c1cca31")),
        ArduinoTools("Arduino tools", "arduino-cli", 20e6, 50e6, "https://github.com/arduino/arduino-cli/releases/download/v1.6.0/arduino-cli_1.6.0_Windows_64bit.zip",
-                    ("arduino-cli.exe", "27f339b14675ba8d2431082dfb57ff9ef402fff9a276eac461b56c56e49de68d")),
+                    "2769b9b282ce597db9679d8ec14d726d57004ca4205ef4d7a795bf36b6cdc9d8", ("arduino-cli.exe", "dcdb8823469d2590fbc9690d704efeebb458077ee249dbaae10556140be1f4c2")),
        ArduinoBoards()]
 
 
