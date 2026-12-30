@@ -123,7 +123,7 @@ def part_built(data: dict, params: dict, name: str) -> Built:
     spec = data["parts"][name]
     made = json.dumps([spec, data["pcb"] if spec.get("library") == "pcb" else None,
                        {r: [s["type"], s.get("props")] for r, s in data["circuit"]["symbols"].items()} if spec.get("library") == "pcb" else None,
-                       [f.get("solid") in data.get("solids", {}) for f in spec.get("features", []) if f.get("type") == "step"]],
+                       [hash(data.get("solids", {}).get(f.get("solid"))) for f in spec.get("features", []) if f.get("type") == "step"]],
                       sort_keys=True, default=str, ensure_ascii=False)
     words = set(re.findall(r"\w+", re.sub(r"\\.", " ", made))) if params else ()
     key = made + json.dumps({k: v for k, v in params.items() if k in words}, sort_keys=True, default=str)     # another dimension changes nothing here
