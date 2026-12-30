@@ -21,7 +21,9 @@ LONGEST = 3600      # s for one file
 
 def one(name: str) -> int:
     """Run the tests of a file here, and print a line of JSON for each."""
-    out = sys.stdout
+    # Programs that a test starts write to 1 as well, and a line of theirs without an end would swallow an answer.
+    out = open(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
     sys.stdout = sys.stderr
     try:
         module = __import__(name)
