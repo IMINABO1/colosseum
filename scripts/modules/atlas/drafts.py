@@ -74,11 +74,20 @@ def start(root, name: str, why: str = "") -> Path:
     for name_ in FILES:
         if (f := Path(root) / ".atlas" / name_).is_file():
             shutil.copy2(f, to / ".atlas" / name_)
+    _kicad_along(real.data, root, to)
     copied = Design(to)
     copied.replace(lambda _: copy.deepcopy(real.data), "assistant", f"Copied from version {real.log()[1]}")
     (to / ABOUT).write_text(json.dumps({"why": why, "from": real.log()[1], "time": time.time(), "base": real.data, "runs": [r["run"] for r in runs.every(root)]}), encoding="utf-8")
     use(root, name)
     return to
+
+
+def _kicad_along(data: dict, here, there):
+    """The KiCad files of a layout that stays in KiCad."""
+    if own := data["pcb"].get("kicad"):
+        a, b = (Path(x, own["file"]).parent for x in (here, there))
+        if a.is_dir() and not b.exists():
+            shutil.copytree(a, b)
 
 
 def _same(f: Path, to: Path):
@@ -140,6 +149,7 @@ def bring(root, name: str, author: str, note: str = "") -> tuple[list[str], list
         clash.clear()
         return {**merged(bare(about["base"]), bare(mine), bare(now), "", clash), "rev": now["rev"]}
 
+    _kicad_along(mine, _folder(root) / name, root)
     real.replace(change, author, note or f"From the scratch copy {name}" + (f": {about['why']}" if about["why"] else ""))
     _runs_back(root, name, about["runs"])
     use(root)

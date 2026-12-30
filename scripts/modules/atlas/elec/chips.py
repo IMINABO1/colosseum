@@ -69,7 +69,8 @@ def design_chip(d: Design, name: str, verilog: str, test: str | None = None, top
     define_device(d, name, name, pins, props=props, units={"v_min": "V", "v_max": "V", "v_abs_max": "V", "amps": "A"},
                   model=[["LOAD", "VCC", "GND", "$amps", "$v_min", "$v_max", "$v_abs_max"], logic], footprint=package)
     devices[name]["category"] = "Chips"
-    devices[name]["chip"] = {"verilog": verilog, "test": test, "top": top, "ports": ports, "clocks": b.clocks, "resets": b.resets, "notes": b.notes}
+    kept = {k: old["chip"][k] for k in ("fpga", "silicon") if old and k in old["chip"]}
+    devices[name]["chip"] = {**kept, "verilog": verilog, "test": test, "top": top, "ports": ports, "clocks": b.clocks, "resets": b.resets, "notes": b.notes}
     return f"{name}: {v.size(n)}"
 
 
@@ -127,3 +128,6 @@ def expected(data: dict, name: str) -> list[list[str]]:
         at = (k - .01) / hz
         rows.append([str(k), *("x" if (v := by[n]["y"][max(bisect.bisect_right(by[n]["x"], at) - 1, 0)]) is None else str(v) for n in names)])
     return rows
+
+
+from . import fpga, silicon  # noqa: E402,F401

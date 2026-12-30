@@ -208,6 +208,8 @@ class Accepted:
 def check(design, domains: Iterable[str] | None = None, ctx: Context | None = None) -> Report:
     from .elec import rules as _e  # noqa: F401
     from .elec import board_rules as _b  # noqa: F401
+    from .elec import chips as _c  # noqa: F401
+    from .elec import kicad_board as _k
     wanted = set(domains or DOMAINS)
     if unknown := wanted - set(DOMAINS):
         from .doc import CommandError
@@ -220,9 +222,10 @@ def check(design, domains: Iterable[str] | None = None, ctx: Context | None = No
     ctx = ctx or Context(design)
     sev, accepted = design.data["rules"]["severity"], Accepted(design.data["rules"]["waive"])
     findings, ran = [], dict.fromkeys((k for k in DOMAINS if k in wanted), 0)
+    not_here = _k.JUDGED_BY_KICAD if design.data["pcb"].get("kicad") else ()
     for r in RULES.values():
         level = sev.get(r.id, r.severity)
-        if r.domain not in wanted or level == OFF:
+        if r.domain not in wanted or level == OFF or r.id in not_here:
             continue
         ran[r.domain] += 1
         seen: dict[str, int] = {}

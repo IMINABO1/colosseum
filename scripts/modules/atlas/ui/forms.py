@@ -436,6 +436,13 @@ def _chosen(la, context, kind, path):
         _input(la.box(), context, byhand.Field(which, inner, need=True), at)
 
 
+def _deed(f) -> str:
+    """What the button does: what is picked under "do", or else the form's title."""
+    if (do := f.fields.get("do")) and isinstance(do.kind, Choice):
+        return do.kind.options.get(Now.typed[f.name]["do"], f.title)
+    return f.title if len(f.title) < 32 else "Do it"
+
+
 def draw(la, context):
     f = _form()
     if f is None:
@@ -467,7 +474,7 @@ def draw(la, context):
         return
     r = la.row()
     r.scale_y = 1.4
-    r.operator("atlas.form_run", text=f.title if len(f.title) < 32 else "Do it", icon="CHECKMARK" if not f.tool else "PLAY")
+    r.operator("atlas.form_run", text=_deed(f), icon="CHECKMARK" if not f.tool else "PLAY")
     if a.get("text"):
         b = la.box()
         lines = a["text"].splitlines()

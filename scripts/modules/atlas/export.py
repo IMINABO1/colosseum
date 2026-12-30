@@ -5,6 +5,7 @@ import csv
 import json
 import math
 import os
+import shutil
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -183,6 +184,14 @@ def assembly_files(design, folder: Path) -> list[Path]:
     return out
 
 
+def board_files(design, folder: Path, draft: bool = False) -> list[Path]:
+    """All that a factory needs for the board. If the layout is KiCad's file, KiCad's own files, because the board in Atlas is only a sketch of it."""
+    if not design.data["pcb"].get("kicad"):
+        return [*gerber(design, folder), *etching_sheet(design, folder), *assembly_files(design, folder)]
+    from .elec.kicad_board import for_making
+    return [*for_making(design, folder, draft), *(p for p in assembly_files(design, folder) if p.name != "board-cpl.csv")]
+
+
 def _by_number(ref: str) -> tuple:
     letters = ref.rstrip("0123456789")
     return letters, int(ref[len(letters):] or 0)
@@ -256,7 +265,7 @@ def programs(design, folder: Path) -> list[Path]:
 
 
 def chip_files(design, folder: Path) -> list[Path]:
-    """Each chip's Verilog, its test, and what every pin should be at each clock of it."""
+    """Each chip's Verilog, its test, and what every pin should be at each clock of it. Also what was built of it, if that passed for the chip as it is now."""
     from .elec.chips import chips, expected
     out = []
     for name, c in chips(design.data).items():
@@ -266,6 +275,21 @@ def chip_files(design, folder: Path) -> list[Path]:
         out.append(folder / f"{name}-expected.csv")
         with out[-1].open("w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows(expected(design.data, name))
+        out += _built(design, name, c, folder)
+    return out
+
+
+def _built(design, name: str, c: dict, folder: Path) -> list[Path]:
+    from . import outside
+    from .elec import fpga, silicon
+    out = []
+    for key, of, files in (("fpga", fpga, {"chip.bin": ".bin", "chip.bit": ".bit"}), ("silicon", silicon, {"layout.gds": ".gds", "netlist.v": "-netlist.v"})):
+        r = outside.latest(design.root, of.KIND, name) if key in c and design.root else None
+        if r and outside.state(design.root, r, of.basis(design.data, name))[0] == outside.PASS:
+            for had, end in files.items():
+                if had in r["files"]:
+                    out.append(folder / f"{name}{end}")
+                    shutil.copyfile(outside.folder_of(design.root, r) / had, out[-1])
     return out
 
 
@@ -324,7 +348,7 @@ def everything(design, draft: bool = False) -> list[Path]:
     with tempfile.TemporaryDirectory(dir=work, prefix="export-", ignore_cleanup_errors=True) as t:
         new, before = Path(t, "new"), Path(t, "before")
         new.mkdir()
-        made = [*step(design, new), *gerber(design, new), *etching_sheet(design, new), *assembly_files(design, new), *parts_list(design, new), *harness.files(design, new), *pins_files(design, new), *programs(design, new), *chip_files(design, new), *drawings(design, new)]
+        made = [*step(design, new), *board_files(design, new, draft), *parts_list(design, new), *harness.files(design, new), *pins_files(design, new), *programs(design, new), *chip_files(design, new), *drawings(design, new)]
         names = [p.relative_to(new).as_posix() for p in made]
         _publish(new, before, names, folder)
     out = [*(folder / name for name in names), *packages]

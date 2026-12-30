@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, bench, bound, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, pad, reality, reuse, robot, runs, second, takeover, trials
+from atlas import advise, alerts, bench, bound, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, outside, pad, reality, reuse, robot, runs, second, takeover, trials
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -41,6 +41,7 @@ Work from the ground up, like an engineer:
 1. Read the design (atlas_get) and the commands you need (atlas_commands).
 2. Circuit first: real devices, real values. Add decoupling, series resistors, flyback diodes and a common ground. Find parts with atlas_library, by kind or name; it holds Atlas's own and KiCad's. Take one of KiCad's with atlas_import, or define_device from a datasheet, and give it its limits with set_behaviour. A whole KiCad project comes in with atlas_import_design. The arrange command tidies the drawing, all of it or some parts; use it if they ask or your additions look messy.
 3. Board: set_board, place_part, autoroute. Keep parts that belong together close. If they'll etch it at home, set_board made="home" before routing; exporting writes board-etch.pdf to print. atlas_place puts parts down for you; then autoroute. Use layers=4 with GND on in1 and the supply on in2 when two layers don't route. If a factory will solder it, set assembled=true, look each part up on the web and store what you read with set_sourcing; never guess a number or a price.
+   USB, Ethernet, memory and other fast signals need set_fast_nets, with the ohms and lengths from the standard or datasheet; a chip that takes much current or takes it suddenly needs set_supply. Ask atlas_signals for the width before you route. Before a board is made, run atlas_kicad: KiCad checks the copper on its own, and what it finds counts even when atlas_check finds nothing. If either couldn't be measured, say so, and never call that a pass.
 4. Parts: name the main dimensions with set_param and use them as "=wall*2" so everything follows. Build the first feature, then faces, holes, posts.
 5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Gears: add_gears makes a pair that fits, and once each is on its revolute joint, gear_joints makes them turn each other; then drive only one of them. Put screws in with add_screw; it finds the threaded hole behind and picks the length. When there are several copies of a thing, or many components, put each thing's components in a named group (group, arrange_groups), as the person sees them in the Assembly list. Do that too when they ask you to group, sort or tidy the parts.
 6. Where timing matters (capacitors, coils, motors, PWM, filters, op-amps), run atlas_simulate or atlas_frequency; atlas_check only knows the steady state. atlas_analyse says how long a battery lasts, sweeps values, tries tolerances, and finds distortion, noise, stability and truth tables. If you have the maker's SPICE model, set_spice_model uses it.
@@ -53,7 +54,7 @@ Work from the ground up, like an engineer:
    atlas_robot writes the assembly for ROS 2, Gazebo, MuJoCo and Isaac, with the scanned room and between what every value may vary. atlas_second_opinion does a simulated movement again in MuJoCo and says how far apart they are and why: use it when a decision rests on one. atlas_dataset saves movements as a LeRobot dataset.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
    If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano, but without Bluetooth and an ESP32's Wi-Fi: say so to the person when their program uses them. The Python of a Raspberry Pi or Jetson runs on the person's own computer, so Atlas shows it to them and waits for their yes, and again after every change; you can't answer for them, so get it right before you simulate. Give the board a camera with set_camera and its program sees the simulated world through it, also to ask an AI model what to do; set_code_time says how long such a call takes on the real board. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_board puts the program on a real Arduino Uno, reads what it prints and runs those tests on it; the person says yes to each of these, so ask for one only when they want it on the real board. atlas_camera shows what a camera on a part sees.
-   If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip.
+   If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip. For a real one, set_fpga says which FPGA and which of its pins, from the board's own documents, and atlas_fpga makes the bitstream; set_silicon and atlas_silicon lay it out for a chip factory. Never guess a pin: a wrong one can damage the board.
    Wires off the board: say where the pins of motors, batteries and other bought parts are with place_wire_end, then atlas_harness lays the wires through the model and gives their lengths. Exporting then writes the cut list, connector table and a test sheet to go through before power.
 7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result, close up (names) wherever details matter.
 
@@ -576,7 +577,7 @@ def atlas_chip(name: str, verilog: str = "", test: str = "", top: str = "") -> l
     """Design a digital chip of their own and test it before it is made. With verilog it makes or changes the chip, with test it changes the test, and it always runs the test and shows the signals. The person sees them too, on the Chip tab.
     A test is lines of text: "clock clk 1 MHz", "rst_n=0 en=1" sets inputs, "wait 5" counts clocks, "check q=5" compares an output. Work the expected values out from what the chip should do, never from what it did.
     Registers are unknown until something sets them, as in a real chip, so give it a reset. Then put it in the circuit with add_symbol, type is its name, and atlas_simulate runs it with everything around it.
-    No tri-state or inout pins, delays or files. This is the logic only: it doesn't lay the chip out or know how fast it would really run."""
+    No tri-state or inout pins, delays or files. This is the logic only: atlas_fpga builds it for a real FPGA and atlas_silicon lays it out, and both say how fast it runs."""
     from atlas.elec import chips
     d = design()
     if verilog:
@@ -586,6 +587,83 @@ def atlas_chip(name: str, verilog: str = "", test: str = "", top: str = "") -> l
     got = _simulated(chips.test(d.data, name))
     c = chips.chips(d.data)[name]
     return [got[0], "\n".join([*chips.facts(d.data, name), f"Test:\n{c['test'].strip()}", got[1].replace("Over its limit: ", "Failed: ")])]
+
+
+def _stands(kind: str, about: str, basis: str) -> str:
+    """The last answer of a program from outside, and whether it still counts."""
+    r = outside.latest(design().root, kind, about)
+    now, why = outside.state(design().root, r, basis)
+    return f"Stands at: {now}. {why}".strip() + (f"\n{outside.words(r)}\nFolder: {outside.folder_of(design().root, r)}" if r else "")
+
+
+def _of_chip(name: str, what: str) -> dict:
+    from atlas.elec import chips
+    c = get(chips.chips(design().data), name, "chip designed here")
+    if what not in c:
+        raise CommandError(f"say first what {name} is built for, with set_{what}")
+    return c
+
+
+@tool
+def atlas_fpga(name: str, build: bool = True) -> str:
+    """Build a chip made with design_chip for the FPGA that set_fpga named: Yosys makes cells of it, nextpnr places and routes them, and the chip's own test runs again on those cells. Takes seconds to minutes.
+    Says how fast each clock really runs, how full the FPGA is, and where the bitstream is, which is only made when everything passed. Lattice iCE40 and ECP5. build=false: only how the last build stands.
+    The speed comes from tables that others measured, not from Lattice, so leave some room. Atlas doesn't load the bitstream onto a board; the person does that with openFPGALoader or their board's own program."""
+    from atlas.elec import fpga
+    _of_chip(name, "fpga")
+    d = design()
+    if not build:
+        return _stands(fpga.KIND, name, fpga.basis(d.data, name))
+    r = fpga.build(d, name)
+    made = fpga.bitstream(d.root, r)
+    return outside.words(r) + (f"\nBitstream: {made}" if made else "")
+
+
+@tool
+def atlas_silicon(name: str, build: bool = True) -> list:
+    """Lay a chip made with design_chip out as real silicon in SkyWater's open 130 nm process, as set_silicon asks: LibreLane places and routes it, then checks the factory's drawing rules, the layout against the circuit, antennas, the power grid, and setup and hold at every corner. The chip's own test runs again on the finished cells.
+    Takes minutes, so use atlas_start. Gives the layout (GDSII), the netlist and a picture. build=false: only how the last one stands.
+    It is a block without pads. A pass is not the factory's sign-off: say so to the person before they pay for anything."""
+    from atlas.elec import silicon
+    _of_chip(name, "silicon")
+    d = design()
+    if not build:
+        return [_stands(silicon.KIND, name, silicon.basis(d.data, name))]
+    r = silicon.build(d, name)
+    folder = outside.folder_of(d.root, r)
+    shot = folder / "layout.png"
+    return [*([Image(path=str(shot))] if shot.is_file() else []), f"{silicon.summary(r)}\nFolder: {folder}"]
+
+
+@tool
+def atlas_kicad(do: str = "check") -> str:
+    """The board in KiCad, as a second opinion from a program that shares nothing with Atlas's own rules, and for work that Atlas can't do. Takes up to a minute.
+    do: "check" lets KiCad check the copper and names what it finds. "factory" makes Gerbers, drill files, placement and a netlist with KiCad, once its check passed for the board as it is now. "write" writes a KiCad project for the person to go on with; layout_from_kicad takes their layout back. "look" only says how the last check stands.
+    KiCad doesn't check currents, impedance or the supply: atlas_check and atlas_signals do."""
+    from atlas.elec import kicad_board as kicad
+    d = design()
+    if do == "write":
+        path, said = kicad.project(d)
+        return f"{said}The KiCad project: {path}"
+    if do == "look":
+        return _stands(kicad.KIND, "board", kicad.basis(d.data))
+    if do not in ("check", "factory"):
+        raise CommandError("do is check, factory, write or look")
+    r = kicad.check(d) if do == "check" else kicad.factory_files(d)
+    return f"{outside.words(r)}\nFolder: {outside.folder_of(d.root, r)}"
+
+
+@tool
+def atlas_signals(ohms: float = 0, layer: str = "top", gap: float = 0) -> str:
+    """The fast tracks and supplies of the board, measured: length, delay and impedance of every net in set_fast_nets, and for every net in set_supply what each pin loses in the copper and how steady it stays.
+    ohms: also how wide a track on that layer has to be for it, over the filled layers there are. gap: mm to the other track, for a pair. Ask this before you route, then give autoroute the widths."""
+    from atlas.elec import signals, supply
+    ctx = Context(design())
+    if not ctx.board.exists:
+        raise CommandError("there is no board yet; make one with set_board")
+    if ctx.data["pcb"].get("kicad"):
+        raise CommandError("this layout is KiCad's file, and Atlas can't measure the tracks in it")
+    return _j({**({"width": signals.width_on(ctx.board, ohms, layer, gap or None)} if ohms else {}), "fast": signals.table(ctx.board), "supplies": supply.table(ctx)})
 
 
 @tool

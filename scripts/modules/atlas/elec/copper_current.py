@@ -82,8 +82,36 @@ def _meeting(s, o):
     return min(tries, key=lambda tu: math.dist(_at(s, tu[0]), _at(o, tu[1])))
 
 
-def _net_tracks(board, net, cases):
+def touching(items, key):
+    """Where the pieces of one net touch. For every track, the places along it that something joins, each with its node (i, t); and the pairs of nodes that are one.
+    key(j, layer) names the node of a pad or via."""
     from .board import _boxes, distance
+    stops: dict[int, list] = {i: [(0.0, (i, 0.0)), (1.0, (i, 1.0))] for i, it in enumerate(items) if it.kind == "track"}
+    joins = []
+
+    def spot(i, t):
+        stops[i].append((t, (i, t)))
+        return i, t
+
+    for i, a in enumerate(items):
+        for j in range(i + 1, len(items)):
+            b = items[j]
+            both = [z for z in a.layers if z in b.layers]
+            if not both or not _boxes(a.box, b.box, .01) or distance(a, b) > .001:
+                continue
+            if i in stops and j in stops:
+                t, u = _meeting(a, b)
+                joins.append((spot(i, t), spot(j, u)))
+            elif i in stops:
+                joins.append((spot(i, _along(b.center, *a.pts)), key(j, both[0])))
+            elif j in stops:
+                joins.append((spot(j, _along(a.center, *b.pts)), key(i, both[0])))
+            else:
+                joins += [(key(i, z), key(j, z)) for z in both]
+    return stops, joins
+
+
+def _net_tracks(board, net, cases):
     items = [i for i in board.items if i.net == net]
     parent: dict = {}
 
@@ -98,26 +126,9 @@ def _net_tracks(board, net, cases):
         parent[find(b)] = find(a)
 
     key = [("pad", it.id) if it.kind == "pad" else ("item", i) for i, it in enumerate(items)]
-    stops: dict[int, list] = {i: [(0.0, (i, 0.0)), (1.0, (i, 1.0))] for i, it in enumerate(items) if it.kind == "track"}
-
-    def spot(i, t):
-        stops[i].append((t, (i, t)))
-        return i, t
-
-    for i, a in enumerate(items):
-        for j in range(i + 1, len(items)):
-            b = items[j]
-            if not set(a.layers) & set(b.layers) or not _boxes(a.box, b.box, .01) or distance(a, b) > .001:
-                continue
-            if i in stops and j in stops:
-                t, u = _meeting(a, b)
-                join(spot(i, t), spot(j, u))
-            elif i in stops:
-                join(spot(i, _along(b.center, *a.pts)), key[j])
-            elif j in stops:
-                join(spot(j, _along(a.center, *b.pts)), key[i])
-            else:
-                join(key[i], key[j])
+    stops, joins = touching(items, lambda j, layer: key[j])
+    for a, b in joins:
+        join(a, b)
     for layer, (pour_net, _, pieces) in board.pours.items():
         if pour_net != net:
             continue

@@ -12,7 +12,7 @@ from pathlib import Path
 from .doc import CommandError, locked
 
 KEEP = 30
-SLOW = ("atlas_simulate", "atlas_motion", "atlas_trials", "atlas_faults", "atlas_frequency", "atlas_analyse", "atlas_goals", "atlas_tests", "atlas_designs", "atlas_place", "atlas_stress", "atlas_measured", "atlas_reality", "atlas_robot", "atlas_second_opinion", "atlas_dataset", "atlas_harness")
+SLOW = ("atlas_simulate", "atlas_motion", "atlas_trials", "atlas_faults", "atlas_frequency", "atlas_analyse", "atlas_goals", "atlas_tests", "atlas_designs", "atlas_place", "atlas_stress", "atlas_measured", "atlas_reality", "atlas_robot", "atlas_second_opinion", "atlas_dataset", "atlas_harness", "atlas_kicad", "atlas_fpga", "atlas_silicon")
 
 
 def _folder(root) -> Path:
@@ -146,7 +146,8 @@ def words(j: dict) -> str:
 
 TITLES = {"atlas_simulate": "the circuit's simulation", "atlas_motion": "the movement's simulation", "atlas_faults": "the fault tests", "atlas_trials": "the runs with varied values", "atlas_tests": "the code tests", "atlas_frequency": "the frequency test", "atlas_analyse": "the circuit's analysis",
           "atlas_place": "placing the parts", "atlas_stress": "the strength calculation", "atlas_harness": "laying the wires",
-          "atlas_measured": "fitting the simulation to the measurement", "atlas_reality": "comparing the real robot with the runs", "atlas_robot": "writing the robot's files", "atlas_second_opinion": "the same movement in MuJoCo", "atlas_dataset": "saving the dataset"}
+          "atlas_measured": "fitting the simulation to the measurement", "atlas_reality": "comparing the real robot with the runs", "atlas_robot": "writing the robot's files", "atlas_second_opinion": "the same movement in MuJoCo", "atlas_dataset": "saving the dataset",
+          "atlas_kicad": "KiCad's work on the board", "atlas_fpga": "building the chip for its FPGA", "atlas_silicon": "laying the chip out"}
 
 
 def title(j: dict) -> str:
