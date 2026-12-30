@@ -56,7 +56,7 @@ def _me() -> dict:
 
 
 def now(root) -> dict:
-    """What the program that holds the line is doing. state is compiling, uploading, testing, listening or ended."""
+    """What the program that holds the line is doing. state is compiling, uploading, testing, driving, listening or ended."""
     j = _read(_folder(root) / "now.json", {"state": "ended", "said": "", "record": 0})
     if j["state"] != "ended" and not jobs._alive(j) and (j2 := _read(_folder(root) / "now.json", j)) and j2["state"] != "ended":
         return {**j2, "state": "ended", "said": "It ended without an answer.", "wrong": True, "wants": ""}
@@ -77,7 +77,7 @@ def start(root, job: dict, python: str | None = None, parent: int = 0, wait: flo
     f = _folder(root)
     f.mkdir(parents=True, exist_ok=True)
     (f / "inbox.jsonl").write_text("", encoding="utf-8")
-    _write(f / "now.json", {**_me(), "state": "starting", "said": "", "record": 0, "ref": job.get("ref", ""), "port": job.get("port", ""), "wants": ""})
+    _write(f / "now.json", {**_me(), "state": "starting", "said": "", "record": 0, "ref": job.get("ref", ""), "port": job.get("port", ""), "wants": "", "drives": bool(job.get("drive"))})
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONIOENCODING": "utf-8"}
     p = subprocess.Popen([python or sys.executable, "-m", "atlas.bench", str(root)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     p.stdin.write(json.dumps({**job, "parent": parent}).encode())
@@ -497,10 +497,13 @@ class Heart:
         self.show(port=self.plug.port, title=self.plug.title)
         upload, tests, known = job.get("upload"), job.get("tests"), _known(self.root).get(self.plug.key, {})
         files = programs.of(d.data).get(job.get("ref") or known.get("ref", ""), {})
-        self.speed = job.get("speed") or (plugged.speed_of(files) if upload or tests is not None else known.get("speed")) or plugged.speed_of(files) or 9600
-        self.greets = plugged.greetings(files) if upload or tests is not None or not known else known["greets"]
+        self.speed = job.get("speed") or (plugged.speed_of(files) if upload or tests is not None or job.get("drive") else known.get("speed")) or plugged.speed_of(files) or 9600
+        self.greets = plugged.greetings(files) if upload or tests is not None or job.get("drive") or not known else known["greets"]
+        if job.get("drive"):
+            from . import drives
+            return drives.take(self, d, job)
         if upload or tests is not None:
-            self._upload(d, job["ref"], files)
+            self._upload(d, job["ref"], files, self.plug)
         self.line = Line(self.plug.port, self.speed)
         self.show(speed=self.speed)
         self.begin_record()
@@ -516,22 +519,23 @@ class Heart:
         while True:
             self.hear()
 
-    def _upload(self, d: Design, ref: str, files: dict):
-        self.show(state="compiling")
+    def _upload(self, d: Design, ref: str, files: dict, plug: Plug) -> programs.Build:
+        self.show(state="compiling", ref=ref, port=plug.port, title=plug.title)
         ckt = Circuit(d.data)
-        plugged.fits(board_of(ckt.devices[ref])["fqbn"], self.plug)
+        plugged.fits(board_of(ckt.devices[ref])["fqbn"], plug)
         b = programs.build(ckt, ref)
         if b.mistakes:
             raise CommandError(f"the program of {ref} doesn't compile, so the board keeps the one it had. {programs.in_words(b)}")
         self._mail()
         self.show(state="uploading")
         known = _known(self.root)
-        known.pop(self.plug.key, None)      # until it is known to be there
+        known.pop(plug.key, None)      # until it is known to be there
         _write(self.folder / "on.json", known)
-        plugged.upload(b, self.plug)
-        _write(self.folder / "on.json", {**known, self.plug.key: {"ref": ref, "files": _mark(files), "pins": _pins(ckt, ref), "when": time.time(), "speed": plugged.speed_of(files), "greets": plugged.greetings(files), "program": toolchain.sha(b.program)}})
-        units.happened(self.root, self.plug, "programmed", ref, sha256=toolchain.sha(b.program))
+        plugged.upload(b, plug)
+        _write(self.folder / "on.json", {**known, plug.key: {"ref": ref, "files": _mark(files), "pins": _pins(ckt, ref), "when": time.time(), "speed": plugged.speed_of(files), "greets": plugged.greetings(files), "program": toolchain.sha(b.program)}})
+        units.happened(self.root, plug, "programmed", ref, sha256=toolchain.sha(b.program))
         self.show(uploaded=time.time())
+        return b
 
     # tests
 
@@ -572,6 +576,25 @@ class Heart:
     def _until(self, t: float):
         while (left := t - time.perf_counter()) > 0:
             self.hear(min(left, .01))
+
+    def please(self, wants: str, note: str, hear=None) -> None:
+        """Have the person do something, and wait until they say that it is done."""
+        self.done = ""
+        self.show(wants=wants)
+        if self.out:
+            self.note(note)
+        end = time.perf_counter() + HANDS
+        while not self.done:
+            if hear or self.line:
+                (hear or self.hear)()
+            else:
+                time.sleep(.05)
+                self._mail()
+            if time.perf_counter() > end:
+                raise CommandError("nobody said that it was done")
+        self.show(wants="")
+        if self.done != "yes":
+            raise CommandError("you said that it couldn't be done, so the robot didn't drive")
 
     def _hands(self, ckt: Circuit, what: list[tuple[str, object]], stands: dict) -> float:
         """Have the person set switches, knobs and supplies. Returns how long that took."""
@@ -710,6 +733,8 @@ def question(a: dict) -> str:
         return f"Put the program of {a['ref']} on {where}? It replaces what is on it and starts at once, so what is wired to it can move.{sure}"
     if a["do"] == "test":
         return f"Run {', '.join(a['names'])} on {where}? The program of {a['ref']} first replaces what is on it, and what is wired to it can move.{sure}"
+    if a["do"] == "drive":
+        return f"Have the real robot drive {a['movement']}{' ' + a['where'] if a.get('where') else ''}? The programs of {a['ref']} and {a['gauge']} replace what is on {where} and on {a['gauge_port']}. It starts only when you say that it stands at its start and its way is clear.{sure}"
     if a["do"] == "send":
         return f"Send {a['text']!r} to {where}?"
     return f"Restart {where}? Its program starts from the beginning, so what is wired to it can move."
@@ -720,7 +745,7 @@ def headline(j: dict) -> str:
     where = f"{j.get('title') or 'the board'} on {j.get('port', '')}"
     test = j.get("test") or {}
     return {"starting": "Starting", "compiling": f"Compiling the program of {j.get('ref')}", "uploading": f"Putting the program on {where}. Don't unplug it",
-            "testing": f"Testing on {where}: {test.get('name')}, {test.get('k')} of {test.get('of')}", "listening": f"Listening to {where} at {j.get('speed')} baud", "ended": j.get("said") or ""}[j["state"]]
+            "testing": f"Testing on {where}: {test.get('name')}, {test.get('k')} of {test.get('of')}", "driving": "Driving the real robot", "listening": f"Listening to {where} at {j.get('speed')} baud", "ended": j.get("said") or ""}[j["state"]]
 
 
 def main():

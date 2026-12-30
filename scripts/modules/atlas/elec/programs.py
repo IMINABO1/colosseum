@@ -133,8 +133,9 @@ def delete_code(d: Design, ref: str, file: str = ""):
 
 
 def renamed(data: dict, ref: str, to: str):
-    from .. import code_tests
+    from .. import code_tests, drives
     code_tests.renamed(data, ref, to)
+    drives.renamed(data, ref, to)
     if ref in data.get("code", {}):
         data["code"][to] = data["code"].pop(ref)
 
@@ -313,12 +314,16 @@ def _compile(exe: Path, files: dict, pins: tuple[str, str], fqbn: str, kept: Pat
         for name, text in {**files, pins[0]: pins[1]}.items():
             (sketch / ("program.ino" if name == main else name)).write_text(text, encoding="utf-8", newline="\n")
         own = _data() / "libraries" if _data() else None
-        r = _call([str(exe), "compile", "--fqbn", fqbn, "--json", "--no-color", *(["--libraries", str(own)] if own and own.is_dir() else []), "--build-path", str(out), str(sketch)])
-        try:
-            said = json.loads(r.stdout)
-        except ValueError:
-            raise CommandError(f"arduino-cli couldn't compile it. It said: {(r.stderr or r.stdout).strip()[:300]}") from None
-        result = said.get("builder_result") or {}
+        for _ in range(3):
+            r = _call([str(exe), "compile", "--fqbn", fqbn, "--json", "--no-color", *(["--libraries", str(own)] if own and own.is_dir() else []), "--build-path", str(out), str(sketch)])
+            try:
+                said = json.loads(r.stdout)
+            except ValueError:
+                raise CommandError(f"arduino-cli couldn't compile it. It said: {(r.stderr or r.stdout).strip()[:300]}") from None
+            result = said.get("builder_result") or {}
+            # Two compilers at once can trip over the pieces they share. Then it fails without a word about the program, and that must not be kept as its fault.
+            if r.returncode == 0 or result.get("diagnostics") or said.get("compiler_err"):
+                break
         mistakes = [] if r.returncode == 0 else _mistakes(said, result, main, sketch)
         sizes = {s["name"]: (s["size"], s["max_size"]) for s in result.get("executable_sections_size") or []}
         kept.mkdir(parents=True, exist_ok=True)

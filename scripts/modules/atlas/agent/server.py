@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, bench, bound, browse, code_tests, drafts, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, outside, pad, reality, release, reuse, robot, runs, second, takeover, trials, units
+from atlas import advise, alerts, bench, bound, browse, code_tests, drafts, drives, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, outside, pad, reality, release, reuse, robot, runs, second, takeover, trials, units
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -1103,6 +1103,38 @@ def atlas_board(do: str = "look", ref: str = "", port: str = "", text: str = "",
     if do != "test" or got["state"] == "no":
         return got["said"]
     return "\n".join([got["said"], *(code_tests.in_words(r) for r in code_tests.standing(ROOT, data) if r["name"] in more["names"]), *cannot])
+
+
+@tool
+def atlas_drive(do: str = "look", drive: int = 0, movement: str = "", port: str = "", gauge_port: str = "", where: str = "", fit: bool = False, went_mm: float | None = None, aside_mm: float | None = None, error_mm: float | None = None, touched: bool | None = None, battery_v: float | None = None, battery_error_v: float | None = None) -> str:
+    """Real drives: the person's real robot drives by itself while a second board on it measures, and the goals of the simulated movement judge what was measured. Set it up with the set_drive command; the prediction must be simulated before the drive.
+    do: look says how the design stands and what each drive showed (drive: only that one). start puts both programs on and drives, after the person says yes and stands beside the robot; it can take many minutes.
+    hand adds what the person measured after a drive: went_mm in a straight line from start to end, aside_mm to the left of where it was aimed (right is negative), error_mm for how exact the tape is, touched if it hit anything, battery_v by a multimeter while the motors rest. Give only what they told you they measured, never a value of your own.
+    learn has Real versus predicted correct the model with a drive. That drive never counts as a check again. fit=True with start says beforehand that a drive is for that.
+    movement: which one, if several have goals. port and gauge_port: the robot's board and the gauge, if they can't be told apart. where: the place and floor, in a few words.
+    A design is proven by five drives on the real robot that all passed, made after its last change. Drives that failed or couldn't be judged are kept and count as what they are; never tell the person that a goal is met on the real robot when it says too close to tell or not measured."""
+    from atlas.elec import plugged
+    if do not in ("look", "start", "hand", "learn"):
+        raise CommandError("do is look, start, hand or learn")
+    d = design()
+    if do == "look":
+        if drive:
+            return "\n".join(drives.in_words(drives.verdict(ROOT, drive)))
+        if drives.of(d.data) is None and not drives.numbers(ROOT):
+            return "Real drives aren't set up in this design. Do that with set_drive."
+        return "\n".join([drives.standing(d)["said"], *(line for n in drives.numbers(ROOT)[-8:] for line in drives.in_words(drives.verdict(ROOT, n)))])
+    if drafts.current(ROOT):
+        raise CommandError("this is a scratch copy, and a real drive is about the real design. Bring the change over or leave the copy first")
+    if do == "hand":
+        r = drives.by_hand(ROOT, drive, went_mm, aside_mm, error_mm, touched, battery_v, battery_error_v)
+        return "\n".join(drives.in_words(drives.verdict(ROOT, r["n"])))
+    if do == "learn":
+        if not drive:
+            raise CommandError("say which drive to learn from")
+        return "\n".join(drives.learn(ROOT, d, drive))
+    plan = drives.ready(d, movement)
+    robot, other = drives.pair(ROOT, d.data, plugged.found(), port, gauge_port)
+    return bench.ask(ROOT, "drive", ref=plan["setup"]["robot"], gauge=plan["setup"]["gauge"], port=robot.port, title=robot.title, gauge_port=other.port, movement=plan["movement"], where=where, purpose="fit" if fit else "check", unknown=not (robot.fqbn and other.fqbn))["said"]
 
 
 @tool

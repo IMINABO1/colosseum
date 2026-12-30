@@ -7,9 +7,9 @@ import time
 import traceback
 
 import bpy
-from bpy.props import EnumProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from .. import bench, code_tests, jobs
+from .. import bench, code_tests, drives, jobs
 from ..agent.providers import python_exe
 from ..doc import CommandError
 from ..elec import plugged, programs
@@ -25,7 +25,7 @@ _draw: list = []
 
 def _fresh(root=None) -> dict:
     return {"root": root, "plugs": None, "ports": None, "looking": None, "trouble": "", "port": "", "ref": "", "speed": 0, "state": {"state": "ended", "said": "", "record": 0}, "record": None, "looked": 0.0, "begun": 0.0, "starting": False,
-            "ask": None, "doing": None, "answered": 0, "beat": 0.0, "able": [], "on": {}, "for": None, "text": None}
+            "ask": None, "doing": None, "answered": 0, "beat": 0.0, "able": [], "on": {}, "drives": None, "for": None, "text": None}
 
 
 _now.update(_fresh())
@@ -72,7 +72,7 @@ def busy() -> bool:
 
 def occupied() -> bool:
     """Whether it is doing something that listening or another upload would cut off."""
-    return _now["starting"] or _now["state"]["state"] in ("starting", "compiling", "uploading", "testing")
+    return _now["starting"] or _now["state"]["state"] in ("starting", "compiling", "uploading", "testing", "driving")
 
 
 def begin(job: dict, for_ask: dict | None = None):
@@ -118,8 +118,8 @@ def _follow():
         redraw()
         _now["for"] = None
         if j.get("wants"):
-            S.say(f"The code test needs you: {j['wants']}, then press Done.")
-        if was["state"] == "testing" and j["state"] != "testing":
+            S.say(f"The {'drive' if j.get('drives') else 'code test'} needs you: {j['wants']}. Then press Done.")
+        if was["state"] in ("testing", "driving") and j["state"] != was["state"]:
             S.changed()     # a test that failed on the board is a problem of the design
         if j["state"] == "ended" and j.get("said") not in ("", "Stopped."):
             S.say(j["said"], j.get("wrong", False))
@@ -132,8 +132,18 @@ def _facts():
     if _now["for"] == S.version or S.ctx is None:
         return
     _now["for"], _now["able"] = S.version, bench.able(S.ctx.ckt)
+    _now["drives"] = _driven() if drives.of(S.data) else None
     _now["on"] = {p.port: bench.on_it(S.design.root, S.data, p) for p in _now["plugs"] or []}
     redraw()
+
+
+def _driven() -> dict:
+    try:
+        got = drives.standing(S.design)
+        return {**got, "last": drives.verdict(S.design.root, got["rows"][-1]["n"]) if got["rows"] else None}
+    except (CommandError, OSError, KeyError, ValueError) as e:
+        traceback.print_exc()
+        return {"said": f"The drives can't be read: {e}.", "rows": [], "last": None, "state": "none"}
 
 
 def tick():
@@ -201,13 +211,14 @@ def answer(yes: bool):
     redraw()
     if not yes:
         return bench.answer(root, a["at"], "no", "They said no. Don't ask again unless they bring it up.")
-    if a["do"] in ("upload", "test", "listen"):
+    if a["do"] in ("upload", "test", "listen", "drive"):
         if occupied():
             return bench.answer(root, a["at"], "no", "The board is busy with something they started.")
-        if _now["plugs"] is None or not any(p.port == a["port"] for p in _now["plugs"]):
-            return bench.answer(root, a["at"], "no", f"There is no board on {a['port']} any more.")
+        for port in (a["port"], a.get("gauge_port") or a["port"]):
+            if not any(p.port == port for p in _now["plugs"] or []):
+                return bench.answer(root, a["at"], "no", f"There is no board on {port} any more.")
         bench.answer(root, a["at"], "seen", going=True)
-        return begin({"ref": a["ref"], "port": a["port"], **({"upload": True} if a["do"] == "upload" else {"tests": a["names"]} if a["do"] == "test" else {"speed": a.get("speed") or 0})}, a)
+        return begin({"ref": a["ref"], "port": a["port"], **({"drive": True, **{k: a[k] for k in ("gauge_port", "movement", "where", "purpose")}} if a["do"] == "drive" else {"upload": True} if a["do"] == "upload" else {"tests": a["names"]} if a["do"] == "test" else {"speed": a.get("speed") or 0})}, a)
     ok = pass_on(a["do"], **({"text": a["text"]} if a["do"] == "send" else {}))
     bench.answer(root, a["at"], "done", {"send": "Sent.", "restart": "Restarted.", "stop": "Stopped listening."}[a["do"]] if ok else "Nothing is listening to the board. Listen first.")
 
@@ -364,6 +375,148 @@ class ATLAS_OT_board_test(Acts, bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _others(self, context):
+    _others.kept = [(p.port, p.called[:1].upper() + p.called[1:], "") for p in _now["plugs"] or []]     # Blender needs the texts to stay
+    return _others.kept or [("", "None", "")]
+
+
+class ATLAS_OT_drive_start(Acts, bpy.types.Operator):
+    """Have the real robot drive by itself while the second board on it measures, and judge that by the goals of the movement"""
+    bl_idname, bl_label = "atlas.drive_start", "Drive the real robot"
+    robot: EnumProperty(name="Board that drives", items=_others, options={"SKIP_SAVE"})
+    gauge: EnumProperty(name="Board that measures", items=_others, options={"SKIP_SAVE"})
+    where: StringProperty(name="Where", description="The place and floor, in a few words")
+    fit: BoolProperty(name="Only to correct the model", description="This drive then never counts as a check of the design", options={"SKIP_SAVE"})
+
+    def _plan(self) -> dict | None:
+        try:
+            if S.refused():
+                return None
+            if occupied():
+                raise CommandError("the board is still busy")
+            plan = drives.ready(S.design)
+            if len(_now["plugs"] or []) < 2:
+                raise CommandError("plug in both boards of the robot by USB first")
+            return plan
+        except CommandError as e:
+            S.say(str(e)[:1].upper() + str(e)[1:] + ".", True)
+            return None
+
+    def invoke(self, context, event):
+        if (plan := self._plan()) is None:
+            return {"CANCELLED"}
+        self.text = [f"{plan['movement']}: {len(plan['goals'])} goal{'s' * (len(plan['goals']) != 1)} of simulation {plan['run']} will judge it.",
+                     f"The programs of {plan['setup']['robot']} and {plan['setup']['gauge']} replace what is on the two boards, which can't be brought back from here.",
+                     "It asks you to switch the battery on and starts only when you press Done. Stay within reach of its switch."]
+        try:
+            robot, other = drives.pair(S.design.root, S.data, _now["plugs"])
+            self.robot, self.gauge = robot.port, other.port
+        except CommandError:
+            self.gauge = _now["plugs"][1].port
+        return context.window_manager.invoke_props_dialog(self, width=460, confirm_text="Replace the programs and drive")
+
+    def draw(self, context):
+        from .panels import paragraphs
+        k = context.preferences.system.ui_scale
+        for text in self.text:
+            paragraphs(self.layout, context, text, wide=440 * k)
+        for name in ("robot", "gauge", "where", "fit"):
+            self.layout.prop(self, name)
+        if self.robot == self.gauge:
+            row = self.layout.row()
+            row.alert = True
+            row.label(text="Choose two different boards", icon="ERROR")
+
+    def execute(self, context):
+        if (plan := self._plan()) is None:
+            return {"CANCELLED"}
+        if self.robot == self.gauge:
+            S.say("The robot's board and the one that measures are two boards. Choose each.", True)
+            return {"CANCELLED"}
+        key = next((p.key for p in _now["plugs"] if p.port == self.gauge), "")
+        begin({"ref": plan["setup"]["robot"], "port": self.robot, "drive": True, "movement": plan["movement"], "gauge_port": self.gauge, "gauge_key": key, "where": self.where, "purpose": "fit" if self.fit else "check"})
+        return {"FINISHED"}
+
+
+class ATLAS_OT_drive_hand(WithDesign, bpy.types.Operator):
+    """Say what you measured by hand after a drive"""
+    bl_idname, bl_label = "atlas.drive_hand", "Measured by hand"
+    drive: IntProperty(options={"SKIP_SAVE", "HIDDEN"})
+    tape: BoolProperty(name="Measured with a tape", options={"SKIP_SAVE"})
+    went: FloatProperty(name="Went (mm)", description="In a straight line from where it started to where it stands", min=0, options={"SKIP_SAVE"})
+    aside: FloatProperty(name="Aside, to the left (mm)", description="How far it stands beside the line it was aimed along. To the right is negative", options={"SKIP_SAVE"})
+    error: FloatProperty(name="Exact to (mm)", min=.5, default=drives.TAPE, options={"SKIP_SAVE"})
+    touched: EnumProperty(name="It touched", items=[("unsaid", "Not said", ""), ("no", "Nothing", ""), ("yes", "Something", "")], options={"SKIP_SAVE"})
+    meter: BoolProperty(name="Measured the battery with a multimeter", options={"SKIP_SAVE"})
+    battery: FloatProperty(name="Battery, motors at rest (V)", min=0, options={"SKIP_SAVE"})
+    battery_error: FloatProperty(name="Exact to (V)", min=.001, default=.05, options={"SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        h = drives.load(S.design.root, self.drive)["hand"]
+        self.drive = drives.load(S.design.root, self.drive)["n"]
+        self.tape, self.went, self.aside, self.error = "went" in h, h.get("went", 0), h.get("aside", 0), h.get("error", drives.TAPE)
+        self.meter, self.battery, self.battery_error = "battery" in h, h.get("battery", 0), h.get("battery_error", .05)
+        self.touched = {None: "unsaid", True: "yes", False: "no"}[h.get("touched")]
+        return context.window_manager.invoke_props_dialog(self, width=360, confirm_text="Keep")
+
+    def draw(self, context):
+        for on, names in ((None, ("tape",)), ("tape", ("went", "aside", "error")), (None, ("touched", "meter")), ("meter", ("battery", "battery_error"))):
+            col = self.layout.column()
+            col.enabled = on is None or getattr(self, on)
+            for name in names:
+                col.prop(self, name)
+
+    def execute(self, context):
+        tape, meter = (lambda v: v if self.tape else None), (lambda v: v if self.meter else None)
+        try:
+            drives.by_hand(S.design.root, self.drive, tape(self.went), tape(self.aside), tape(self.error), {"unsaid": None, "yes": True, "no": False}[self.touched], meter(self.battery), meter(self.battery_error))
+        except CommandError as e:
+            S.say(str(e)[:1].upper() + str(e)[1:] + ".", True)
+            return {"CANCELLED"}
+        _now["for"] = None
+        S.changed()
+        return {"FINISHED"}
+
+
+class ATLAS_OT_drive_look(WithDesign, bpy.types.Operator):
+    """Show what was measured in this drive beside what was predicted"""
+    bl_idname, bl_label, bl_options = "atlas.drive_look", "A real drive", {"INTERNAL"}
+    drive: IntProperty(options={"SKIP_SAVE", "HIDDEN"})
+
+    def invoke(self, context, event):
+        self.lines = drives.in_words(drives.verdict(S.design.root, self.drive))
+        return context.window_manager.invoke_popup(self, width=640)
+
+    def draw(self, context):
+        from .panels import paragraphs
+        k = context.preferences.system.ui_scale
+        for text in self.lines:
+            paragraphs(self.layout, context, text.strip(), "DOT" if text.startswith("  ") else "NONE", wide=620 * k)
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+
+class ATLAS_OT_drive_learn(WithDesign, bpy.types.Operator):
+    """Give this drive to Real versus predicted, which finds the values that explain it"""
+    bl_idname, bl_label = "atlas.drive_learn", "Correct the model with it"
+    drive: IntProperty(options={"SKIP_SAVE", "HIDDEN"})
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event, title=f"Correct the model with drive {self.drive}?", confirm_text="Correct the model", message="From then on it doesn't count as a check of the design any more, and that can't be undone.")
+
+    def execute(self, context):
+        try:
+            said = drives.learn(S.design.root, S.design, self.drive)
+        except CommandError as e:
+            S.say(str(e)[:1].upper() + str(e)[1:] + ".", True)
+            return {"CANCELLED"}
+        S.say(said[-1] if said else "Real versus predicted has this drive already.")
+        _now["for"] = None
+        S.changed()
+        return {"FINISHED"}
+
+
 class ATLAS_OT_board_listen(WithDesign, bpy.types.Operator):
     """Show what the board prints. Its program keeps running"""
     bl_idname, bl_label, bl_options = "atlas.board_listen", "Listen", {"INTERNAL"}
@@ -440,7 +593,7 @@ class ATLAS_OT_board_hands(WithDesign, bpy.types.Operator):
 
     @classmethod
     def description(cls, context, props):
-        return "It is set, so the test can go on" if props.said == "yes" else "It can't be set. The test ends here"
+        return "It is done, so it can go on" if props.said == "yes" else "It can't be done. It ends here"
 
     def execute(self, context):
         pass_on("done", said=self.said)
@@ -540,6 +693,26 @@ def question(la, context, wide=None):
     row.operator("atlas.board_answer", text="No", icon="X").yes = 0
 
 
+def _drives(la, context, wide):
+    """How the real robot stands, and its last drives."""
+    from .panels import paragraphs
+    if (got := _now["drives"]) is None:
+        return
+    box = la.box()
+    paragraphs(box, context, got["said"], {"proven": "CHECKMARK", "failed": "ERROR"}.get(got["state"], "AUTO"), wide=wide)
+    for x in reversed(got["rows"][-4:]):
+        row = box.row(align=True)
+        came = {"passed": "passed", "failed": "failed", "unsure": "not settled", "unusable": "can't be judged"}[x["came"]]
+        more = "older design" if x["old"] else "for the model" if x["purpose"] == "fit" else "stand-in" if x["why_not"] else ""
+        row.operator("atlas.drive_look", text=f"{x['n']}: {came}{', ' + more if more else ''}", icon={"passed": "CHECKMARK", "failed": "CANCEL"}.get(x["came"], "QUESTION"), translate=False).drive = x["n"]
+        row.operator("atlas.drive_hand", text="", icon="DRIVER_DISTANCE").drive = x["n"]
+        if not x["old"] and x["purpose"] == "check" and x["came"] != "unusable":
+            row.operator("atlas.drive_learn", text="", icon="MOD_PHYSICS").drive = x["n"]
+    col = box.column()
+    col.enabled = not occupied()
+    col.operator("atlas.drive_start", text="Drive the real robot…", icon="AUTO")
+
+
 def drawn(la, context, wide=None):
     from .panels import paragraphs
     say = lambda where, text, icon="NONE": paragraphs(where, context, text, icon, wide=wide)
@@ -585,6 +758,7 @@ def drawn(la, context, wide=None):
     col.operator("atlas.board_upload", text=f"Put the program of {ref()} on it…", icon="EXPORT")
     if code_tests.of(S.data):
         col.operator("atlas.board_test", text="Run code tests on it…", icon="EXPERIMENTAL")
+    _drives(la, context, wide)
     row = la.row(align=True)
     if busy():
         row.operator("atlas.board_stop", icon="CANCEL")
@@ -670,7 +844,7 @@ def _header(self, context):
     la.menu("ATLAS_MT_board_speed", text=f"{now} baud" if now else "Speed")
 
 
-CLASSES = [ATLAS_OT_board_look, ATLAS_OT_board_pick, ATLAS_OT_board_upload, ATLAS_OT_board_test, ATLAS_OT_board_listen, ATLAS_OT_board_stop, ATLAS_OT_board_restart, ATLAS_OT_board_speed, ATLAS_MT_board_speed, ATLAS_OT_board_send,
+CLASSES = [ATLAS_OT_drive_start, ATLAS_OT_drive_hand, ATLAS_OT_drive_look, ATLAS_OT_drive_learn, ATLAS_OT_board_look, ATLAS_OT_board_pick, ATLAS_OT_board_upload, ATLAS_OT_board_test, ATLAS_OT_board_listen, ATLAS_OT_board_stop, ATLAS_OT_board_restart, ATLAS_OT_board_speed, ATLAS_MT_board_speed, ATLAS_OT_board_send,
            ATLAS_OT_board_hands, ATLAS_OT_board_answer, ATLAS_OT_board_output, ATLAS_MT_board_records, ATLAS_OT_test_beside, ATLAS_PT_board, ATLAS_PT_board_2d, ATLAS_PT_board_popup]
 
 
