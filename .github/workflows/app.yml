@@ -1,0 +1,55 @@
+# Builds the whole app and packs it into a .zip. Only by hand: it takes some hours, and a person decides what is given out.
+name: App
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  windows:
+    name: Windows .zip
+    runs-on: windows-2022
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Files in Git LFS, without Blender's test files
+        run: git lfs pull --exclude "tests/files/**"
+      - name: Blender's libraries (6.6 GB)
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Free
+          git submodule update --init --checkout --depth 1 lib/windows_x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force .git/modules/lib/windows_x64/lfs/objects
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: What compiles
+        run: |
+          python -m venv build_tools_venv
+          build_tools_venv/Scripts/python -m pip install --disable-pip-version-check cmake==3.31.6 ninja==1.13.2
+      - name: Build
+        run: ./build_atlas.bat $env:NUMBER_OF_PROCESSORS
+      - name: Pack
+        run: python build_files/utils/make_colosseum_zip.py --source "${{ github.server_url }}/${{ github.repository }}"
+      - name: Unpack it elsewhere, set it up and start it, as somebody who downloaded it would
+        run: |
+          $to = Join-Path $env:RUNNER_TEMP app
+          Expand-Archive build/packages/*.zip $to
+          $app = (Get-ChildItem $to)[0].FullName
+          & "$app/5.2/python/bin/python.exe" "$app/atlas_deps/setup.py" --yes
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$app/blender.exe" --background --app-template Atlas --python-exit-code 1 --python-expr "from atlas import ui; import bpy; assert 'atlas.ui' in __import__('sys').modules"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: colosseum-windows-x64
+          path: build/packages/
+          compression-level: 0
+          if-no-files-found: error

@@ -1,0 +1,25 @@
+name: A wrong result
+description: Colosseum said something holds, fits or works, and it doesn't, or the other way round
+labels: [wrong result]
+body:
+  - type: textarea
+    id: said
+    attributes:
+      label: What did you make, and what did Colosseum say?
+      description: Add the design.atlas.json if you may share it. Look through it first; it can hold names and notes.
+    validations:
+      required: true
+  - type: textarea
+    id: right
+    attributes:
+      label: What is right, and how do you know?
+      description: A calculation, a data sheet, another program, a measurement.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The commit, or the name of the .zip
+    validations:
+      required: true

@@ -1,0 +1,124 @@
+# The rover from its design to a release, and the tests, without the app and without a robot.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [atlas, main]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      all:
+        description: Every test, not only the short ones
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHONIOENCODING: utf-8
+  PIP_CACHE_DIR: ${{ github.workspace }}\.pip
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  short:
+    name: Rover and short tests
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/
+            /atlas_deps/
+            /build_files/colosseum_headless/
+            /build_files/utils/make_colosseum_zip.py
+            /doc/closed-loop-robot/
+            /extern/bullet2/
+            /intern/atlas_mcu/
+            /intern/atlas_physics/
+            /scripts/modules/atlas/
+            /tests/atlas/
+            /ATLAS.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .pip
+          key: pip-short-${{ hashFiles('atlas_deps/headless.lock') }}
+      - name: Get what it needs, and try each tool once
+        run: python atlas_deps/setup.py --headless --yes
+      - name: The rover, from a missed goal to a release
+        run: python doc/closed-loop-robot/demo.py build/rover-demo
+      - name: Short tests
+        run: python tests/atlas/run_all.py (Get-Content tests/atlas/short.txt) --none-skipped --report build/tests.xml
+      - name: Summary
+        if: always()
+        run: python .github/summary.py build/tests.xml build/rover-demo/result.json >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rover-and-short-tests
+          path: |
+            build/tests.xml
+            build/rover-demo/result.json
+            build/rover-demo/*.csv
+            build/rover-demo/releases/
+          include-hidden-files: true
+
+  all:
+    name: Every test
+    if: github.event_name == 'schedule' || inputs.all
+    runs-on: windows-2022
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/
+            /atlas_deps/
+            /build_files/colosseum_headless/
+            /build_files/utils/make_colosseum_zip.py
+            /doc/closed-loop-robot/
+            /extern/bullet2/
+            /intern/atlas_mcu/
+            /intern/atlas_physics/
+            /scripts/modules/atlas/
+            /tests/atlas/
+            /ATLAS.md
+          sparse-checkout-cone-mode: false
+      - name: KiCad's libraries, which are in Git LFS
+        run: git lfs pull --include "scripts/modules/atlas/libraries/**"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .pip
+          key: pip-all-${{ hashFiles('atlas_deps/*.lock') }}
+      - name: Get what they need, and try each tool once
+        run: python atlas_deps/setup.py --tests --yes
+      - name: Every test
+        # KiCad, LibreLane, MuJoCo and a Linux with Python aren't here, so the tests that need them are skipped, and named.
+        run: python tests/atlas/run_all.py --at-once 2 --again --report build/tests.xml
+      - name: Summary
+        if: always()
+        run: python .github/summary.py build/tests.xml >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: every-test
+          path: build/tests.xml

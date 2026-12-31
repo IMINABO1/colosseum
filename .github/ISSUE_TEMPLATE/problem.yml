@@ -1,0 +1,20 @@
+name: Something doesn't work
+description: Setting up, a crash, or a button that does nothing
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, what happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: tools
+    attributes:
+      label: What does "setup_atlas.bat --look" or "py -3.13 atlas_deps/setup.py --headless --look" say?
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Windows version, and the commit or the name of the .zip
+    validations:
+      required: true
