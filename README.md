@@ -10,7 +10,7 @@ A small robot drives at a wall in a simulation and has to stop in time. Its firs
 
 You need Windows 10 or 11 (64 bit), [Git](https://git-scm.com/downloads/win), [Python 3.13](https://www.python.org/downloads/windows/), and the [Build Tools for Visual Studio](https://visualstudio.microsoft.com/downloads/) with "Desktop development with C++".
 
-Get only what this needs, about 80 MB. In a Command Prompt, with the address of this page in the place of `ADDRESS`:
+Get only what this needs, about 50 MB. In a Command Prompt, with the address of this page in the place of `ADDRESS`:
 
 ```
 git clone --depth 1 --filter=blob:none --no-checkout ADDRESS colosseum
