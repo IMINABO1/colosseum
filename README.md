@@ -1,6 +1,6 @@
 # Colosseum
 
-An app for designing real hardware, built on Blender. The parts, the circuit, the circuit board and the program on it are one design, checked by one set of rules and simulated together. You and an AI assistant change it through the same commands.
+An app for designing real hardware, built from [Blender](https://www.blender.org) 5.2, the free 3D suite, whose authors wrote most of the code here. The parts, the circuit, the circuit board and the program on it are one design, checked by one set of rules and simulated together. You and an AI assistant change it through the same commands.
 
 **This is an early test version.** It is for people who want to try it, take it apart or help. Don't rely on it alone for anything that could hurt somebody or cost you a lot.
 
@@ -10,13 +10,12 @@ A small robot drives at a wall in a simulation and has to stop in time. Its firs
 
 You need Windows 10 or 11 (64 bit), [Git](https://git-scm.com/downloads/win), [Python 3.13](https://www.python.org/downloads/windows/), and the [Build Tools for Visual Studio](https://visualstudio.microsoft.com/downloads/) with "Desktop development with C++".
 
-Get only what this needs, about 20 MB. In a Command Prompt, with the address of this page in the place of `ADDRESS`:
+Get only what this needs, about 80 MB. In a Command Prompt, with the address of this page in the place of `ADDRESS`:
 
 ```
 git clone --depth 1 --filter=blob:none --no-checkout ADDRESS colosseum
 cd colosseum
 git sparse-checkout set --no-cone /atlas_deps/ /build_files/colosseum_headless/ /build_files/utils/make_colosseum_zip.py /doc/closed-loop-robot/ /extern/bullet2/ /intern/atlas_mcu/ /intern/atlas_physics/ /scripts/modules/atlas/ /tests/atlas/ /quickstart.bat /ATLAS.md
-set GIT_LFS_SKIP_SMUDGE=1
 git checkout
 quickstart.bat
 ```

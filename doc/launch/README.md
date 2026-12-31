@@ -4,23 +4,32 @@ State of 31 December 2026. Nothing has been published.
 
 ## Were there secrets in the code or its history?
 
-All 79 commits on top of Blender were searched, on every branch: 1,238 different files and versions of files, and the messages.
+The first 79 commits on top of Blender were searched, on every branch: 1,238 different files and versions of files, and the messages. In the ones since then, the lines that were added.
 
 - **No** passwords, private keys, access tokens or addresses with a password in them, and no folders or files of a person. What looks like one is a made-up example (`you@example.com`, `pi@raspberrypi.local`).
-- **Every commit has its author's name and e-mail address**, which everybody can read once it is on GitHub. GitHub has an address that hides yours, but the commits that are there would have to be written anew.
+- **Every commit has its author's name and e-mail address**, which everybody can read once it is on GitHub. That address may be public, and no commit names a co-author.
 - **A .zip built on a person's computer** has the name of their Windows account in `blender.exe`, as part of the folder it was compiled in. The packer says so. One built by GitHub doesn't.
 - Not searched: the inside of KiCad's two libraries, and Blender's own history, which is public already.
 
 ## The source on GitHub
 
-1. **Make the repository.** This copy of the code has only the last commit of Blender's history, and GitHub refuses a push from such a copy unless it has the rest. Two ways:
-   - A fork of [blender/blender](https://github.com/blender/blender), which has Blender's commit that this is based on (checked). Little to upload. GitHub shows it as a fork, and searches leave forks out by default.
-   - A repository of its own, after `git fetch --unshallow`, which gets Blender's whole history (more than 1 GB).
-2. **Large files.** 877 MB are in Git LFS, 793 MB of them Blender's own test files. They count against the storage and the traffic of whoever owns the repository, also each time somebody downloads them. `quickstart.bat` and the short tests need none of them; the app and KiCad's parts need about 85 MB.
-3. **Push** to the new address, never to `origin`, which is Blender's own server.
-4. In the settings: turn on Actions and private reports of security problems, and make the check *Rover and short tests* a condition for pull requests.
+A repository of its own, not a fork. Its first commit is Blender 5.2.6 with a message that says who wrote it, and Colosseum's commits follow with their dates and messages. Blender's older history stays with Blender.
 
-Not tried, because it needs a push: whether GitHub takes the large files in a fork, and both workflows.
+```
+python build_files/utils/make_public_copy.py ..\colosseum-public.git
+```
+
+It was tried here: 158 MB to upload, no file above 30 MB, and no Git LFS. GitHub refuses a push above 2 GB and a file above 100 MB.
+
+**Why not Blender's whole history?** The code alone would just fit: GitHub says its own copy of Blender has 1.5 GB. But since May 2025 it points to large files in Git LFS, and [GitHub blocks a push](https://docs.github.com/en/repositories/working-with-files/managing-large-files/resolving-git-large-file-storage-upload-failures) that points to such files without having them. Every old version of them would have to be uploaded as well. The newest alone are 877 MB, and each full download by anybody counts against the owner's [10 GB a month](https://docs.github.com/en/billing/concepts/product-billing/git-lfs): about a dozen people.
+
+**What this costs:** the commits in the copy have other numbers than the ones here, so an app that is given out has to be built from the copy. The copy leaves out `tests/files`, which only Blender's own tests need. A new version of Blender arrives in it as one commit.
+
+1. Create an empty repository and push `main` of the copy to it, never to `origin`, which is Blender's own server.
+2. In the settings: turn on Actions and private reports of security problems, and make the check *Rover and short tests* a condition for pull requests.
+3. To bring it up to date later, make a new copy and push it. The same commits always get the same numbers, so it goes on top of the old ones.
+
+Not tried, because it needs a push: both workflows.
 
 ## The app as a .zip
 

@@ -18,7 +18,6 @@ py -3.13 tests/atlas/run_all.py (Get-Content tests/atlas/short.txt) --none-skipp
 Every test needs more, about 550 MB to download, and takes from half an hour to some hours:
 
 ```
-git lfs pull --include "scripts/modules/atlas/libraries/**"
 py -3.13 atlas_deps/setup.py --tests
 py -3.13 tests/atlas/run_all.py --again
 ```
