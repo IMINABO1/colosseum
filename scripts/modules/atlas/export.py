@@ -302,6 +302,11 @@ def drawings(design, folder: Path) -> list[Path]:
     return drawings(design, folder)
 
 
+def inspections(design, folder: Path) -> list[Path]:
+    from .inspection import plans
+    return plans(design, folder)
+
+
 def robots(design, folder: Path) -> list[Path]:
     """The packages for robot simulators that were asked for before, brought up to date."""
     from . import robot
@@ -342,7 +347,7 @@ def _publish(staged: Path, before: Path, names: list[str], folder: Path):
 def written(design, folder: Path, draft: bool = False) -> list[Path]:
     """Every file it takes to make the design, written into an empty folder."""
     from . import harness
-    return [p for make in (step, partial(board_files, draft=draft), parts_list, harness.files, pins_files, programs, chip_files, drawings) for p in make(design, folder)]
+    return [p for make in (step, partial(board_files, draft=draft), parts_list, harness.files, pins_files, programs, chip_files, drawings, inspections) for p in make(design, folder)]
 
 
 def everything(design, draft: bool = False) -> list[Path]:
@@ -350,6 +355,7 @@ def everything(design, draft: bool = False) -> list[Path]:
     A board with open errors is only written as a draft, which goes into a folder of its own."""
     if not draft:
         _fit_to_make(design)
+    from . import inspection
     folder, work = design.root / ("export-draft" if draft else "export"), design.root / ".atlas"
     folder.mkdir(exist_ok=True)
     work.mkdir(exist_ok=True)
@@ -359,6 +365,9 @@ def everything(design, draft: bool = False) -> list[Path]:
         new.mkdir()
         made = written(design, new, draft)
         names = [p.relative_to(new).as_posix() for p in made]
+        for name in names:
+            if name.endswith("-inspection.csv") and (folder / name).is_file():
+                (new / name).write_bytes(inspection.keep(design, folder / name, (new / name).read_bytes()))
         _publish(new, before, names, folder)
     out = [*(folder / name for name in names), *packages]
     kept = folder / ".atlas_export.json"
@@ -370,7 +379,7 @@ def everything(design, draft: bool = False) -> list[Path]:
     now = {name_of(p) for p in out}
     for name, stamp in before.items():
         old = folder / name
-        if name not in now and ".." not in Path(name).parts and not Path(name).is_absolute() and old.is_file() and old.stat().st_mtime_ns == stamp:
+        if name not in now and ".." not in Path(name).parts and not Path(name).is_absolute() and old.is_file() and old.stat().st_mtime_ns == stamp and not (name.endswith("-inspection.csv") and inspection.filled(old)):
             old.unlink()
             if old.parent != folder and not any(old.parent.iterdir()):
                 old.parent.rmdir()

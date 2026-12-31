@@ -43,7 +43,7 @@ Work from the ground up, like an engineer:
 3. Board: set_board, place_part, autoroute. Keep parts that belong together close. If they'll etch it at home, set_board made="home" before routing; exporting writes board-etch.pdf to print. atlas_place puts parts down for you; then autoroute. Use layers=4 with GND on in1 and the supply on in2 when two layers don't route. If a factory will solder it, set assembled=true, look each part up on the web and store what you read with set_sourcing; never guess a number or a price.
    USB, Ethernet, memory and other fast signals need set_fast_nets, with the ohms and lengths from the standard or datasheet; a chip that takes much current or takes it suddenly needs set_supply. Give nets that switch quickly their swing and rise with set_crosstalk, and nets that are easily disturbed, such as analog inputs, the noise they can bear; without that nobody checks crosstalk. Ask atlas_signals for the width before you route. Before a board is made, run atlas_kicad: KiCad checks the copper on its own, and what it finds counts even when atlas_check finds nothing. If either couldn't be measured, say so, and never call that a pass.
 4. Parts: name the main dimensions with set_param and use them as "=wall*2" so everything follows. Build the first feature, then faces, holes, posts.
-   For a workshop, atlas_drawing draws a part. Where a face or hole has to be true or in its place for the thing to work, name what it is measured from with set_datum and say so with add_geometric_tolerance; leave the rest to the usual tolerances, because each one costs money. add_section cuts the part open.
+   For a workshop, atlas_drawing draws a part. Where a face or hole has to be true or in its place for the thing to work, name what it is measured from with set_datum and say so with add_geometric_tolerance; leave the rest to the usual tolerances, because each one costs money. add_section cuts the part open. atlas_inspection says what to measure on the made part, and reads the filled list back.
 5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Gears: add_gears makes a pair that fits, and once each is on its revolute joint, gear_joints makes them turn each other; then drive only one of them. Put screws in with add_screw; it finds the threaded hole behind and picks the length. When there are several copies of a thing, or many components, put each thing's components in a named group (group, arrange_groups), as the person sees them in the Assembly list. Do that too when they ask you to group, sort or tidy the parts.
 6. Where timing matters (capacitors, coils, motors, PWM, filters, op-amps), run atlas_simulate or atlas_frequency; atlas_check only knows the steady state. atlas_analyse says how long a battery lasts, sweeps values, tries tolerances, and finds distortion, noise, stability and truth tables. If you have the maker's SPICE model, set_spice_model uses it.
    For how the assembly moves, falls, slides, balances or floats, and whether it survives being dropped, run atlas_motion. When a movement is what the design is for, give it a name and controls, so they can run and adjust it themselves. A simulation is always atlas_motion or atlas_simulate, because the Simulation tab is where the person watches it: never a script, an engine of your own or a video. When it can't show something, say what is missing. Never say a movement works if they can't play it there. It is an ordinary room on Earth unless set_surroundings says otherwise. Its broken pieces have names such as base_frag_1, which the person can select and rename: atlas_fragments lists and renames them, and atlas_look goes to one. When they ask to see a simulation, play it for them: atlas_look with view "simulation" opens the tab and plays a movement by its name. The note under their message says which are saved, and that is newer than anything said before about what the tab can play.
@@ -388,6 +388,27 @@ def atlas_drawing(part: str, paper: str = "A4", projection: str = "first") -> li
     for page, to in zip(pages, shown):
         render_png(page, to, width=2000, margin=0)
     return [*(Image(path=str(p)) for p in shown), "\n".join(said)]
+
+
+@tool
+def atlas_inspection(part: str, file: str = "", paper: str = "A4", projection: str = "first") -> list:
+    """What to measure on a made part, and whether what was measured is right.
+    Without file it writes export/<part>-inspection.pdf, the drawing with a number at every size and tolerance and a list to print, and <part>-inspection.csv to fill in: for each number its limits, a tool that is exact enough, and whether it is checked on every piece or only the first. It shows the numbered drawing.
+    file: that list, filled in with a column for each piece. It says of each piece whether it passes, fails, is too close to a limit to call or isn't finished, and adds the bonus of positions at the tightest size. Never fill in or change a value yourself: only the person has measured the part. A size that was calculated is no measurement."""
+    from atlas import inspection
+    from atlas.draw.display import render_png
+    d = design()
+    if file:
+        p, verdicts, notes = inspection.results(d, part, ROOT / file)
+        return ["\n".join([*notes, *(row for v in verdicts for row in inspection.told(v))])]
+    out, folder = _picture(), here().resolve() / "export"
+    folder.mkdir(exist_ok=True)
+    p, files = inspection.save(d, part, folder, paper, projection)
+    shown = [out if i == 1 else out.with_stem(f"{out.stem}-{i}") for i in range(1, len(p.pages) + 1)]
+    for page, to in zip(p.pages, shown):
+        render_png(page, to, width=2000, margin=0)
+    said = [f"Plan to print: {files[0]}", f"List to fill in: {files[1]}" + (" (what is filled in already was kept)" if inspection.filled(files[1]) else ""), inspection.last(d, part, p), *inspection.words(p), *(f"Not in the plan: {x}" for x in p.lacks)]
+    return [*(Image(path=str(x)) for x in shown), "\n".join(filter(None, said))]
 
 
 @tool

@@ -286,6 +286,16 @@ def _needed(features: list[dict], uses: list) -> list[dict]:
     return features[:max(maker.values()) + 1]
 
 
+def given(m, part: str):
+    """The sizes of a part that a tolerance was given for, or for the step they are in or a dimension they are made from."""
+    said = [k for k in tolerances(m.data) if k.startswith("=") or k.startswith(part + ".")]
+    for f in m.data["parts"][part].get("features", []) if said else ():
+        for path, raw, value, angle in () if f.get("off") else _sizes(f, m.params):
+            full = ".".join([part, f["id"], *path])
+            if any(full == k or full.startswith(k + ".") for k in said) or isinstance(raw, str) and any(k[0] == "=" and names_used(raw[1:]) & _from(m.data["params"], k[1:]) for k in said):
+                yield f["id"], path, raw, value, angle
+
+
 def _tolerance(m, part: str, fid: str, path, raw, value: float, angle: bool) -> tuple[float, float]:
     """What is allowed above and below a size: said for it, for the dimension it is made from, for its part, or usual for the process."""
     said = tolerances(m.data)

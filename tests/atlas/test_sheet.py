@@ -79,6 +79,17 @@ def test_nothing_is_written_over_anything_else():
                         assert not any(sheet._crosses(p, q, a) for p, q in zip(o.pts, o.pts[1:])), (part, paper, projection, t)
 
 
+def test_a_tolerance_of_a_dimension_is_on_the_drawing_of_each_part_it_makes():
+    d = design()
+    d._one({"do": "set_param", "name": "bore", "value": 4.5}, 0)
+    for f in d.data["parts"]["bracket"]["features"]:
+        if f["id"] == "holes":
+            f["size"] = "=bore"
+    d._one({"do": "set_tolerance", "of": "=bore", "plus": .1, "minus": 0}, 0)
+    assert any("holes.size, 4.5: +0.1/-0" in w for w in words(sheet.draw(d, "bracket")[0])), words(sheet.draw(d, "bracket")[0])
+    assert not any("holes.size" in w for w in words(sheet.draw(d, "plate")[0]))
+
+
 def asked():
     """The same parts with datums, geometric tolerances and sections."""
     d = design()
