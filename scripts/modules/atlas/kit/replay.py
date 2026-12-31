@@ -31,7 +31,8 @@ def load(job, here, change=None, cameras=None):
         spec.body(c["body"]).add_camera(name=f"camera_{name}", pos=c["pos"], quat=c["quat"], fovy=c["fov"])
         view = getattr(spec.visual, "global_", None) or getattr(spec.visual, "global")
         view.offwidth, view.offheight = max(view.offwidth, c["size"][0]), max(view.offheight, c["size"][1])
-        spec.visual.headlight.specular = [0, 0, 0]      # its glare on the floor comes and goes when the camera tips by a hair
+        for light in (spec.visual.headlight, *spec.lights):
+            light.specular = [0, 0, 0]      # their glare on the floor comes and goes when the camera tips by a hair
         spec.visual.headlight.ambient = [.35, .35, .35]     # a ceiling keeps the sun out
     m = spec.compile()
     m.actuator_ctrllimited[:] = 0       # a full battery gives a motor more than its rated volts

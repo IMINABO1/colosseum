@@ -596,8 +596,14 @@ for k, c in w.cameras.items():
     out["cams"][k] = {"seen": [int(x.min()), int(x.max()) + 1, int(y.min()), int(y.max()) + 1] if len(x) else None, "spots": np.concatenate(spots).tolist() if spots else []}
 b = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, w.about["places"]["chassis"]["body"]); x = w.about["places"]["chassis"]
 R = d.xmat[b].reshape(3, 3)
+q, bright = m.jnt_qposadr[m.body_jntadr[b]], []
+for tip in (-.001, 0, .001):
+    s = d.qpos[q + 3:q + 7].copy(); mujoco.mju_mulQuat(d.qpos[q + 3:q + 7], s, np.array([1, 0, tip / 2, 0])); mujoco.mj_forward(m, d)
+    bright.append(float(w.observe()["observation.images.on_it"][-15:].mean())); d.qpos[q + 3:q + 7] = s; mujoco.mj_forward(m, d)
+out["bright"] = bright
 out["frame"] = w.frame.tolist(); out["chassis"] = [(d.xpos[b] + R @ np.array(x["at"])).tolist(), (R @ np.array(x["turn"]).reshape(3, 3)).tolist()]""", world=r["world"], folder=r["folder"], crate=crate)
         assert max(got["off"].values()) < .004, got["off"]       # some pixels on edges
+        assert np.ptp(got["bright"]) < 1, ("the floor's brightness hangs on a hair", got["bright"])
         room = np.array(got["frame"])
         for k, c in json.loads((Path(r["folder"]) / "meta" / "atlas.json").read_text(encoding="utf-8"))["cameras"].items():
             seen, spots = got["cams"][k]["seen"], np.array(got["cams"][k]["spots"])
