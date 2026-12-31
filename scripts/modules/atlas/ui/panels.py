@@ -17,7 +17,7 @@ from ..elec.library import fmt, parse_value
 from ..mech import motion as mechanics
 from ..mech.commands import _members
 from ..pad import COLORS
-from . import allow, chat, edit3d, forms, groups, history, kits, loom, motion, notes, pad, release, scene
+from . import allow, changes, chat, edit3d, forms, groups, history, kits, loom, motion, notes, pad, release, scene
 from .edit3d import num
 from .state import S, VIEW_OF, example, home, redraw, settings, view_of
 
@@ -565,6 +565,13 @@ class ReleasePanel(Side):
 
     def draw(self, context):
         release.draw(self.layout, context, paragraphs)
+
+
+class ChangesPanel(Side):
+    bl_label, bl_category, bl_order, bl_options = "Changes", history.TAB, -1, {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        changes.draw(self.layout, context, paragraphs)
 
 
 class ATLAS_PT_problems(bpy.types.Panel):
@@ -1363,7 +1370,7 @@ _hidden: list = []
 _saved: list = []
 CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_open_alert, ATLAS_OT_undo_since, ATLAS_OT_explode, ATLAS_OT_open_checks, ATLAS_OT_close_checks,
            ATLAS_OT_accept, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_part, ATLAS_MT_face]
-PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), *_pair(ReleasePanel, "releases"), *_pair(HistoryPanel, "history"), ATLAS_PT_problems]
+PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), *_pair(ReleasePanel, "releases"), *_pair(ChangesPanel, "changes"), *_pair(HistoryPanel, "history"), ATLAS_PT_problems]
 
 
 def _swap(cls, fn):

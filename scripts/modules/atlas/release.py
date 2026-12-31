@@ -30,23 +30,23 @@ PASS, WAIVED, FAIL, STALE, UNMEASURED, BLOCKED = "pass", "waived", "fail", "stal
 WORDS = {PASS: "holds", WAIVED: "accepted", FAIL: "FAILS", STALE: "OUT OF DATE", UNMEASURED: "NOT CHECKED", BLOCKED: "CAN'T BE CHECKED"}
 GOOD = (PASS, WAIVED)
 UNSEEN = ("E16", "E24", "P17", "P18")       # warnings about what no other rule can know, so a release waits for them
-NEEDS = {"approvals": 1, "independent": False, "bench": False, "accepted_days": 0}
+NEEDS = {"approvals": 1, "independent": False, "bench": False, "accepted_days": 0, "changes": False}
 AREAS = {"elec": "circuit", "board": "board", "mech": "parts and assembly", "chip": "chips", "code": "programs"}
 MADE_OF = {"goal": {"met": PASS, "missed": FAIL, "old": STALE, "unrun": UNMEASURED, "unclear": BLOCKED}, "code_test": {"passed": PASS, "failed": FAIL, "old": STALE, "unrun": UNMEASURED, "wrong": BLOCKED},
            "on_board": {"passed": PASS, "failed": FAIL, "old": STALE, "partial": UNMEASURED, "unsure": UNMEASURED}}
 
 
 @command
-def set_release_needs(d: Design, approvals: int | None = None, independent: bool | None = None, bench: bool | None = None, accepted_days: int | None = None):
+def set_release_needs(d: Design, approvals: int | None = None, independent: bool | None = None, bench: bool | None = None, accepted_days: int | None = None, changes: bool | None = None):
     """What a release of this design takes besides every check. Only when the person asks.
-    approvals: how many different people have to approve it. independent: whoever made the release doesn't count as one of them. bench: every code test must also have passed on a real board. accepted_days: how long an accepted problem counts before somebody has to accept it again, 0 for as long as nothing about it changes."""
+    approvals: how many different people have to approve it. independent: whoever made the release doesn't count as one of them. bench: every code test must also have passed on a real board. accepted_days: how long an accepted problem counts before somebody has to accept it again, 0 for as long as nothing about it changes. changes: everything that is different from the approved release before must belong to a change that somebody agreed to."""
     new = {**needs(d.data)}
     for k, v, least, most in (("approvals", approvals, 1, 9), ("accepted_days", accepted_days, 0, 3650)):
         if v is not None:
             if isinstance(v, bool) or not isinstance(v, int) or not least <= v <= most:
                 raise CommandError(f"{k} must be a whole number from {least} to {most}")
             new[k] = v
-    for k, v in (("independent", independent), ("bench", bench)):
+    for k, v in (("independent", independent), ("bench", bench), ("changes", changes)):
         if v is not None:
             if not isinstance(v, bool):
                 raise CommandError(f"{k} must be true or false")
@@ -117,9 +117,10 @@ def _accepted_by(design, keys: list[str]) -> dict[str, dict]:
     return out
 
 
-def review(design: Design) -> dict:
+def review(design: Design, since: dict | None = None) -> dict:
     """Every check of the design as it is, each with how it stands and what that rests on. It is ready when none is left open.
-    What was never checked, or was checked on an earlier version, is as open as what fails."""
+    What was never checked, or was checked on an earlier version, is as open as what fails. since: what changes.basis gave, if it was already asked."""
+    from . import changes
     from .rules import Context
     data, rules, ctx = design.data, all_rules(), Context(design)
     report = check(design, ctx=ctx)
@@ -161,6 +162,8 @@ def review(design: Design) -> dict:
     _programs(ctx, rows)
     _outside(design, rows, warnings)
     _drives(design, rows, warnings)
+    for all_, more in zip((rows, warnings), changes.judged(design, since or changes.basis(design), want["changes"])):
+        all_ += more
     _still_accepted(design, want, rows, warnings)
     v = getattr(design, "shown", None)
     off = [{"rule": id, "title": rules[id].title, "was": rules[id].severity, "now": level} for id, level in data["rules"]["severity"].items() if id in rules and _weaker(level, rules[id].severity)]
@@ -292,6 +295,7 @@ def folder(root) -> Path:
 
 def make(design: Design, name: str, why: str, by: str, number: int = 0) -> Path:
     """Release a version. Everything is checked again on just that version, the files are made in a folder nobody sees, and the release appears whole or not at all."""
+    from . import changes
     from .elec.circuit import Circuit
     if not re.fullmatch(r"[A-Za-z0-9][\w.\-]{0,40}", name or "") or name.endswith("."):
         raise CommandError(f"{name!r} can't name a release; use letters, digits, dots and dashes, such as A or 1.2")
@@ -301,7 +305,8 @@ def make(design: Design, name: str, why: str, by: str, number: int = 0) -> Path:
     if to.exists():
         raise CommandError(f"there is a release {name} already, and a release never changes. Pick another name")
     old = frozen(design, number)
-    got = review(old)
+    since = changes.basis(old)
+    got = review(old, since)
     if not got["ready"]:
         left = open_ones(got)
         few = "; ".join(f"{r['what']}: {WORDS[r['state']].lower()}" for r in left[:5])
@@ -317,9 +322,11 @@ def make(design: Design, name: str, why: str, by: str, number: int = 0) -> Path:
         written(old, new / "making")
         ckt = Circuit(old.data)
         about = {"format": 1, "name": name, "why": why.strip(), "by": by.strip(), "when": time.time(), "design": {"name": old.data["name"], "version": old.shown.number, "id": old.shown.id, "tree": old.shown.tree},
-                 "needs": got["needs"], "firmware": _firmware(ckt, new / "firmware"), "parts": _parts(ckt, old), "tools": _tools(old), "tools_needed": sorted(toolchain.needed(old.data)),
+                 "needs": got["needs"], "firmware": _firmware(ckt, new / "firmware"), "parts": _parts(ckt, old), "tools": _tools(old), "tools_needed": sorted(toolchain.needed(old.data)), "change_orders": changes.packed(old, since),
                  **{k: got[k] for k in ("rows", "warnings", "off", "limits", "remarks")}}
         _evidence(old, got, new / "evidence")
+        if since["since"]:
+            (new / "evidence" / changes.KEPT).write_text(json.dumps(since, ensure_ascii=False), encoding="utf-8", newline="\n")
         about |= _since(design, old, got)
         for r in got["rows"]:
             ref = r["id"].partition(":")[2]
@@ -663,6 +670,9 @@ def sheet(a: dict) -> str:
     table("Accepted problems", ("What", "Found", "Why it is accepted", "By"), [(r["what"], r["said"], reason(r), who(r["accepted"])) for r in a["rows"] if r["state"] == WAIVED])
     table("Warnings", ("What", "Found", "Accepted because"), [(r["what"], r["said"], reason(r) if "accepted" in r else "") for r in a["warnings"]])
     table("Rules that are weaker than usual", ("Rule", "Usually", "Here"), [*((f"{r['rule']} {r['title']}", r["was"], r["now"]) for r in a["off"]), *((f"{r['rule']} {r['title']}, {r['limit']}", r["was"], r["now"]) for r in a["limits"])])
+    from .changes import AGREED, BUILT
+    table("Changes in it", ("Change", "Why", "What it touches", "Units already built", "Agreed to by"), [(f"{x['number']}: {x['title']}", x["why"], "; ".join(x["items"][:8]) + (f"; and {len(x['items']) - 8} more" if len(x["items"]) > 8 else ""), BUILT.get(x["built"], "not said"),
+                                                                                                         x["decided"]["by"] if x["state"] == AGREED else "nobody") for x in a.get("change_orders", [])])
     if a["before"]:
         out += [f"## Since release {a['before']['name']}", ""]
         out += [f"- No longer checked: {clean(x)}" for x in a["gone"]]
