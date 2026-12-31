@@ -29,7 +29,7 @@ NEAR = .002                 # mm that a thing may have moved by rounding
 NOT_ASKED = ("lib_footprint_issues", "lib_footprint_mismatch", "footprint_symbol_mismatch", "silk_overlap", "silk_over_copper", "silk_edge_clearance", "text_height", "text_thickness", "missing_courtyard", "track_dangling", "via_dangling")
 SECONDS = 600
 WRITTEN = ".atlas-written.json"     # what Atlas put in a project folder, to tell it from what was done in KiCad
-JUDGED_BY_KICAD = ("P01", "P02", "P03", "P04", "P05", "P06", "P08", "P10", "P11", "P12", "P14", "P15", "P16", "P17")      # rules that would look at Atlas's sketch when the layout is KiCad's file
+JUDGED_BY_KICAD = ("P01", "P02", "P03", "P04", "P05", "P06", "P08", "P10", "P11", "P12", "P14", "P15", "P16", "P17", "P19", "P20")      # rules that would look at Atlas's sketch when the layout is KiCad's file
 
 
 # ---- finding it
@@ -582,5 +582,5 @@ def in_kicad(ctx):
                 yield found(f"KiCad: {f['message']}", "Fix it in KiCad and take the layout over again.", severity=WARNING if f["severity"] == "warning" else "", items=f.get("items", []), symbols=f.get("symbols", []), kind=f.get("type", ""))
     elif now != outside.PASS:
         yield found(f"The real layout is KiCad's file, and KiCad's check of it is {now}. {why}", "Run KiCad's check.", title="KiCad's check is missing", kind=now, items=["layout"])
-    unseen = ["whether its tracks and vias carry their current", *["the impedance of its fast tracks"] * bool(ctx.data["pcb"].get("fast")), *["what its supplies lose"] * bool(ctx.data["pcb"].get("supplies"))]
+    unseen = ["whether its tracks and vias carry their current", *["the impedance of its fast tracks"] * bool(ctx.data["pcb"].get("fast")), *["the crosstalk between its tracks"] * bool(ctx.data["pcb"].get("fast") or ctx.data["pcb"].get("crosstalk")), *["what its supplies lose"] * bool(ctx.data["pcb"].get("supplies"))]
     yield found(f"KiCad doesn't check {in_words(unseen)}, and Atlas can't see this layout.", "Work that out for KiCad's layout by hand, or give Atlas a layout that it can hold.", severity=WARNING, title="Not checked in KiCad's layout", kind="unseen", items=["layout"])

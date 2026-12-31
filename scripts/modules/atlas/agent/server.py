@@ -41,7 +41,7 @@ Work from the ground up, like an engineer:
 1. Read the design (atlas_get) and the commands you need (atlas_commands).
 2. Circuit first: real devices, real values. Add decoupling, series resistors, flyback diodes and a common ground. Find parts with atlas_library, by kind or name; it holds Atlas's own and KiCad's. Take one of KiCad's with atlas_import, or define_device from a datasheet, and give it its limits with set_behaviour. A whole KiCad project comes in with atlas_import_design. The arrange command tidies the drawing, all of it or some parts; use it if they ask or your additions look messy.
 3. Board: set_board, place_part, autoroute. Keep parts that belong together close. If they'll etch it at home, set_board made="home" before routing; exporting writes board-etch.pdf to print. atlas_place puts parts down for you; then autoroute. Use layers=4 with GND on in1 and the supply on in2 when two layers don't route. If a factory will solder it, set assembled=true, look each part up on the web and store what you read with set_sourcing; never guess a number or a price.
-   USB, Ethernet, memory and other fast signals need set_fast_nets, with the ohms and lengths from the standard or datasheet; a chip that takes much current or takes it suddenly needs set_supply. Ask atlas_signals for the width before you route. Before a board is made, run atlas_kicad: KiCad checks the copper on its own, and what it finds counts even when atlas_check finds nothing. If either couldn't be measured, say so, and never call that a pass.
+   USB, Ethernet, memory and other fast signals need set_fast_nets, with the ohms and lengths from the standard or datasheet; a chip that takes much current or takes it suddenly needs set_supply. Give nets that switch quickly their swing and rise with set_crosstalk, and nets that are easily disturbed, such as analog inputs, the noise they can bear; without that nobody checks crosstalk. Ask atlas_signals for the width before you route. Before a board is made, run atlas_kicad: KiCad checks the copper on its own, and what it finds counts even when atlas_check finds nothing. If either couldn't be measured, say so, and never call that a pass.
 4. Parts: name the main dimensions with set_param and use them as "=wall*2" so everything follows. Build the first feature, then faces, holes, posts.
 5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Gears: add_gears makes a pair that fits, and once each is on its revolute joint, gear_joints makes them turn each other; then drive only one of them. Put screws in with add_screw; it finds the threaded hole behind and picks the length. When there are several copies of a thing, or many components, put each thing's components in a named group (group, arrange_groups), as the person sees them in the Assembly list. Do that too when they ask you to group, sort or tidy the parts.
 6. Where timing matters (capacitors, coils, motors, PWM, filters, op-amps), run atlas_simulate or atlas_frequency; atlas_check only knows the steady state. atlas_analyse says how long a battery lasts, sweeps values, tries tolerances, and finds distortion, noise, stability and truth tables. If you have the maker's SPICE model, set_spice_model uses it.
@@ -688,15 +688,15 @@ def atlas_kicad(do: str = "check") -> str:
 
 @tool
 def atlas_signals(ohms: float = 0, layer: str = "top", gap: float = 0) -> str:
-    """The fast tracks and supplies of the board, measured: length, delay and impedance of every net in set_fast_nets, and for every net in set_supply what each pin loses in the copper and how steady it stays.
+    """The fast tracks and supplies of the board, measured: length, delay and impedance of every net in set_fast_nets, for every net in set_supply what each pin loses in the copper and how steady it stays, and how many mV every net beside one in set_crosstalk picks up; null means it couldn't be worked out.
     ohms: also how wide a track on that layer has to be for it, over the filled layers there are. gap: mm to the other track, for a pair. Ask this before you route, then give autoroute the widths."""
-    from atlas.elec import signals, supply
+    from atlas.elec import crosstalk, signals, supply
     ctx = Context(design())
     if not ctx.board.exists:
         raise CommandError("there is no board yet; make one with set_board")
     if ctx.data["pcb"].get("kicad"):
         raise CommandError("this layout is KiCad's file, and Atlas can't measure the tracks in it")
-    return _j({**({"width": signals.width_on(ctx.board, ohms, layer, gap or None)} if ohms else {}), "fast": signals.table(ctx.board), "supplies": supply.table(ctx)})
+    return _j({**({"width": signals.width_on(ctx.board, ohms, layer, gap or None)} if ohms else {}), "fast": signals.table(ctx.board), "supplies": supply.table(ctx), "crosstalk": crosstalk.table(ctx)})
 
 
 @tool

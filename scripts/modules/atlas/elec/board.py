@@ -927,4 +927,4 @@ def autoroute(d: Design, widths: dict | None = None):
     return {"unfinished": sorted(failed | left)}
 
 
-from . import kicad_board, place, signals, sourcing, supply  # noqa: E402,F401
+from . import crosstalk, kicad_board, place, signals, sourcing, supply  # noqa: E402,F401
