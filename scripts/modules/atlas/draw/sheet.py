@@ -18,6 +18,7 @@ LEFT, BELOW, ABOVE, RIGHT = 15.0, 13.0, 17.0, 19.0      # room round a view for 
 TEXT = 2.4                                      # height of the capitals
 INK, GREY = (0, 0, 0, 1), (.35, .35, .35, 1)
 THICK, THIN = .5, .18
+ONE_AXIS = "How well the round shapes share one axis isn't on the drawing. Give them a runout if that matters."
 MANY = 100              # lines in a picture before they are drawn finer
 S = math.sqrt
 VIEWS = {  # right, up, towards the eye
@@ -144,8 +145,19 @@ def _once(seen, behind):
 
 
 @dataclass
+class Said:
+    """Something a drawing asks of a part, for the inspection plan to number. what depends on the kind:
+    overall: axis, round, mm. place: axis, from, to, holes and pins there with their kinds. hole: holes, thread. pin: pins. corner: words, how many. shape: a frames.Control."""
+    kind: str
+    what: tuple
+    box: tuple | None = None        # round its words on the paper, None if they are in the notes
+
+
+@dataclass
 class _Sheet:
     d: Drawing
+    said: list[Said] = field(default_factory=list)
+    lacks: list[str] = field(default_factory=list)      # the notes about sizes it doesn't give
     boxes: list = field(default_factory=list)
     lines: list = field(default_factory=list)       # pieces of line text must keep off
 
@@ -328,26 +340,27 @@ def _spread(want: list[float], gap: float, lo: float, hi: float) -> list[float] 
     return out
 
 
-def _places(s: _Sheet, v: View, marks: dict[float, float], across: bool, text_of, exact=()) -> bool:
-    """A row of positions, each counted from the view's lower left corner or from a datum. marks: each place, and where its line starts. exact: those in a box, which a geometric tolerance says how exact they are."""
+def _places(s: _Sheet, v: View, marks: dict[float, float], across: bool, text_of, exact=()) -> dict[float, tuple] | None:
+    """A row of positions, each counted from the view's lower left corner or from a datum. Gives back where the words of each stand, or None if they don't fit. marks: each place, and where its line starts. exact: those in a box, which a geometric tolerance says how exact they are."""
     x0, y0, x1, y1 = v.frame
     i = 0 if across else 1
     keys = sorted(marks)
     want = [v.on((m, m))[i] for m in keys]
     row = _spread(want, TEXT * 1.55, v.frame[i] - 6, v.frame[i + 2] + 8)
     if row is None:
-        return False
-    edge = y1 if across else x1
+        return None
+    edge, put = y1 if across else x1, {}
     for m, w, at in zip(keys, want, row):
         start = v.on((marks[m], marks[m]))[1 - i]
         pts = [(w, start), (w, edge + 3), (at, edge + 6), (at, edge + 7)] if across else [(start, w), (edge + 3, w), (edge + 6, at), (edge + 7, at)]
         s.line(pts, color=GREY)
         t = text_of(m)
         s.text(*((at, edge + 7.8) if across else (edge + 7.8, at)), t, rot=90 if across else 0)
+        put[m] = s.boxes[-1]
         if m in exact:
             a, b, c, d = at - 1.75, edge + 7.1, at + 1.75, edge + 8.5 + wide(t)
             s.line([(a, b), (c, b), (c, d), (a, d), (a, b)] if across else [(b, a), (b, c), (d, c), (d, a), (b, a)], .2)
-    return True
+    return put
 
 
 def _hole_words(h, thread: str, many: int, other: bool) -> str:
@@ -422,6 +435,11 @@ def _levels(solid) -> list[dict[float, float]]:
 
 def draw(design, part: str, paper: str = "A4", projection: str = "first") -> list[Drawing]:
     """The drawing of a part, in mm on the paper: a sheet with its views, then its sections. projection: first (as in Europe) or third (as in America) angle; the sheet says which."""
+    return [s.d for s in sheets(design, part, paper, projection)]
+
+
+def sheets(design, part: str, paper: str = "A4", projection: str = "first") -> list[_Sheet]:
+    """As draw, with what each sheet says of the part."""
     from . import frames, section
     from ..mech.model import material, part_built
     from ..mech.part import FeatureError
@@ -469,7 +487,15 @@ def draw(design, part: str, paper: str = "A4", projection: str = "first") -> lis
     _strip(s, design, part, spec, built, k, paper, projection, W, notes, material, (1, of))
     for i, (page, scale) in enumerate(more, 2):
         _strip(page, design, part, spec, built, scale, paper, projection, W, ["Sizes in brackets are also on sheet 1."], material, (i, of))
-    return [s.d, *(page.d for page, _ in more)]
+    s.lacks += [*asked.notes, *lost, *uncut]
+    drawn = [q.what[0] for page in (s, *(p for p, _ in more)) for q in page.said if q.kind == "shape"]
+    s.said += [Said("shape", (c,)) for c in asked.controls if not any(c is q for q in drawn)]
+    return [s, *(page for page, _ in more)]
+
+
+def _outer(some) -> list[tuple]:
+    """Holes and pins with their kind, without the pins round a hole, whose place is the same."""
+    return [(kind, h) for kind, h, p in some if kind == "hole" or not any(k == "hole" and math.dist(p, q) < 1e-3 for k, _, q in some)]
 
 
 def _crowded(v: View) -> bool:
@@ -524,11 +550,20 @@ def _dimension(s: _Sheet, views, cells, solid, holes, pins, threads, asked, cuts
     turned = {i for h in pins if (f := _facing(h.out)) for i in [axis[f]] if all(abs(h.d - (hi[j] - lo[j])) < 1e-3 for j in range(3) if j != i)}       # round all over, seen along this axis
     sign = lambda i: "Ø" if turned - {i} else ""
     asked.turned = turned
+    tell = lambda kind, *what, box=None: s.said.append(Said(kind, what, box))
+    overall = lambda i: (0 if turned - {i} and any(q.kind == "overall" and q.what[1] for q in s.said) else tell("overall", i, bool(turned - {i}), float(hi[i] - lo[i]), box=s.boxes[-1]))
+
+    def lacks(note):
+        notes.append(note)
+        s.lacks.append(note)
     x0, y0, x1, y1 = front.frame
     s.size((x0, y0), (x1, y0), 7, sign(0) + say(hi[0] - lo[0]), taken=[section.taken(front, cut) for cut in cuts if cut.axis == 0])
+    overall(0)
     s.size((x0, y0), (x0, y1), 7, sign(2) + say(hi[2] - lo[2]), vertical=True)
+    overall(2)
     x0, y0, x1, y1 = top.frame
     s.size((x0, y0), (x0, y1), 7, sign(1) + say(hi[1] - lo[1]), vertical=True)
+    overall(1)
     levels = _levels(solid)
     where: dict[str, list] = {n: [] for n in views}
     slanted = 0
@@ -569,23 +604,32 @@ def _dimension(s: _Sheet, views, cells, solid, holes, pins, threads, asked, cuts
                 else:
                     notes.append(f"{c.id}: its place along {'XYZ'[ax]} counts from its datum, not from where this row counts.")
             exact.discard(round(base, 3))
+            at = lambda m: _outer([(kind, h, v.flat(tuple(h.at))) for kind, h, _ in where[n] if abs(v.flat(tuple(h.at))[i] - m) < 1e-3])
             if spots and not exact and all(abs(m - (v.box[i] + v.box[i + 2]) / 2) < 1e-3 for m in marks) and not flats:
-                continue        # in the middle, which the centre lines show
+                if turned - {ax}:
+                    s.lacks += [t for t in [ONE_AXIS] if len(where[n]) > 1 and t not in s.lacks]
+                else:
+                    for m in marks:        # in the middle, which the centre lines show
+                        tell("place", ax, base * way, m * way, at(m))
+                continue
             flats = sorted((k for k in flats if all(abs(k - m) > .02 for m in marks)), key=lambda k: -flats[k])
             if not marks and not flats:
                 continue
             for most in dict.fromkeys((len(flats), 12, 6, 3, 0)):
                 own = next((m for m in marks if abs(m - base) < 1e-3), base)
                 some = {**{k: far + 1 / v.k for k in flats[:most] if abs(k - base) > .02}, **marks, own: marks.get(own, far + 1 / v.k)}
-                if len(some) > 1 and _places(s, v, some, i == 0, lambda m: say(abs(m - base)), exact):
+                if len(some) > 1 and (put := _places(s, v, some, i == 0, lambda m: say(abs(m - base)), exact)):
+                    for m in sorted(put, key=lambda m: abs(m - base)):
+                        if abs(m - base) > 1e-3 and m not in exact:
+                            tell("place", ax, base * way, m * way, at(m), box=put[m])
                     asked.given |= {(ax, round(m * way, 2) + 0.0) for m in some}
                     if n != "side":
                         asked.base[ax] = base * way
                     if most < len(flats):
-                        notes.append(f"{n.capitalize()}: {len(flats) - most} smaller steps have no size here.")
+                        lacks(f"{n.capitalize()}: {len(flats) - most} smaller steps have no size here.")
                     break
             else:
-                notes.append(f"{n.capitalize()}: the holes are too close together to write each position; take them from the DXF or STEP file.")
+                lacks(f"{n.capitalize()}: the holes are too close together to write each position; take them from the DXF or STEP file.")
     for cut in cuts:
         section.mark(s, views, cut)
     rounded = _corners(solid)
@@ -613,20 +657,26 @@ def _dimension(s: _Sheet, views, cells, solid, holes, pins, threads, asked, cuts
             first, rest = _broken(said)
             order = sorted(hs, key=lambda q: -sum(v.flat(tuple(q[0].at))))
             put = lambda text, under, some=order: any(_call_out(s, v.on(v.flat(tuple(h.at))), max((h.bore or h.sink or (h.d,))[0], h.d) / 2 * v.k, text, room, under) for h, _ in some)
+            before = len(s.boxes)
             if put(said, rows) or rest and put(first, [frames.Words(rest), *rows]):
                 asked.wrote(rows, [h for h, _ in hs])
             elif not (rows and put(said, ())):
                 notes.append(f"{n.capitalize()}: {said}")
+            of = [h for h, _ in hs]
+            tell(*(("hole", of, _thread_at(threads, of[0])) if kind == "hole" else ("pin", of)), box=s.boxes[before] if len(s.boxes) > before else None)
             for q in letters:
                 q.hangs = True
                 q.done = put(f"(Ø{say(hs[0][0].d)})", (q,), [t for t in hs if any(t[0] is r for r in asked.datums[q.letter].rounds)])
-        for size, mids in sorted(rounded.get(n, {}).items(), key=lambda t: -len(t[1]))[:4]:
+        shown = 0
+        for size, mids in sorted(rounded.get(n, {}).items(), key=lambda t: -len(t[1])):
             here = {(round(p[0], 1), round(p[1], 1)): p for p in (v.flat(m) for m in mids)}
             said = (f"{len(here)}× " if len(here) > 1 else "") + size
-            if not any(_call_out(s, v.on(p), 0, said, room) for p in list(here.values())[:8]):
+            before, shown = len(s.boxes), shown + 1
+            if shown > 4 or not any(_call_out(s, v.on(p), 0, said, room) for p in list(here.values())[:8]):
                 notes.append(f"{n.capitalize()}: {said}")
+            tell("corner", size, len(here), box=s.boxes[before] if len(s.boxes) > before else None)
     if slanted:
-        notes.append(f"{slanted} round shape{'s are' if slanted > 1 else ' is'} at an angle and {'have' if slanted > 1 else 'has'} no size here.")
+        lacks(f"{slanted} round shape{'s are' if slanted > 1 else ' is'} at an angle and {'have' if slanted > 1 else 'has'} no size here.")
     return notes
 
 
@@ -662,6 +712,10 @@ def _strip(s: _Sheet, design, part, spec, built, k, paper, projection, W, notes,
     general = f"{pm(said[part])} mm" if part in said else exact
     lines = [f"Tolerance where none is given: {general}; angles ±{stack.DEGREES:g}°."]
     lines += [f"{key.partition('.')[2]}: {pm(t)}" for key, t in said.items() if key.startswith(part + ".")]
+    for fid, path, raw, value, angle in stack.given(design, part):      # those a dimension brings, which has no name in the workshop
+        name = ".".join([part, fid, *path])
+        if value and not any(name == k or name.startswith(k + ".") for k in said):
+            lines.append(f"{name.partition('.')[2]}, {say(value)}: {pm(stack._tolerance(design, part, fid, path, raw, value, angle))}")
     if any(c.thread for c in built.connectors.values()):
         lines.append("Threads: ISO metric, coarse.")
     for f in spec.get("features", []):

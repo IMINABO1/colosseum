@@ -261,7 +261,8 @@ def _sizes(s, cut, v, faces, solid, holes, pins, asked):
         for most in (len(inner), 12, 6):
             keep = sorted(inner)[:most]
             text = lambda m: "0" if abs(m - base) < 1e-3 else f"({sheet.say(abs(m - base))})" if (ax, round(m * way[ax], 2) + 0.0) in asked.given else sheet.say(abs(m - base))
-            if sheet._places(s, v, {**{m: far for m in keep}, base: far}, i == 0, text):
+            if put := sheet._places(s, v, {**{m: far for m in keep}, base: far}, i == 0, text):
+                s.said += [sheet.Said("place", (ax, base * way[ax], m * way[ax], []), put[m]) for m in keep if not text(m).startswith("(")]
                 break
 
 

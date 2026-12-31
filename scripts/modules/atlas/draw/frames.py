@@ -43,6 +43,7 @@ class Control:
     def draw(self, s, x: float, top: float):
         y, low = top - TALL / 2, top - TALL
         s.boxes.append((x, low, x + self.wide, top))
+        s.said.append(sheet.Said("shape", (self,), s.boxes[-1]))
         s.line([(x, low), (x + self.wide, low), (x + self.wide, top), (x, top), (x, low)], THIN)
         at = x
         for i, w in enumerate(self._cells):
@@ -257,11 +258,14 @@ def on_pins(s, views, rooms, pins, asked: Asked, known) -> list:
     told = []
     for (d, twice, *_), (rows, hs) in groups.items():
         text = (f"{len(hs)}× " if len(hs) > 1 else "") + (f"(Ø{sheet.say(d)})" if twice else f"Ø{sheet.say(d)}")
+        before = len(s.boxes)
         for r in rows:
             r.hangs = isinstance(r, Letter)
         if any(sheet._call_out(s, v.on(p), 0, text, room, rows, way) for v, room in zip(views, rooms) for h in hs for p, way in _outline(v, h)):
             asked.wrote(rows, hs)
             told += hs
+            if not twice:
+                s.said.append(sheet.Said("pin", (hs,), s.boxes[before]))
     return told
 
 
