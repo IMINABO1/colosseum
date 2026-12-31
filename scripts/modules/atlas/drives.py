@@ -360,6 +360,8 @@ def _volts(out, seen, meant, hand, x, clock):
     for i, (q, by) in enumerate(meant.values()):
         mean, *ends = (volts(i, y) * by * scale for y in (seen.mean, seen.least, seen.most))
         least, most = np.minimum(*ends), np.maximum(*ends)
+        # A step that falls between two readings shows in neither, so between them it can have been what either of them saw.
+        least, most = (f.reduce([y, np.append(y[:1], y[:-1]), np.append(y[1:], y[-1:])]) for f, y in ((np.minimum, least), (np.maximum, most)))
         full = seen.most[:, i] >= gauge.STEPS
         if full.any():
             out.why[q.partition("(")[0]] = f"{q} was more than the gauge can measure"

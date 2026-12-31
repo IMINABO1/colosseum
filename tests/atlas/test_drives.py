@@ -139,6 +139,26 @@ def test_what_it_measures_agrees_with_what_happened():
     assert abs(got.known("I(RS1)").line.highest()[0] - truth(d, "I(RS1)").highest()[0]) < .15
 
 
+def test_a_step_between_two_readings_is_inside_what_they_can_be_off():
+    """The motors go off right after a reading, so it says 1 A and the next one 0, and neither saw both. Until the step it was still 1 A."""
+    d, _ = predicted()
+    ckt = Circuit(d.data)
+    meant = gauge.meanings(ckt, gauge.wiring(ckt, "A2"))
+    i = list(meant.values()).index(next(m for m in meant.values() if m[0] == "I(RS1)"))
+    by, t = meant[list(meant)[i]][1], np.arange(20) * gauge.EVERY
+    y = np.zeros((20, len(meant)))
+    y[:10, i] = 1 / by / gauge.REF * gauge.STEPS
+    out = drives.Reading(ckt=ckt, began=0.0)
+    drives._volts(out, gauge.Seen(t=t, mean=y, least=y, most=y), meant, {}, t, lambda x: x)
+    k = out.lines["I(RS1)"]
+    step = t[9]
+    x = np.linspace(step - 2 * gauge.EVERY, step, 50)
+    low, high = np.interp(x, k.line.x, k.line.y - k.under), np.interp(x, k.line.x, k.line.y + k.over)
+    assert (low <= 1).all() and (high >= 1).all(), (low, high)
+    far = k.line.x < step - 2 * gauge.EVERY
+    assert (k.over[far] < .2).all(), "where nothing changes, it is as sure as before"
+
+
 # ---- the verdict
 
 def test_a_goal_passes_only_if_it_holds_however_far_a_reading_is_off():
