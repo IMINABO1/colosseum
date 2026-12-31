@@ -12,6 +12,7 @@ from .model import MATERIALS, _aabb, _mat, _once, _touch, known, material, mater
 from .part import THREADS
 
 SCREW_PROOF_MPA = 450.0  # A2-70 stainless, 0.2 % proof
+UNDER = .15              # how far beside its axle a wheel can touch the floor and still count as standing there, as a share of its radius: a wheel in the model is a polygon
 
 
 @rule("M01", "Two parts in the same space", "mech", overlap_mm3=0.05)
@@ -587,9 +588,27 @@ def bolt_load(ctx):
                         limit=round(limit), unit="N", joints=[j.id], parts=[j.ends[0][0]])
 
 
+def _holds_up(m, c, points: np.ndarray) -> np.ndarray:
+    """Those of a part's points that a push from the floor doesn't move out of the way. A wheel holds up what is on it right under its axle; a flap that hangs from a hinge doesn't."""
+    for j in m.joints.values():
+        if j.type in ("rigid", "fastener") or c.id not in (carried := m.moved_by(j)):
+            continue
+        if j.type not in ("revolute", "slider"):
+            return points[:0]
+        axis = m.motion(j, carried)[1]
+        way = axis[:, 2]
+        if j.type == "slider":
+            if abs(way[2]) > 1e-3:
+                return points[:0]
+            continue
+        arm = np.cross(way, points - axis[:, 3])
+        points = points[np.abs(arm[:, 2]) <= UNDER * np.linalg.norm(arm, axis=1) + 1e-6]
+    return points
+
+
 @rule("M12", "Tips over", "mech")
 def tipping(ctx):
-    """The centre of mass has to sit above the footprint of what stands on the ground."""
+    """The centre of mass has to sit above the footprint of what stands on the ground: the grounded parts, and whatever else reaches as far down and can't give way there, such as wheels."""
     m = ctx.model
     total = sum(c.mass for c in m.components.values())
     feet = [c for c in m.components.values() if ctx.data["assembly"]["components"][c.id].get("ground")]
@@ -597,7 +616,8 @@ def tipping(ctx):
         return
     com = sum(_centre(c) * c.mass for c in m.components.values()) / total
     low = min(_aabb(c)[2] for c in feet)
-    pts = np.vstack([p[p[:, 2] < low + .2][:, :2] for c in feet for p in [c.mesh.transform(_mat(c.loc)).to_mesh().vert_properties[:, :3]]])
+    pts = np.vstack([_holds_up(m, c, p[p[:, 2] < low + .2])[:, :2] for c in m.components.values() if c in feet or c.placed and abs(_aabb(c)[2] - low) < .2
+                     for p in [c.mesh.transform(_mat(c.loc)).to_mesh().vert_properties[:, :3]]])
     if len(pts) < 3:
         return
     from scipy.spatial import ConvexHull, QhullError

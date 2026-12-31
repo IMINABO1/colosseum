@@ -148,6 +148,34 @@ def test_materials_are_known_or_refused():
     assert found(d, "M13")
 
 
+def cart(wheels=(-40,), weight=0, hang=0.0, kind="revolute"):
+    """A plate on a peg at x = 60, with a pair of wheels at each x of wheels. weight: where a steel block lies on it. hang: how far beside its hinge what holds it up touches the floor."""
+    out = [{"do": "add_part", "name": "plate", "features": [f("plate", "box", size=[160, 60, 4], at=[0, 0, 30]), f("peg", "box", size=[6, 6, 30], at=[60, 0, 0]),
+                                                           *[f(f"axle{i}", "connector", name=f"axle{i}", origin=[x, 30, 20], z=[0, 1, 0] if kind == "revolute" else [0, 0, 1]) for i, x in enumerate(wheels)],
+                                                           *[f(f"other{i}", "connector", name=f"other{i}", origin=[x, -30, 20], z=[0, -1, 0]) for i, x in enumerate(wheels)], f("on", "connector", name="on", origin=[weight, 0, 34], z=[0, 0, 1])]},
+           {"do": "add_part", "name": "wheel", "features": [f("disc", "cylinder", d=40, h=8, axis="Y", at=[0, 0, 0]) if not hang else f("bar", "box", size=[4, 8, 20], at=[hang, 4, -20]),
+                                                          f("hub", "connector", name="hub", origin=[0, 0, 0], z=[0, -1, 0] if kind == "revolute" else [0, 0, -1])]},
+           {"do": "add_part", "name": "block", "material": "steel", "features": [f("block", "box", size=[20, 40, 20]), f("under", "connector", name="under", origin=[0, 0, 0], z=[0, 0, -1])]},
+           {"do": "add_component", "part": "plate", "ground": True}, {"do": "add_component", "part": "block"}, {"do": "add_joint", "a": "plate.on", "b": "block.under"}]
+    for i, _ in enumerate(wheels):
+        for side in ("axle", "other"):
+            out += [{"do": "add_component", "part": "wheel", "id": f"{side}{i}"}, {"do": "add_joint", "a": f"plate.{side}{i}", "b": f"{side}{i}.hub", "type": kind}]
+    return make(*out)
+
+
+def test_wheels_hold_a_cart_up():
+    assert found(cart(wheels=()), "M12"), "only the peg stands on the floor"
+    assert not found(cart(), "M12") and not found(cart(weight=-30), "M12")
+    behind = found(cart(weight=-75), "M12")
+    assert behind and 5 < behind[0].measured < 15, "the weight is behind the wheels"
+    assert found(cart(wheels=(50,)), "M12"), "both wheels are in front of the weight"
+
+
+def test_what_gives_way_holds_nothing_up():
+    assert found(cart(hang=15), "M12"), "a flap swings away when it is pushed from below"
+    assert found(cart(kind="slider"), "M12"), "a leg that slides up holds nothing"
+
+
 def test_nonsense_is_refused():
     d = box_design()
     setj = lambda **k: {"do": "set_joint", "id": "joint_1", "changes": k}
