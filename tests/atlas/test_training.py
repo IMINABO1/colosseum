@@ -545,6 +545,116 @@ def test_a_dataset_of_tries_says_which_worked():
         refused("not both", episodes.save, t, d, "", [1], 2)
 
 
+def test_what_is_held_out_is_nowhere_in_what_is_learned_from():
+    d, _ = furnished()
+    with tempfile.TemporaryDirectory() as t:
+        d.root = Path(t)
+        ns = [kept(d, t, .3, circuit=False, drive={"l": [[0, 0], [.3, turn]], "r": [[0, 0], [.3, 90]]})[1] for turn in (100, 200, 300)]
+        r = episodes.save(t, d, "x", ns, fps=20, held_out=1)
+        folder, about = Path(r["folder"]), lambda f, name: json.loads((f / "meta" / name).read_text(encoding="utf-8"))
+        beside = folder.with_name("dataset_x_held_out")
+        assert [[e["run"] for e in about(f, "atlas.json")["episodes"]] for f in (folder, beside)] == [ns[:2], ns[2:]] and "held out" in " ".join(episodes.words(r)), episodes.words(r)
+        most = [about(f, "stats.json")["action"]["max"][0] for f in (folder, beside)]
+        near(most[0], math.radians(200), 1e-5)
+        near(most[1], math.radians(300), 1e-5)
+        refused("can't be held out", episodes.save, t, d, "x", ns, held_out=3)
+        twice = kept(d, t, .3, circuit=False, drive={"l": [[0, 0], [.3, 100]], "r": [[0, 0], [.3, 90]]})[1]
+        refused("is the same movement", episodes.save, t, d, "x", [*ns, twice], held_out=1)
+        episodes.save(t, d, "x", ns, fps=20)
+        assert not beside.exists(), "episodes that are learned from now were still there as held out"
+
+
+@needs_mujoco
+def test_pictures_show_things_where_their_calibration_says():
+    """The outline of the crate in a picture, against its corners seen through K, position_m and rotation of meta/atlas.json, from the room and from the moving robot. And the files hold the pictures that the world gives."""
+    if not python("MUJOCO"):
+        return
+    d, crate = furnished(turn=20)
+    at = Room.of(d.data).loose(crate).centre * 1000
+    there = math.atan2(at[1] - 2500, at[0] - 1800) - math.radians(20)
+    cams = {"on_it": {"on": "chassis", "at": [0, 0, 160], "looks": [math.cos(there), math.sin(there), .05]}, "over": {"at": [at[0] + 150, at[1] - 100, at[2] + 1200], "looks": [.05, 0, -1], "up": [0, 1, 0], "size": [160, 120]}}
+    refused("isn't a component", episodes.save, Path("nowhere"), d, "x", cameras={"a": {"on": "nose"}})
+    with tempfile.TemporaryDirectory() as t:
+        d.root = Path(t)
+        kept(d, t, .3)
+        r = episodes.save(t, d, "x", fps=10, cameras=cams, world=True, python=python("MUJOCO"))
+        info = json.loads((Path(r["folder"]) / "meta" / "info.json").read_text(encoding="utf-8"))["features"]["observation.images.over"]
+        assert (info["dtype"], info["shape"]) == ("image", [120, 160, 3]), info
+        got = ask("MUJOCO", """import io, mujoco, numpy as np, pyarrow.parquet as pq
+from PIL import Image
+sys.path.insert(0, job["world"] + "/train")
+from world import World, plainly
+w = World(); seen, _ = w.reset(values={}); m, d = w.model, w.data
+kept = pq.read_table(job["folder"] + "/data/chunk-000/file-000.parquet").to_pylist()[0]
+out = {"cams": {}, "off": {k: float((np.abs(np.array(Image.open(io.BytesIO(kept[f"observation.images.{k}"]["bytes"]))).astype(int) - seen[f"observation.images.{k}"]).max(2) > 3).mean()) for k in w.cameras}}
+crate = [g for g in range(m.ngeom) if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, m.geom_bodyid[g]) or "") == w.about["places"][job["crate"]]["body"]]
+for k, c in w.cameras.items():
+    r = mujoco.Renderer(m, c["size"][1], c["size"][0]); r.enable_segmentation_rendering(); r.update_scene(d, f"camera_{k}", scene_option=plainly()); s = r.render()
+    y, x = np.nonzero(np.isin(s[:, :, 0], crate) & (s[:, :, 1] == int(mujoco.mjtObj.mjOBJ_GEOM)))
+    shown = {int(g) for g in np.unique(s[:, :, 0]) if g in crate}
+    spots = [d.geom_xpos[g] + m.mesh_vert[m.mesh_vertadr[i]:m.mesh_vertadr[i] + m.mesh_vertnum[i]] @ d.geom_xmat[g].reshape(3, 3).T for g in shown for i in [m.geom_dataid[g]]]
+    out["cams"][k] = {"seen": [int(x.min()), int(x.max()) + 1, int(y.min()), int(y.max()) + 1] if len(x) else None, "spots": np.concatenate(spots).tolist() if spots else []}
+b = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, w.about["places"]["chassis"]["body"]); x = w.about["places"]["chassis"]
+R = d.xmat[b].reshape(3, 3)
+out["frame"] = w.frame.tolist(); out["chassis"] = [(d.xpos[b] + R @ np.array(x["at"])).tolist(), (R @ np.array(x["turn"]).reshape(3, 3)).tolist()]""", world=r["world"], folder=r["folder"], crate=crate)
+        assert max(got["off"].values()) < .004, got["off"]       # some pixels on edges
+        room = np.array(got["frame"])
+        for k, c in json.loads((Path(r["folder"]) / "meta" / "atlas.json").read_text(encoding="utf-8"))["cameras"].items():
+            seen, spots = got["cams"][k]["seen"], np.array(got["cams"][k]["spots"])
+            if k == "over":
+                spots = spots @ room[:3, :3].T + room[:3, 3]
+            else:
+                p, R = map(np.array, got["chassis"])
+                spots = (spots - p) @ R
+            p = (spots - c["position_m"]) @ np.array(c["rotation"]) @ np.array(c["K"]).T
+            u, v = p[:, 0] / p[:, 2], p[:, 1] / p[:, 2]
+            assert seen, f"the crate isn't in {k}"
+            want = [max(u.min(), 0), min(u.max(), c["width"]), max(v.min(), 0), min(v.max(), c["height"])]
+            assert np.abs(np.subtract(seen, want)).max() < 1.5, (k, seen, want)
+
+
+@needs_mujoco
+def test_the_same_actions_do_the_same_in_the_world_of_a_dataset():
+    """Every action of an episode is given to train/world.py again. rad that a joint may end up elsewhere, for each way to drive it."""
+    if not python("MUJOCO"):
+        return
+    air = around(medium="vacuum", floor=False)
+    for name, joint, drive, most in (("a plan", {"torque_nm": .3}, [[0, 0], [.8, -30]], .002), ("a formula", {"torque_nm": .3}, {"follow": "20 * sin(360 * t)"}, .01), ("a speed", {"torque_nm": .3}, {"speed": "100 * t"}, .004),
+                                     ("a torque", {}, {"torque": "0.0013 + 0.0005 * sin(720 * t)"}, .1)):
+        d = design(*arm(friction=.001, **joint), air)
+        with tempfile.TemporaryDirectory() as t:
+            d.root = Path(t)
+            kept(d, t, .8, release=False, drive={"lift": drive})
+            r = episodes.save(t, d, "x", fps=50, world=True)
+            got = ask("MUJOCO", """sys.path.insert(0, job["world"] + "/train")
+from learn import read
+from world import World
+w = World(); e = read(job["folder"])[0]; w.reset(values={})
+for a in e["action"][:-1]: w.step(a)
+out = [[x["lift.pos"] for x in w.rows], e["observation.state"][:, 0].tolist()]""", world=r["world"], folder=r["folder"])
+        off = np.abs(np.subtract(*got)).max()
+        print(f"     {name}: at most {off:.4f} rad apart, of {np.ptp(got[1]):.2f}")
+        assert off < most and np.ptp(got[1]) > .3, (name, off, np.ptp(got[1]))
+
+
+@needs_mujoco
+def test_a_policy_that_learned_from_tries_drives_the_held_out_ones():
+    if not python("MUJOCO"):
+        return
+    d = design(*arm(friction=.001), around(medium="vacuum", floor=False))
+    d.data["assembly"]["joints"]["lift"]["torque_nm"] = .3
+    with tempfile.TemporaryDirectory() as t:
+        d.root = Path(t)
+        trials.run(t, d, {"seconds": .6, "drive": {"lift": [[0, 0], [.4, -30]]}}, 5, ["end('lift') < 0"])
+        r = episodes.save(t, d, "x", tries=5, fps=20, held_out=2, world=True)
+        got = ask("MUJOCO", """sys.path.insert(0, job["world"] + "/train")
+from learn import learn, read
+from tryout import compare
+out = compare(learn(read(job["folder"]), steps=1500), job["folder"], lambda rows: abs(rows[-1]["lift.pos"] + .5236) < .06)""", world=r["world"], folder=r["folder"])
+    drove = {k: (x["worked"], x["of"]) for k, x in got["drove"].items()}
+    assert drove == {"policy": (2, 2), "by_heart": (2, 2), "copies": (0, 2)} and got["episodes_learned_from"] == 3, got
+
+
 def test_volts_and_pulses_are_actions():
     d = servo()
     with tempfile.TemporaryDirectory() as t:

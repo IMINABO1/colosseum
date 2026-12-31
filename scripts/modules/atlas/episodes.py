@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,8 @@ VERSION = "v3.0"
 MARK = "atlas.json"     # says that a folder is one of these, so that it can be written anew
 QUARTERS = (.01, .1, .5, .9, .99)
 CHUNK = "chunk-000/file-000.parquet"
+SAMPLED = 100           # pictures that the statistics of an episode's colours are taken from
+AT_ONCE = 8         # tries whose films are on the disk together
 
 
 class Commands:
@@ -120,6 +123,31 @@ def _placed(R: np.ndarray, p: np.ndarray, at: np.ndarray, times: np.ndarray) -> 
     return np.column_stack([p[i] + on * (p[i] - p[was]), q])
 
 
+def _loose(read: runs.Reader, world: np.ndarray) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """What can be pushed in the scanned room: how each has turned since the scan and where the middle of its weight is, in mm. world: from the design's axes to the ones wanted."""
+    room, out = read.more.get("room"), {}
+    if room:
+        scan, n = Room.of(read.more["data"]), len(read.more["at"])
+        for k in sorted(k for k, x in scan.things.items() if x.moves):
+            rows = np.array(room["things"][k], float) if k in room["things"] else np.tile([*np.array(room["at"])[:3, 3], *_quat(np.array(room["at"])[:3, :3])], (n, 1))
+            R = world[:3, :3] @ _turn(rows[:, 3:])
+            out[k] = R, rows[:, :3] @ world[:3, :3].T + world[:3, 3] + R @ scan.loose(k).centre * 1000
+    return out
+
+
+def times_of(read: runs.Reader, fps: int) -> np.ndarray:
+    """The moments of the frames: until the end, or until something gives way."""
+    at = np.array(read.more["at"], float)
+    broke = min((e["t"] for e in read.more.get("events") or []), default=np.inf)
+    return np.arange(int(min(at[-1], broke) * fps + 1e-6) + 1) / fps
+
+
+def axes_of(read: runs.Reader) -> np.ndarray:
+    """From the design's axes to the ones that places are given in, in mm: the scanned room's, or the design's own."""
+    room = read.more.get("room")
+    return np.linalg.inv(np.array(room["at"], float)) if room else np.eye(4)
+
+
 def movement(root, read: runs.Reader, tell, needs=("events",)) -> runs.Reader:
     """The run, or the same again if it was kept before Atlas wrote down what it needs, such as when things break and where servos are sent."""
     if read.kind != "motion":
@@ -140,7 +168,7 @@ def episode(read: runs.Reader, fps: int) -> dict:
         raise CommandError(f"run {read.facts['run']} is from an older version of Colosseum, which didn't write down how fast the joints went. Simulate it again")
     more, at = read.more, np.array(read.more["at"], float)
     broke = min((e["t"] for e in more.get("events") or []), default=np.inf)
-    times = np.arange(int(min(at[-1], broke) * fps + 1e-6) + 1) / fps
+    times = times_of(read, fps)
     if len(times) < 3:
         raise CommandError(f"run {read.facts['run']} is only {len(times)} frames long before " + ("something gives way" if broke < at[-1] else "it ends"))
     joints = {k: unit == "mm" for k, (unit, _) in more["joints"].items()}
@@ -150,23 +178,14 @@ def episode(read: runs.Reader, fps: int) -> dict:
     action = [x for j, slides in joints.items() if (x := told.of(j, slides, times))]
     if not action:
         raise CommandError(f"nothing drives a joint in run {read.facts['run']}, so there is no action to learn from")
-    world, room = np.eye(4), more.get("room")
-    if room:
-        world = np.linalg.inv(np.array(room["at"], float))
-    seen, base = [], _base(read)
+    world, seen, base = axes_of(read), [], _base(read)
+    seven = lambda name, *placed: zip([f"{name}.{k}" for k in ("x", "y", "z", "qw", "qx", "qy", "qz")], _placed(*placed, times).T)
     if base:
         T = world @ read._pose(base)
         keep = ~np.isnan(T).any((1, 2))
-        seen += zip([f"{base}.{k}" for k in ("x", "y", "z", "qw", "qx", "qy", "qz")], _placed(T[keep, :3, :3], T[keep, :3, 3] / 1000, at[keep], times).T)
-    if room:
-        scan = Room.of(more["data"])
-        for k in sorted(k for k, x in scan.things.items() if x.moves):
-            rows = np.array(room["things"][k], float) if k in room["things"] else np.tile([*np.array(room["at"])[:3, 3], *_quat(np.array(room["at"])[:3, :3])], (len(at), 1))
-            T = np.tile(np.eye(4), (len(at), 1, 1))
-            T[:, :3, :3], T[:, :3, 3] = _turn(rows[:, 3:]), rows[:, :3]
-            T = world @ T
-            T[:, :3, 3] += T[:, :3, :3] @ scan.loose(k).centre * 1000
-            seen += zip([f"{k}.{x}" for x in ("x", "y", "z", "qw", "qx", "qy", "qz")], _placed(T[:, :3, :3], T[:, :3, 3] / 1000, at, times).T)
+        seen += seven(base, T[keep, :3, :3], T[keep, :3, 3] / 1000, at[keep])
+    for k, (R, p) in _loose(read, world).items():
+        seen += seven(k, R, p / 1000, at)
     out = {"observation.state": state, "action": [(name, y) for name, _, y in action]} | ({"observation.environment_state": seen} if seen else {})
     return {"rows": {k: ([n for n, _ in v], np.array([y for _, y in v], np.float32).T) for k, v in out.items()}, "frames": len(times), "units": {name: unit for name, unit, _ in action}, "broke": float(broke) if broke < at[-1] else None, "unled": told.unled}
 
@@ -180,36 +199,73 @@ def _stats(x: np.ndarray) -> dict[str, list]:
     return {**{k: v.tolist() for k, v in out.items()}, "count": [len(x)]}
 
 
-def save(root, design, name: str = "", runs_: list[int] = (), tries: int = 0, task: str = "", fps: int = 30, tell=None) -> dict:
-    """Writes the dataset into the design's export folder. runs_: kept simulations by number, or the last one. tries: so many runs of the last Will it work? set instead, each with other values."""
-    fps = int(real(fps, "fps", least=1, most=240))
+def _colours(pictures: list[bytes]) -> dict[str, list]:
+    """The same of red, green and blue, from 0 to 1, over some of the pictures."""
+    from .practice import unpng
+    some = np.stack([unpng(pictures[i]) for i in np.unique(np.linspace(0, len(pictures) - 1, SAMPLED).round().astype(int))])
+    return {**_stats(some.reshape(-1, 3) / 255), "count": [len(pictures)]}
+
+
+def save(root, design, name: str = "", runs_: list[int] = (), tries: int = 0, task: str = "", fps: int = 30, tell=None, held_out: int = 0, cameras: dict | None = None, world: bool = False, python: str = "") -> dict:
+    """Writes the dataset into the design's export folder. runs_: kept simulations by number, or the last one. tries: so many runs of the last Will it work? set instead, each with other values.
+    held_out: so many of the last of them go into a dataset of their own next to it, NAME_held_out, for testing what was learned from the others. cameras: as practice.cameras takes them. world: also the robot in MuJoCo, NAME_world, where a policy can be tried. python: one that has MuJoCo, for both."""
+    from . import practice, second
+    fps, tell = int(real(fps, "fps", least=1, most=240)), tell or (lambda text: None)
     tries = int(real(tries, "tries", least=0, most=trials.MOST))
+    held_out = int(real(held_out, "held_out", least=0, most=trials.MOST))
     if tries and runs_:
         raise CommandError("give runs, or how many tries of the last set, not both")
     label = re.sub(r"[^A-Za-z0-9_-]+", "_", name or f"{design.data['name']}_moves").strip("_") or "moves"
     folder = Path(root) / "export" / f"dataset_{label}"
-    if folder.exists() and any(folder.iterdir()) and not (folder / "meta" / MARK).exists():
-        raise CommandError(f"{folder} is there already and isn't a dataset of Colosseum. Give another name")
-    got, skipped, about, set_ = [], [], [], None
-    for n, read, extra in _sources(root, runs_, tries, skipped, tell or (lambda text: None)):
+    beside = folder.with_name(f"{folder.name}_held_out")
+    for f in (folder, beside):
+        if f.exists() and any(f.iterdir()) and not (f / "meta" / MARK).exists():
+            raise CommandError(f"{f} is there already and isn't a dataset of Colosseum. Give another name")
+    cams = practice.cameras(cameras, design.data)
+    exe = second.python(python) if cams else ""
+    got, skipped, about, stage, whole = [], [], [], None, []
+    spare = None if world or not cams else tempfile.TemporaryDirectory()
+    stands = Path(spare.name) if spare else folder.parent
+    for n, read, extra, usual in _sources(root, runs_, tries, skipped, tell):
         e = episode(read, fps)
         if got and any(e["rows"].get(k, [None])[0] != v[0] for k, v in got[0]["rows"].items()):
             raise CommandError(f"run {n} has other joints, motors or things than run {about[0]['run']}, and a dataset needs the same in every episode")
+        if stage is None and (cams or world):
+            stage = practice.make(*usual, stands, f"{folder.name}_world", fps, e["rows"], (e["frames"] - 1) / fps, cams)
+        if cams:
+            tell(f"Pictures of {'try' if tries else 'run'} {n}")
+            train = stands / stage[0].name / "train"
+            e["pictures"] = {f"observation.images.{k}": [practice.png(x) for x in v] for k, v in practice.pictures(stage[0], train, stage[1], read, times_of(read, fps), exe).items()}
         got.append(e)
+        whole.append(json.dumps([read.facts["print"], read.facts["ask"]], sort_keys=True, default=str))
         about.append({"run": n, "design": read.facts["tree"], "movement": runs.called(read.facts), **extra, **({"cut_at_s": round(e["broke"], 4)} if e["broke"] else {}), **({"no_command_frames": e["unled"]} if e["unled"] else {})})
     if not got:
         raise CommandError("there is no run to save" + (f": {skipped[0]}" if skipped else ""))
-    task = task.strip() or about[0]["movement"]
-    info = _write(folder, got, about, task, fps, design.data)
-    return {"folder": str(folder), "episodes": len(got), "frames": info["total_frames"], "fps": fps, "task": task, "features": {k: v["names"] for k, v in info["features"].items() if v["names"]}, "units": got[0]["units"],
-            "success": sum(a["works"] for a in about) if all("works" in a for a in about) else None, "cut": [a["run"] for a in about if "cut_at_s" in a], "unled": sorted({j for e in got for j in e["unled"]}), "skipped": skipped}
+    if held_out >= len(got):
+        raise CommandError(f"there {'is only 1 episode' if len(got) == 1 else f'are only {len(got)} episodes'}, so {held_out} can't be held out. At least one has to be left to learn from")
+    cut = len(got) - held_out
+    if held_out and not tries and (same := next(((i, j) for j in range(cut, len(got)) for i in range(cut) if whole[i] == whole[j]), None)):
+        raise CommandError(f"run {about[same[1]]['run']} is the same movement of the same design as run {about[same[0]]['run']}, so holding it out would test nothing. Leave one of them out")
+    task, room = task.strip() or about[0]["movement"], practice.calibrations(cams)
+    if held_out:
+        _write(beside, got[cut:], about[cut:], task, fps, design.data, cams, room, f"Held out from {folder.name}, for testing what was learned there. Don't train with it.")
+    elif beside.exists():
+        shutil.rmtree(beside)       # of an earlier time, and it may hold what is learned from now
+    info = _write(folder, got[:cut], about[:cut], task, fps, design.data, cams, room, f"{held_out} more episodes, held out for testing, are in {beside.name}." if held_out else "")
+    if world:
+        stage[1]["seconds"] = max((e["frames"] - 1) / fps for e in got)
+        practice.write(stage[0], folder.parent, stage[1])
+    return {"folder": str(folder), "episodes": cut, "frames": info["total_frames"], "fps": fps, "task": task, "features": {k: v["names"] for k, v in info["features"].items() if v["names"]}, "units": got[0]["units"],
+            "success": sum(a["works"] for a in about) if all("works" in a for a in about) else None, "cut": [a["run"] for a in about if "cut_at_s" in a], "unled": sorted({j for e in got for j in e["unled"]}), "skipped": skipped,
+            "held_out": held_out, "beside": str(beside) if held_out else "", "cameras": cams, "world": str(folder.parent / stage[0].name) if world else "", "lost": stage[0].notes if world else []}
 
 
 def _sources(root, runs_, tries: int, skipped: list[str], tell):
+    """Each run: its number, how to read it, what to say about it, and the movement and the design as it stands, without the values of a try."""
     if not tries:
         for n in dict.fromkeys(runs_ or [0]):
             read = movement(root, runs.reader(root, int(n)), tell, ("events", "speeds"))
-            yield read.facts["run"], read, {}
+            yield read.facts["run"], read, {}, (read.facts["ask"], read.more["data"])
         return
     sets = trials.every(root)
     if not sets:
@@ -218,21 +274,24 @@ def _sources(root, runs_, tries: int, skipped: list[str], tell):
     rows = [x for x in trials.rows(sets[0]) if x["n"]][:tries]
     if len(rows) < tries:
         skipped.append(f"only {len(rows)} of the {tries} tries are done")
+    s = trials._set(str(r["folder"]))
+    whole = lambda x: trials._film(r["folder"], x["n"]).is_dir() and "speeds" in runs.Reader(trials._film(r["folder"], x["n"]), 1).more
+    made = set()
     for i, x in enumerate(rows):
         tell(f"Try {i + 1} of {len(rows)}")
+        if not i % AT_ONCE and (gone := [y["n"] for y in rows[i:i + AT_ONCE] if "refused" not in y and not whole(y)]):
+            made |= {n for n in gone if not trials._film(r["folder"], n).is_dir()}
+            trials.films(r["folder"], gone)
         if "refused" in x:
             skipped.append(f"try {x['n']} couldn't be worked out: {x['refused']}")
             continue
-        made = not trials._film(r["folder"], x["n"]).is_dir()
-        if not made and "speeds" not in runs.Reader(trials._film(r["folder"], x["n"]), 1).more:
-            trials.one(r["folder"], x["n"], keep=True)
         where = trials.film(r, x["n"], make=True)
-        yield x["n"], runs.Reader(where, 1), {"works": x["ok"], "values": x["values"], **({} if x["ok"] else {"wrong": x["wrong"][0][1]})}
-        if made:
+        yield x["n"], runs.Reader(where, 1), {"works": x["ok"], "values": x["values"], **({} if x["ok"] else {"wrong": x["wrong"][0][1]})}, (s["ask"], s["data"])
+        if x["n"] in made:
             shutil.rmtree(where, ignore_errors=True)
 
 
-def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int, data: dict) -> dict:
+def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int, data: dict, cams: dict = {}, seen_by: dict = {}, more: str = "") -> dict:
     lengths = np.array([e["frames"] for e in got])
     ends = np.cumsum(lengths)
     total, starts = int(ends[-1]), ends - lengths
@@ -241,6 +300,10 @@ def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int
     for k, (names, _) in got[0]["rows"].items():
         columns[k] = ("float32[]", np.concatenate([e["rows"][k][1] for e in got]))
         features[k] = {"dtype": "float32", "shape": [len(names)], "names": names}
+    for k, c in cams.items():
+        k = f"observation.images.{k}"
+        columns[k] = ("picture", [x for e in got for x in e["pictures"][k]])
+        features[k] = {"dtype": "image", "shape": [c["size"][1], c["size"][0], 3], "names": ["height", "width", "channels"]}
     single = lambda k, dtype, values: (columns.__setitem__(k, (dtype, values)), features.__setitem__(k, {"dtype": dtype, "shape": [1], "names": None}))
     last = np.zeros(total, bool)
     last[ends - 1] = True
@@ -259,8 +322,12 @@ def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int
     parquet.write(folder / "data" / CHUNK, columns)
     rows = {"episode_index": ("int64", np.arange(len(got))), "tasks": ("string[]", [[task]] * len(got)), "length": ("int64", lengths), "data/chunk_index": ("int64", np.zeros(len(got), int)), "data/file_index": ("int64", np.zeros(len(got), int)),
             "dataset_from_index": ("int64", starts), "dataset_to_index": ("int64", ends), "meta/episodes/chunk_index": ("int64", np.zeros(len(got), int)), "meta/episodes/file_index": ("int64", np.zeros(len(got), int))}
-    for k, (_, values) in columns.items():
-        per = [_stats(values[a:b]) for a, b in zip(starts, ends)]
+    stats = {}
+    for k, (kind, values) in columns.items():
+        if kind == "picture":
+            per, stats[k] = [_colours(values[a:b]) for a, b in zip(starts, ends)], {s: v if s == "count" else [[[x]] for x in v] for s, v in _colours(values).items()}
+        else:
+            per, stats[k] = [_stats(values[a:b]) for a, b in zip(starts, ends)], _stats(values)
         for s in per[0]:
             rows[f"stats/{k}/{s}"] = ("int64[]" if s == "count" else "float64[]", [p[s] for p in per])
     parquet.write(folder / "meta" / "episodes" / CHUNK, rows)
@@ -270,11 +337,12 @@ def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int
             "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet", "video_path": None, "features": features}
     text = lambda name, value: (folder / "meta" / name).write_text(json.dumps(value, indent=1), encoding="utf-8")
     text("info.json", info)
-    text("stats.json", {k: _stats(v) for k, (_, v) in columns.items()})
-    text(MARK, {"about": "Simulated by Colosseum, not measured on a real robot.", "observations": "Each frame rests only on what had happened by then. A speed is the simulation's own at the last moment that the run kept.",
-                "actions": "What the motors were told from each frame to the next. target: the place to be in by the next frame, except of a servo, where it is what its pulses said at the frame. speed, torque, force and volts: the average until the next frame. no_command_frames counts the frames in which a servo got no pulses; there its target is where it was.",
+    text("stats.json", stats)
+    text(MARK, {"about": "Simulated by Colosseum, not measured on a real robot." + f" {more}" * bool(more), "observations": "Each frame rests only on what had happened by then. A speed is the simulation's own at the last moment that the run kept.",
+                "actions": "What the motors were told from each frame to the next. target: the place to be in by the next frame, except of a servo, where it is what its pulses said at the frame. speed, torque, force and volts: the average until the next frame. volts are what is across the motor, so while the circuit has it switched off they are what the turning motor makes itself. no_command_frames counts the frames in which a servo got no pulses; there its target is where it was.",
                 "units": "pos in rad or m, vel in rad/s or m/s, x y z in m, quaternions w x y z. " + "; ".join(f"{k} in {u}" for k, u in got[0]["units"].items()),
-                "places": "In the scanned room's axes. A part's x y z is its origin's, and a thing's is the middle of its weight. A thing's quaternion is how it has turned since the scan." if data.get("room") else "In the design's axes.", "guesses": _guesses(data), "episodes": about})
+                "places": "In the scanned room's axes. A part's x y z is its origin's, and a thing's is the middle of its weight. A thing's quaternion is how it has turned since the scan." if data.get("room") else "In the design's axes.", "guesses": _guesses(data),
+                **({"cameras": seen_by, "pictures": "Drawn by MuJoCo with every part where Colosseum had it at the frame, from the past only as the rest. No blur, noise, delay or lens errors, and what a try changed about the room's size or its surfaces can't be seen. A camera's axes are to the right, down and the way it looks; rotation has them as columns, in the axes of what it is on."} if cams else {}), "episodes": about})
     return info
 
 
@@ -293,11 +361,17 @@ def words(r: dict) -> list[str]:
     if r["unled"]:
         out.append(f"{in_words(r['unled'])} got no pulses in some frames. There the target is where it was, which is no command: meta/atlas.json counts those frames.")
     if r["success"] is not None:
-        out.append(f"{r['success']} of them did what they should.")
+        out.append(f"Of all {r['episodes'] + r['held_out']}, {r['success']} did what they should." if r["held_out"] else f"{r['success']} of them did what they should.")
     if r["cut"]:
         out.append(f"{'Run' if len(r['cut']) == 1 else 'Runs'} {in_words([str(n) for n in r['cut'][:8]])} stop where something gives way.")
     out += [x[:1].upper() + x[1:] + "." for x in r["skipped"][:5]]
-    return [*out, "There are no camera pictures in it, so it suits policies that work from positions, such as ACT with an environment state. It is simulated, not measured: meta/atlas.json says so, with every guess and the values of each episode."]
+    if r["held_out"]:
+        out.append(f"{r['held_out']} more episode{'s' * (r['held_out'] != 1)}, held out for testing, {'are' if r['held_out'] != 1 else 'is'} in {r['beside']}. Don't train with {'them' if r['held_out'] != 1 else 'it'}.")
+    if r["world"]:
+        out.append(f"{r['world']} has the robot in MuJoCo with the same observations and actions: train/world.py runs it, and train/tryout.py lets a policy drive it in the cases that were held out.")
+    one = len(r["cameras"]) == 1
+    out.append(f"The camera{'s' * (not one)} {_list(list(r['cameras']))} {'is' if one else 'are'} in it, with where {'it sits' if one else 'they sit'} and what a pixel means in meta/atlas.json. The pictures are drawn, so they are cleaner than a real camera's." if r["cameras"] else "There are no camera pictures in it, so it suits policies that work from positions, such as ACT with an environment state.")
+    return [*out, "It is simulated, not measured: meta/atlas.json says so, with every guess and the values of each episode."]
 
 
 def _list(names: list[str]) -> str:

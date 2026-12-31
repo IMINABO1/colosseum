@@ -68,6 +68,15 @@ def python(given: str = "") -> str:
 
 # ---- what to do there
 
+def undriven(data: dict, drive: dict) -> Design:
+    """The design as it was simulated, less the motors that a plan took the place of."""
+    data = copy.deepcopy(data)
+    for j in drive:
+        for ref in [r for x, r, _ in wired.links(data) if x == j and wired.kind_of(Circuit(data).devices.get(r)) in ("MOTOR", "SERVO")]:
+            data["assembly"]["joints"][j]["wired"].pop(ref)
+    return Design.from_data(data)
+
+
 class _Moves:
     """What moved each joint in Atlas, as something that MuJoCo can do too."""
 
@@ -78,12 +87,7 @@ class _Moves:
         self.powered = bool(self.told.wired)
 
     def design(self) -> Design:
-        """As it was simulated, less the motors that a plan took the place of."""
-        data = copy.deepcopy(self.data)
-        for j in self.drive:
-            for ref in [r for x, r, _ in wired.links(data) if x == j and wired.kind_of(Circuit(data).devices.get(r)) in ("MOTOR", "SERVO")]:
-                data["assembly"]["joints"][j]["wired"].pop(ref)
-        return Design.from_data(data)
+        return undriven(self.data, self.drive)
 
     def of(self, a) -> tuple[str, dict | str] | None:
         """How to move an axis: with its actuator, or by holding it to a path."""

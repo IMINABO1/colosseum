@@ -14,8 +14,8 @@ FIRM = (.99, .999, .001, .5, 2)     # how firmly a joint is held to a path
 SURE = (.9999, .9999, .001, .5, 2)  # and a motor to its speed, also where it turns only the light body that closes a loop
 
 
-def load(job, here, change=None):
-    """The model, with what holds joints to a path. change: "rests" for the grip until things slip all the time, "hard" for contacts that sink in less, "steps" for steps half as long."""
+def load(job, here, change=None, cameras=None):
+    """The model, with what holds joints to a path. cameras: as in world.json. change: "rests" for the grip until things slip all the time, "hard" for contacts that sink in less, "steps" for steps half as long."""
     spec = mujoco.MjSpec.from_file(str((here / job["scene"]).resolve()))
     if change == "steps":
         spec.option.timestep /= 2
@@ -27,6 +27,12 @@ def load(job, here, change=None):
         elif c != "off" and "most" in c:        # Atlas's motor goes as fast as it is told, with up to all of its push. So does friction that rubs against that speed
             t = spec.add_tendon(name=f"{name}_drives", frictionloss=c["most"], solref_friction=[soft, 1], solimp_friction=SURE)
             t.wrap_joint(name, 1)
+    for name, c in (cameras or {}).items():
+        spec.body(c["body"]).add_camera(name=f"camera_{name}", pos=c["pos"], quat=c["quat"], fovy=c["fov"])
+        view = getattr(spec.visual, "global_", None) or getattr(spec.visual, "global")
+        view.offwidth, view.offheight = max(view.offwidth, c["size"][0]), max(view.offheight, c["size"][1])
+        spec.visual.headlight.specular = [0, 0, 0]      # its glare on the floor comes and goes when the camera tips by a hair
+        spec.visual.headlight.ambient = [.35, .35, .35]     # a ceiling keeps the sun out
     m = spec.compile()
     m.actuator_ctrllimited[:] = 0       # a full battery gives a motor more than its rated volts
     if change == "rests":

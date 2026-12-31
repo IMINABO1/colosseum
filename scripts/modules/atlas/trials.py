@@ -543,7 +543,7 @@ def reread(folder, names: list[str], processes: int | None = None, python: str |
     folder = Path(folder)
     if left := unread(folder, names):
         runs._write(folder / "also.json", json.dumps(list(dict.fromkeys([*_also(folder), *names]))).encode())
-        _share_out(folder, left, lambda n, fine: jobs.doing(f"{len(unread(folder, names))} runs left to read again"), processes, python, reading=True)
+        _share_out(folder, left, lambda n, fine: jobs.doing(f"{len(unread(folder, names))} runs left to read again"), processes, python, "again")
         if left := unread(folder, names):
             raise CommandError(f"{len(left)} of the runs couldn't be done again; try them again with atlas_trials")
 
@@ -560,9 +560,9 @@ def _read_again(folder, n: int):
 class _Worker(threading.Thread):
     """Works runs out one after another in a program of its own, so that what one has built serves the next. If it dies, that run is lost and another program goes on."""
 
-    def __init__(self, folder: Path, todo: queue.SimpleQueue, done, python: str, stop: threading.Event, reading: bool = False):
+    def __init__(self, folder: Path, todo: queue.SimpleQueue, done, python: str, stop: threading.Event, how: str = ""):
         super().__init__(daemon=True)
-        self.folder, self.todo, self.done, self.python, self.stopped, self.reading, self.p = folder, todo, done, python, stop, reading, None
+        self.folder, self.todo, self.done, self.python, self.stopped, self.how, self.p = folder, todo, done, python, stop, how, None
 
     def run(self):
         while not self.stopped.is_set():
@@ -582,7 +582,7 @@ class _Worker(threading.Thread):
             self.log = open(self.folder / f"worker_{self.ident}.txt", "w+", encoding="utf-8", errors="replace")
             self.p = bound.to_me(subprocess.Popen([self.python, "-m", "atlas.trials", str(self.folder)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env, encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
         try:
-            self.p.stdin.write(f"{n}{' again' * self.reading}\n")
+            self.p.stdin.write(f"{n} {self.how}\n")
             self.p.stdin.flush()
             while line := self.p.stdout.readline():
                 if line.strip() == f"done {n}":
@@ -593,7 +593,7 @@ class _Worker(threading.Thread):
         self.log.seek(0)
         last = (self.log.read().strip().splitlines() or [""])[-1]
         self.close()
-        if not self.stopped.is_set() and not self.reading:
+        if not self.stopped.is_set() and not self.how:
             runs._write(self.folder / "rows" / f"{n:05d}.json", json.dumps({"n": n, "values": {}, "refused": f"the simulation stopped by itself. {last}", "died": True}).encode())
         return False
 
@@ -636,8 +636,8 @@ def run(root, design, ask: dict, count: int = 50, expect=(), only_goals=False, m
     return {**s, "folder": str(folder)}
 
 
-def _share_out(folder: Path, left: list[int], done, processes: int | None, python: str | None, reading: bool = False):
-    """Do these runs, a few at a time. done(n, fine) is called after each, and stops it all by returning False."""
+def _share_out(folder: Path, left: list[int], done, processes: int | None, python: str | None, how: str = ""):
+    """Do these runs, a few at a time. done(n, fine) is called after each, and stops it all by returning False. how: "again" to only read what is missing, "keep" to keep the films."""
     import psutil
     stop, todo = threading.Event(), queue.SimpleQueue()
     for n in left:
@@ -647,7 +647,7 @@ def _share_out(folder: Path, left: list[int], done, processes: int | None, pytho
         if done(n, fine) is False:
             stop.set()
     fit = int(psutil.virtual_memory().available / 2 ** 30 / ROOM)
-    team = [_Worker(folder, todo, after, python or sys.executable, stop, reading) for _ in range(min(processes or max(1, min(4, (os.cpu_count() or 4) // 3, fit)), len(left)))]
+    team = [_Worker(folder, todo, after, python or sys.executable, stop, how) for _ in range(min(processes or max(1, min(4, (os.cpu_count() or 4) // 3, fit)), len(left)))]
     for w in team:
         w.start()
     try:
@@ -921,6 +921,11 @@ def film(r: dict, n: int, make: bool = False) -> Path | None:
     return where if where.is_dir() else None
 
 
+def films(folder, which: list[int], processes: int | None = None, python: str | None = None):
+    """Simulate these runs again, a few at a time, and keep their films."""
+    _share_out(Path(folder), which, lambda n, fine: None, processes, python, "keep")
+
+
 def show(root, data: dict, r: dict, n: int, make: bool = False) -> bool:
     """Put a run on the graphs and in the 3D view, as if the design had just been simulated. False if its film is gone or the design has changed."""
     if r["set"]["print"] != motion.fingerprint(data) or (where := film(r, n, make)) is None:
@@ -934,10 +939,10 @@ def main():
     for line in sys.stdin:
         n, again = int(line.split()[0]), "again" in line
         try:
-            _read_again(folder, n) if again else one(folder, n)
+            _read_again(folder, n) if again else one(folder, n, keep="keep" in line)
         except Exception as e:
             traceback.print_exc()
-            if not again:
+            if not again and "keep" not in line:
                 runs._write(Path(folder) / "rows" / f"{n:05d}.json", json.dumps({"n": n, "values": {}, "refused": f"something in Colosseum went wrong: {e}", "died": True}).encode())
         print(f"done {n}", flush=True)
 

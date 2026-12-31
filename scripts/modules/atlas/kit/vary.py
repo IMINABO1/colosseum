@@ -56,12 +56,13 @@ def motor(j, s):
 
 
 class Vary:
-    def __init__(self, room=None, file=None):
+    def __init__(self, room=None, file=None, model=None):
+        """model: made from that file with something added to it, to take instead of the file as it is."""
         self.about = json.loads((HERE / "ranges.json").read_text(encoding="utf-8"))
         have = self.about["files"]
         name = file or next((n for n in have if n.endswith("_in_room.xml") and room is not False), next(n for n in have if not n.endswith("_in_room.xml")))
         self.grips = have[name]["grips"]
-        self.model = m = mujoco.MjModel.from_xml_path(str(HERE.parent / "mjcf" / name))
+        self.model = m = model or mujoco.MjModel.from_xml_path(str(HERE.parent / "mjcf" / name))
         self.usual = {k: getattr(m, k).copy() for k in KEPT}
         self.gravity = m.opt.gravity.copy()
         self.values = {}
