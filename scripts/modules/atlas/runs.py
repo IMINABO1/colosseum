@@ -48,7 +48,7 @@ def keep(root, data: dict, result: dict, ask: dict | None = None) -> int:
         ask = {k: result[k] for k in SETUP[kind]} if kind in SETUP else result.get("ask") or {}
     ask = _asked(kind, ask)
     name = next((k for k, m in moves.load(root).items() if alike(kind, m["ask"], ask)), "") if kind == "motion" else ""
-    more = {"data": data, **{k: result[k] for k in ("at", "frames", "joints", "signals", "told", "pieces", "floor", "room", "hits", "events", "sent") if result.get(k) is not None}}
+    more = {"data": data, **{k: result[k] for k in ("at", "frames", "joints", "signals", "told", "pieces", "floor", "room", "hits", "events", "sent", "speeds", "asked_for") if result.get(k) is not None}}
     facts = {"time": time.time(), "kind": kind, "name": name, "title": result.get("title", ""), "ask": ask, "print": _fingerprint(data, kind),
              "tree": Versions(Path(root)).tree(_files(data)), **{k: result.get(k) for k in ("show", "x", "seconds", "low", "high", "traces", "table", "over", "notes")}}
     folder = _folder(root)

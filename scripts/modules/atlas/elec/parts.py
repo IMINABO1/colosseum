@@ -242,6 +242,7 @@ def _digital(type_, title, ins, outs, number, footprint, art=None, pins=None):
 
 
 NOBODY_SELLS = {"DFF": "D flip-flop", "JKFF": "JK flip-flop", "SRLATCH": "SR latch"}
+UNREAL = ("SIGNAL", "CLOCK", "PATTERN", "ISOURCE", "VCVS", "VCCS", "CCVS", "CCCS", "TLINE")       # parts of a calculation that nobody wires up
 
 
 def _digital_chips():

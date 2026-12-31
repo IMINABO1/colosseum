@@ -4,10 +4,10 @@ What the robot's own program says never decides anything. What wasn't measured i
 """
 from __future__ import annotations
 
+import collections
 import datetime
 import functools
 import hashlib
-import itertools
 import json
 import math
 import re
@@ -17,12 +17,12 @@ from pathlib import Path
 
 import numpy as np
 
-from . import goals, measured, runs
+from . import goals, measured, runs, spans
 from .doc import CommandError, Design, command, get, locked, real
 from .elec import gauge, plugged, programs
 from .elec.circuit import Circuit
 from .elec.live import SERIAL
-from .expr import ExprError, evaluate
+from .expr import ExprError
 from .mech import motion, moves, under, wired
 from .rules import ERROR, Accepted, Finding, digest
 from .runs import Line, say
@@ -38,6 +38,7 @@ TAPE = 5.0              # mm that a tape measure is off by, when nobody says
 GRID = .005
 SPENT = .05             # how far a battery's voltage may be from the one it was simulated with
 GUESS = .2              # how far the gauge alone can be off when it reads that voltage
+TRIES = 1000            # pieces that what was read is cut into, to find out whether a goal holds for all of it
 SAID = {"passed": "passed", "failed": "FAILED", "close": "too close to tell", "unmeasured": "not measured"}
 UNUSED = "The drive can't be judged: "
 
@@ -486,69 +487,150 @@ def _by_hand_only(out, r, skew: float = 0.0):
 
 # ---- the verdict
 
-class _Calls(dict):
-    """What the calls of a goal can have been: for each, the least, what was read and the most."""
+class _Calls:
+    """Between what each call of a goal can have been, however far each reading is off."""
 
     def __init__(self, got: Reading):
-        super().__init__()
-        self.got, self.pick, self.said = got, {}, {}
+        self.got, self.said, self.kept, self.box = got, {}, {}, {}
+        self.never = False      # whether something may never have passed the level that a goal names
+        self.unseen = ""        # what nobody saw, so that no better reading of the others could settle the goal
 
     def table(self) -> dict:
         return {k: functools.partial(self.call, k) for k in goals.CALLS}
 
-    def call(self, kind: str, *a):
+    def call(self, kind: str, *a) -> tuple:
         key = (kind, *a)
-        if key not in self:
-            self[key] = self.reach(kind, *a)
-        v = self[key][self.pick.get(key, 1)]
-        if v is None:
-            raise goals.Never(f"{a[0]} never passes {a[1]}")
-        return v
+        if key not in self.kept:
+            self.kept[key] = self.hits(*a) if kind == "hits" else self.reach(kind, *a)
+        span, never = self.kept[key]
+        self.never |= never
+        if span is None:
+            raise goals.Never()
+        return self.box.get(key, span)
 
-    def reach(self, kind: str, *a):
-        if kind == "hits":
-            if self.got.touched is None:
-                raise CommandError("nobody said whether it touched anything")
-            self.said[(kind, *a)] = "it touched something" if self.got.touched else "it touched nothing"
-            return (1e-6, 1.0, 100.0) if self.got.touched else (0.0,) * 3
-        q = a[1] if kind == "at" else a[0]
+    def tell(self, key: tuple, text: str):
+        """Only of the whole of each reading, not of the pieces it is cut into."""
+        if not self.box:
+            self.said[key] = text
+
+    def hits(self, a: str | None = None, b: str | None = None) -> tuple:
+        """What a person who only says whether it touched something can tell about a hit. Not what it touched, how hard, or anything of the floor or between its own parts."""
+        key = ("hits", a, b)
+        if self.got.touched is None:
+            raise CommandError("nobody said whether it touched anything")
+        own = self.got.ckt.data["assembly"]["components"] if self.got.ckt else ()
+        if "the floor" in (a, b) or a in own and b in own:
+            raise CommandError(f"nobody saw whether {a} and {b} hit each other")
+        if not self.got.touched:
+            self.said[key] = "it touched nothing"
+            return (0.0, 0.0), False
+        self.said[key] = "it touched something"
+        self.unseen = "it touched something, but " + ("nobody measured how hard" if a is None else "nobody saw what it was")
+        return (math.ulp(0.0) if a is None else 0.0, math.inf), False
+
+    def reach(self, kind: str, *a) -> tuple:
+        """(the least and the most it can have been, or None if it never was, and whether it may never have been)"""
+        q, *more = (a[1], a[0]) if kind == "at" else a
         end = self.got.ends.get(re.sub(r"\s+", "", q)) if kind == "end" else None
+        never = False
         if end:
             v, off, unit = end
-            three = [v - off, v, v + off]
+            least, mid, most = v - off, v, v + off
         else:
             known = self.got.known(q)
-            lines, unit = known.three(), "s" if kind == "first" else known.line.unit
-            read = {"lowest": lambda n: n.lowest(*a[1:])[0], "highest": lambda n: n.highest(*a[1:])[0], "average": lambda n: n.average(*a[1:]), "start": lambda n: n.at(n.x[0]), "end": lambda n: n.at(n.x[-1]), "at": lambda n: n.at(a[0]), "first": lambda n: n.first(a[1])}[kind]
-            three = [read(n) for n in lines]
-            if any(v is not None and not math.isfinite(v) for v in three):
+            unit = "s" if kind == "first" else known.line.unit
+            low, line, high = known.three()
+            if kind == "first":
+                (least, most), mid, never = _first(low, high, more[0]) or (None, None), line.first(sum(more[0]) / 2), False
+                if least is not None and most is None:
+                    most, never = float(line.x[-1]), True
+            else:
+                least, mid, most = _between(kind, low, line, high, more)
+            if any(v is not None and not math.isfinite(v) for v in (least, mid, most)):
                 raise CommandError(f"there is a gap in {q}")
-        here = [v for v in three if v is not None]
-        off = f" ± {say(max(abs(v - three[1]) for v in here), unit)}" if three[1] is not None and here else ""
-        name = {"at": f"{q} at {a[0]} s", "first": f"the moment {q} passes {a[-1]}", "start": f"{q} at the start", "end": f"{q} at the end"}.get(kind, f"the {kind} {q}")
-        self.said[(kind, *a)] = f"{name} is {say(three[1], unit)}{off}" if three[1] is not None else f"{q} doesn't pass {a[-1]}"
-        return tuple(three)
+        at = [f"{(x + y) / 2:g}" for x, y in more]
+        name = {"at": f"{q} at {at and at[0]} s", "first": f"the moment {q} passes {at and at[-1]}", "start": f"{q} at the start", "end": f"{q} at the end"}.get(kind, f"the {kind} {q}")
+        if least is None:
+            self.tell((kind, *a), f"{q} doesn't pass {at[-1]}")
+            return None, True
+        sure = f"{say(mid, unit)} ± {say(max(mid - least, most - mid), unit)}" if mid is not None and least <= mid <= most else f"between {say(least, unit)} and {say(most, unit)}"
+        self.tell((kind, *a), f"{name} is {sure}" + (", if it does at all" if never else ""))
+        return (least, most), never
+
+
+def _between(kind: str, low: Line, line: Line, high: Line, when: list[tuple]) -> tuple:
+    """The least, the usual and the most of a line that lies between two others. when: the moments it is asked for, each as a span."""
+    if kind in ("start", "end"):
+        return tuple(n.at(n.x[0 if kind == "start" else -1]) for n in (low, line, high))
+    read = {"lowest": lambda n, t: n.lowest(*t)[0], "highest": lambda n, t: n.highest(*t)[0], "average": lambda n, t: n.average(*t), "at": lambda n, t: n.at(t[0])}[kind]
+    if all(a == b for a, b in when):
+        return tuple(read(n, [a for a, _ in when]) for n in (low, line, high))
+    mid = read(line, [(a + b) / 2 for a, b in when])
+    # Between which moments it can have been at most, and was at least.
+    wide = [when[0][0], when[-1][1]] if len(when) > 1 or kind == "at" else [when[0][0], None]
+    sure = [when[0][1], when[-1][0]] if len(when) > 1 else [when[0][1], None]
+    least, most = low.lowest(*wide)[0], high.highest(*wide)[0]
+    if kind in ("lowest", "highest") and (sure[1] is None or sure[0] <= sure[1]):
+        if kind == "lowest":
+            most = high.lowest(*sure)[0]
+        else:
+            least = low.highest(*sure)[0]
+    return least, mid, most
+
+
+def _first(low: Line, high: Line, level: tuple) -> tuple | None:
+    """Between when a line that lies between two others can first have passed a level. None if it can't have. The second is None if it may never have."""
+    a, b = level
+    if low.y[0] == high.y[0] == a == b:
+        return float(low.x[0]), float(low.x[0])
+    if high.y[0] < a:
+        soon, late = high.first(a), low.first(b)
+    elif low.y[0] > b:
+        soon, late = low.first(b), high.first(a)
+    else:       # nobody knows on which side it began
+        return float(low.x[0]), None
+    return None if soon is None else (soon, late)
 
 
 def judge(got: Reading, expect: str, params: dict) -> tuple[str, str]:
-    """Whether a goal held in a drive: passed, failed, close or unmeasured, and what was measured. It passes only if it holds however far each reading may be off."""
-    calls = _Calls(got)
+    """Whether a goal held in a drive: passed, failed, close or unmeasured, and what was measured. It passes only if it holds for everything that each reading can have been, not only at the ends."""
+    calls, came, todo, tried = _Calls(got), set(), collections.deque([{}]), 0
     try:
-        while True:
-            known, came = list(calls), set()
-            if len(known) > 7:
-                raise CommandError("it reads too many things at once; make several goals of it")
-            for picks in itertools.product(range(3), repeat=len(known)):
-                calls.pick = dict(zip(known, picks))
-                try:
-                    came.add(bool(evaluate(expect, params, calls.table())))
-                except goals.Never:
-                    came.add(False)
-            if len(calls) == len(known):
-                break
+        while todo and len(came) < 2 and tried < TRIES:
+            calls.box, calls.never, tried = todo.popleft(), False, tried + 1
+            try:
+                least, most = spans.truth(spans.evaluate(expect, params, calls.table()))
+            except goals.Never:
+                least = most = 0
+            if calls.never:
+                came.add(False)
+            if least == most:
+                came.add(bool(least))
+            elif parts := _halves(calls):
+                todo += parts
+            else:
+                came |= {True, False}
     except (CommandError, ExprError, IndexError, KeyError, TypeError) as e:
         return "unmeasured", str(e)
-    return ("close" if len(came) > 1 else "passed" if came.pop() else "failed"), "; ".join(calls.said.values())
+    if len(came) == 1 and not todo:
+        return "passed" if came.pop() else "failed", "; ".join(calls.said.values())
+    return ("unmeasured", calls.unseen) if calls.unseen else ("close", "; ".join(calls.said.values()))
+
+
+def _halves(calls: _Calls) -> list[dict]:
+    """The box of readings that was looked at, cut in two where it is widest. Nothing if it can't be cut."""
+    wide = {}
+    for key, (span, _) in calls.kept.items():
+        if span and math.isfinite(span[1]) and all(isinstance(a, str) or a[0] == a[1] for a in key[1:]):
+            a, b = calls.box.get(key, span)
+            if a < b:
+                wide[key] = (b - a) / (span[1] - span[0]), a, b
+    if not wide:
+        return []
+    key = max(wide, key=lambda k: wide[k][0])
+    _, a, b = wide[key]
+    mid = (a + b) / 2
+    return [{**calls.box, key: part} for part in (((a, mid), (mid, b)) if a < mid < b else ((a, a), (b, b)))]
 
 
 def verdict(root, n: int = 0) -> dict:

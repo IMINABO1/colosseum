@@ -11,7 +11,7 @@ from .board import LAYERS, _boxes, distance, meeting, width_for
 from .copper_current import track_amps
 from .library import fmt
 from .parts import NOBODY_SELLS
-from .place import ROOM, belongs
+from .place import ROOM, belongs, lacks_footprint
 from . import sourcing  # noqa: F401
 
 
@@ -157,10 +157,14 @@ def made_up_package(ctx):
 
 @rule("P07", "Left off the board", "board", WARNING)
 def unplaced(ctx):
-    """A symbol that has a footprint but isn't on the board, while the parts around it are."""
-    b = ctx.board
+    """A part of the circuit that belongs on the board but isn't on it, or can't be because it has no footprint. A release waits until it is placed or accepted, because the board would be made without it."""
+    b, ckt = ctx.board, ctx.ckt
     if not b.exists:
         return
-    for ref in belongs(ctx.ckt):
-        if ref not in b.placement:
-            yield found(f"{ref} isn't placed on the board.", "Place it, or mark it off-board.", symbols=[ref])
+    on = set(belongs(ckt))
+    for ref, dev in ckt.devices.items():
+        if dev is None or ref in b.placement or ref not in on and not lacks_footprint(ckt, ref):
+            continue
+        yield found(f"{ref} isn't placed on the board." if ref in on else f"{ref} has no footprint, so it isn't on the board.",
+                    ("Place it." if ref in on else "Choose a footprint and place it.") + " If it is wired by hand or left out on purpose, accept this and say so.",
+                    bound=digest([ckt.symbols[ref]["type"], sorted((p.name, ckt.net_of[f"{ref}.{p.name}"]) for p in dev.pins)]), symbols=[ref])

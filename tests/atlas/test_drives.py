@@ -155,6 +155,46 @@ def test_a_goal_passes_only_if_it_holds_however_far_a_reading_is_off():
     assert said("hits() == 0") == "failed"
 
 
+def test_what_a_goal_forbids_is_found_between_the_ends_of_a_reading():
+    """What breaks or meets a goal can lie in the middle of what was possible, or right at its edge."""
+    got = drives.Reading(ends={"went(base)": (500.0, 5.0, "mm"), "x(base)": (10.0, 2.0, "mm")})
+    said = lambda expect: drives.judge(got, expect, {})[0]
+    went, x = "end('went(base)')", "end('x(base)')"
+    for expect, want in ((f"abs({went} - 502) > 1", "close"), (f"abs({went} - 502) < 1", "close"), (f"abs({went} - 502) < 8", "passed"), (f"abs({went} - 520) > 14", "passed"), (f"abs({went} - 520) < 14", "failed"),
+                         (f"{went} != 501.3", "close"), (f"{went} == 501.3", "close"), (f"{went} != 506", "passed"), (f"{went} < 505", "close"), (f"{went} <= 505", "passed"), (f"{went} > 505", "failed"), (f"{went} >= 505", "close"),
+                         (f"{went} < 497 or {went} > 503", "close"), (f"{went} < 503 or {went} > 497", "passed"), (f"{went} < 497 and {went} > 503", "failed"), (f"not (499 < {went} < 501)", "close"), (f"sin({went}) > 0.5", "passed"),
+                         (f"sin({went} * 90) < 0.9", "close"), (f"{went} - {went} == 0", "close"), (f"{went} / {x} > 41", "passed"), (f"{went} / {x} > 42", "close"), (f"min({went}, 503) <= 503", "passed"), (f"({went} - 500) ** 2 > 0", "close")):
+        assert said(expect) == want, (expect, said(expect), want)
+
+
+def test_a_moment_that_may_never_come_does_not_pass():
+    x = np.linspace(0, 1, 11)
+    line = lambda y, off: drives.Reading({"I(R1)": drives.Known(runs.Line("I(R1)", "A", x, y), np.full(11, off), np.full(11, off))}, seconds=1.0)
+    said = lambda got, expect: drives.judge(got, expect, {})[0]
+    rises = line(np.linspace(0, 2, 11), .2)      # passes 1 A between 0.4 and 0.6 s
+    assert said(rises, "first('I(R1)', 1) < 0.65") == "passed" and said(rises, "first('I(R1)', 1) < 0.5") == "close" and said(rises, "first('I(R1)', 1) < 0.35") == "failed"
+    assert said(rises, "at(first('I(R1)', 1), 'I(R1)') < 1.5") == "passed" and said(rises, "at(first('I(R1)', 1), 'I(R1)') < 1") == "close"
+    assert said(rises, "first('I(R1)', 1.9) < 2") == "close", "it may have ended below that"
+    assert said(rises, "first('I(R1)', 2.5) < 2") == "failed", "it can't have reached that"
+
+
+def test_a_touch_says_nothing_of_what_it_touched():
+    parts = {"assembly": {"components": {"base": {}, "arm": {}}}}
+    def said(expect, touched, whole=False):
+        got = drives.Reading(touched=touched, ends={"went(base)": (500.0, 5.0, "mm")})
+        if whole:
+            got.ckt = type("Ckt", (), {"data": parts})()
+        return drives.judge(got, expect, {})[0]
+    assert said("hits() == 0", False) == said("hits('base', 'the wall') == 0", False) == "passed" and said("hits('base', 'the wall') > 0", False) == "failed"
+    assert said("hits() == 0", True) == "failed" and said("hits() > 0", True) == "passed"
+    for expect in ("hits('base', 'the wall') > 0", "hits('base', 'the wall') == 0", "hits('base') == 0", "hits() < 50", "hits('base', 'the wall') < 50 and end('went(base)') > 490"):
+        assert said(expect, True) == "unmeasured", (expect, said(expect, True))
+    assert said("hits('base', 'the wall') == 0 and end('went(base)') > 510", True) == "failed", "whatever it touched, it didn't go far enough"
+    for touched in (True, False):
+        assert said("hits('base', 'the floor') == 0", touched) == "unmeasured" and said("hits('base', 'arm') == 0", touched, True) == "unmeasured", "a person was only asked about what stands around it"
+    assert said("hits() == 0", None) == "unmeasured"
+
+
 def test_a_drive_passes_only_with_what_was_measured_by_hand():
     d, r = predicted()
     n = driven(d, r)

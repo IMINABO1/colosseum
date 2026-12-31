@@ -30,6 +30,7 @@ PASS, WAIVED, FAIL, STALE, UNMEASURED, BLOCKED = "pass", "waived", "fail", "stal
 WORDS = {PASS: "holds", WAIVED: "accepted", FAIL: "FAILS", STALE: "OUT OF DATE", UNMEASURED: "NOT CHECKED", BLOCKED: "CAN'T BE CHECKED"}
 GOOD = (PASS, WAIVED)
 UNSEEN = ("E16", "E24", "P17", "P18", "P20")       # warnings about what no other rule can know, so a release waits for them
+UNBUILT = ("P07",)         # warnings while a board is being laid out, but it can't be made like that
 NEEDS = {"approvals": 1, "independent": False, "bench": False, "accepted_days": 0, "changes": False}
 AREAS = {"elec": "circuit", "board": "board", "mech": "parts and assembly", "chip": "chips", "code": "programs"}
 MADE_OF = {"goal": {"met": PASS, "missed": FAIL, "old": STALE, "unrun": UNMEASURED, "unclear": BLOCKED}, "code_test": {"passed": PASS, "failed": FAIL, "old": STALE, "unrun": UNMEASURED, "wrong": BLOCKED},
@@ -117,9 +118,10 @@ def _accepted_by(design, keys: list[str]) -> dict[str, dict]:
     return out
 
 
-def review(design: Design, since: dict | None = None) -> dict:
+def review(design: Design, since: dict | None = None, made: dict | None = None) -> dict:
     """Every check of the design as it is, each with how it stands and what that rests on. It is ready when none is left open.
-    What was never checked, or was checked on an earlier version, is as open as what fails. since: what changes.basis gave, if it was already asked."""
+    What was never checked, or was checked on an earlier version, is as open as what fails. since: what changes.basis gave, if it was already asked.
+    made: the release that the design came out of, which knows who accepted what and when. It is judged as of the moment it was made."""
     from . import changes
     from .rules import Context
     data, rules, ctx = design.data, all_rules(), Context(design)
@@ -147,7 +149,7 @@ def review(design: Design, since: dict | None = None) -> dict:
         if f.rule in ("goal", "code_test", "assert") or f.rule == "L01" and f.title != "Load case in doubt":
             continue
         unseen = f.rule in UNSEEN
-        if f.severity == WARNING and not unseen:
+        if f.severity == WARNING and not unseen and f.rule not in UNBUILT:
             warnings.append({"id": f.key, "what": f.title, "said": f.message, **({"accepted": _acceptance(data, f)} if f.waived else {})})
             continue
         judged(f.key, f.title, UNMEASURED if unseen else BLOCKED if f.title == "Rule could not run" else FAIL, f.message)
@@ -164,7 +166,7 @@ def review(design: Design, since: dict | None = None) -> dict:
     _drives(design, rows, warnings)
     for all_, more in zip((rows, warnings), changes.judged(design, since or changes.basis(design), want["changes"])):
         all_ += more
-    _still_accepted(design, want, rows, warnings)
+    _still_accepted(design, want, rows, warnings, made)
     v = getattr(design, "shown", None)
     off = [{"rule": id, "title": rules[id].title, "was": rules[id].severity, "now": level} for id, level in data["rules"]["severity"].items() if id in rules and _weaker(level, rules[id].severity)]
     limits = [{"rule": id, "title": rules[id].title, "limit": k, "was": rules[id].limits.get(k), "now": x} for id, kept in data["rules"]["limits"].items() if id in rules for k, x in kept.items() if rules[id].limits.get(k) != x]
@@ -175,19 +177,33 @@ def review(design: Design, since: dict | None = None) -> dict:
 
 def by_hand(row: dict) -> bool:
     """Whether no simulation or test can answer it, so that somebody has to put it right or accept it."""
-    return row["id"].partition(":")[0] in UNSEEN
+    return row["id"].partition(":")[0] in (*UNSEEN, *UNBUILT)
 
 
-def _still_accepted(design, want: dict, rows: list, warnings: list):
+def _still_accepted(design, want: dict, rows: list, warnings: list, made: dict | None):
     """Add who accepted what, and open again what was accepted too long ago."""
-    known = _accepted_by(design, [r["accepted"]["key"] for r in [*rows, *warnings] if "accepted" in r]) if design.root is not None else {}
-    for r in [*rows, *warnings]:
-        if "accepted" not in r:
-            continue
+    mine, now = [r for r in [*rows, *warnings] if "accepted" in r], made["when"] if made else time.time()
+    if made:
+        table = design.data["rules"]["waive"]
+        known = {k: x for k, x in _recorded(made).items() if table.get(k) == x["reason"]}
+    else:
+        known = _accepted_by(design, [r["accepted"]["key"] for r in mine]) if design.root is not None else {}
+    for r in mine:
         r["accepted"] |= known.get(r["accepted"]["key"], {})
-        days = (time.time() - r["accepted"].get("when", 0)) / 86400
-        if want["accepted_days"] and days > want["accepted_days"] and r.get("state") == WAIVED:
+        if not want["accepted_days"] or r.get("state") != WAIVED:
+            continue
+        if "when" not in r["accepted"]:
+            r["state"], r["said"] = STALE, f"Nobody knows when it was accepted, and that counts for only {want['accepted_days']} days. {r['said']}"
+        elif now > _until(r["accepted"], want):
             r["state"], r["said"] = STALE, f"It was accepted more than {want['accepted_days']} days ago, because: {r['accepted']['reason']}. {r['said']}"
+
+
+def _recorded(made: dict) -> dict[str, dict]:
+    return {r["accepted"]["key"]: r["accepted"] for r in [*made["rows"], *made["warnings"]] if "accepted" in r}
+
+
+def _until(accepted: dict, want: dict) -> float:
+    return accepted["when"] + want["accepted_days"] * 86400
 
 
 def _weaker(now: str, was: str) -> bool:
@@ -532,7 +548,8 @@ def verify(had: Path) -> list[str]:
 
 
 def judged_again(had: Path) -> list[str]:
-    """Check the design in a package again with this Atlas, from the evidence in it. Returns what comes out otherwise than it says. Needs nothing from the computer it was made on."""
+    """Check the design in a package again with this Atlas, from the evidence in it, as of the moment it was released. Returns what comes out otherwise than it says. Needs nothing from the computer it was made on.
+    What ran out since then is no fault of the release: ran_out tells that."""
     a, was = about(had), {}
     with tempfile.TemporaryDirectory(prefix="atlas_release_", ignore_cleanup_errors=True) as t:
         shutil.copytree(Path(had) / "evidence", Path(t, ".atlas"))
@@ -544,7 +561,7 @@ def judged_again(had: Path) -> list[str]:
                 if (s := f.with_name(SOLIDS)).is_file():
                     body["solids"] = json.loads(s.read_text(encoding="utf-8"))
                 Path(t, FILE).write_text(json.dumps({**body, "rev": 1}), encoding="utf-8")
-        got = review(Design(t))
+        got = review(Design(t), made=a)
     was, now = ({r["id"]: r for r in rows} for rows in (a["rows"], got["rows"]))
     out = []
     for id in dict.fromkeys([*was, *now]):
@@ -554,6 +571,13 @@ def judged_again(had: Path) -> list[str]:
         elif x.get("sha256") != y.get("sha256"):
             out.append(f"{x['what']}, but to something else here")
     return out
+
+
+def ran_out(had: Path) -> list[str]:
+    """What was accepted for only so long when it was released, and would have to be accepted again today."""
+    a, day = about(had), lambda t: time.strftime("%d %b %Y", time.localtime(t))
+    rows = [r for r in a["rows"] if r["state"] == WAIVED and "when" in r["accepted"]] if a["needs"]["accepted_days"] else []
+    return [f"{r['what']} was accepted on {day(r['accepted']['when'])} for {a['needs']['accepted_days']} days, which ended on {day(_until(r['accepted'], a['needs']))}. A new release needs it accepted again." for r in rows if time.time() > _until(r["accepted"], a["needs"])]
 
 
 # ---- what people decide about it
@@ -710,7 +734,7 @@ def main(args=None) -> int:
     try:
         if a.do == "verify":
             wrong = verify(Path(a.package)) or (judged_again(Path(a.package)) if a.again else [])
-            print("\n".join(wrong) or "Every file is as it was released" + (", and every check comes out the same." if a.again else "."))
+            print("\n".join([*wrong, *ran_out(Path(a.package))] if wrong else ["Every file is as it was released" + (", and every check comes out the same." if a.again else "."), *ran_out(Path(a.package))]))
             return int(bool(wrong))
         if not (Path(a.design) / FILE).is_file():
             raise CommandError(f"there is no design in {a.design}")

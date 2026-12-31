@@ -261,6 +261,42 @@ def test_lists_go_out_and_come_back():
         fails("there is no file", inspection.results, d, "plate", "nothing.csv")
 
 
+def test_two_measurements_under_one_number_are_never_taken_for_one():
+    with tempfile.TemporaryDirectory() as t:
+        d = saved(held(), t)
+        folder = Path(t) / "export"
+        folder.mkdir(exist_ok=True)
+        p, (_, table) = inspection.save(d, "plate", folder)
+        rows = list(csv.reader(io.StringIO(table.read_text(encoding="utf-8-sig"))))
+        good = right(p)
+        for r in rows[1:-1]:
+            r[-3] = good[r[0]]["piece 1"]
+
+        def write(lines):
+            with table.open("w", encoding="utf-8-sig", newline="") as f:
+                csv.writer(f).writerows(lines)
+
+        bad = [*rows[1][:-3], "999", "", ""]
+        same = f"has number {bad[0]} more than once"
+        for lines in ([rows[0], bad, *rows[1:]], [*rows[:2], bad, *rows[2:]], [*rows[:-1], bad, rows[-1]], [*rows[:2], rows[1], *rows[2:]], [*rows[:2], [*bad[:-3], "", "", ""], *rows[2:]]):
+            write(lines)
+            fails(same, inspection.results, d, "plate", table)
+        write([rows[0], bad, *rows[1:]])
+        was = table.read_bytes()
+        assert inspection.filled(table)
+        inspection.save(d, "plate", folder)
+        kept = [table, *(Path(t) / "inspected").glob("*.csv")]
+        assert was in [x.read_bytes() for x in kept], "what was measured is never lost"
+
+        write([[*rows[0][:-2], rows[0][-3], rows[0][-1]], *rows[1:]])
+        fails("the column 'piece 1' more than once", inspection.results, d, "plate", table)
+        write([*rows[:-1], ["77", *[""] * (len(bad) - 4), "5", "", ""], rows[-1]])
+        fails("measurements for 77, which the plan doesn't have", inspection.results, d, "plate", table)
+        write([[*rows[0][:-2], "piece 1 again", rows[0][-1]], [*bad[:-3], rows[1][-3], "999", ""], *rows[2:]])
+        got = {v.piece: v.state for v in inspection.results(d, "plate", table)[1]}
+        assert got["piece 1"] == "passes" and got["piece 1 again"] == "fails", got
+
+
 def test_an_export_has_plans_for_parts_with_tolerances_and_never_loses_a_filled_list():
     with tempfile.TemporaryDirectory() as t:
         d = saved(plate(), t)

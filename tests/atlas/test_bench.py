@@ -192,6 +192,56 @@ def test_listening_leaves_the_program_running_and_a_crash_is_noticed():
         assert "'hello' is only printed when it starts" in note and s.crashes == 1
 
 
+def heart(root, **k):
+    return bench.Heart(root, {"ref": "A1"}, **k)
+
+
+def test_a_crash_in_the_middle_of_a_line_still_shows_the_greeting():
+    """The chip starts again while a line is on its way, so the greeting ends that line."""
+    with tempfile.TemporaryDirectory() as t:
+        h, said = heart(t, greets=["hello"], met=True), []
+        h.note = lambda words, *a: said.append(words)
+        h.lines = [[1.0, "count: 5hello\r", False]]
+        h._ended()
+        assert said == ["The board restarted by itself: 'hello' is only printed when it starts"] and "printed 'hello' again" in h.falls[0][1], (said, h.falls)
+
+
+def test_a_locked_file_does_not_end_the_listening():
+    """Another program, such as a virus scanner, can hold the file that says how it stands for longer than anybody waits."""
+    d = bare()
+    with board(d, program=program(d)) as s:
+        bench.start(s.root, {"ref": "A1"})
+        until(lambda: bench.now(s.root)["state"] == "listening" and len(printed(s.root)) > 2)
+        with open(Path(s.root) / ".atlas" / "bench" / "now.json", encoding="utf-8"):
+            bench.tell(s.root, "speed", speed=19200)
+            time.sleep(1.5)
+        until(lambda: bench.now(s.root).get("speed") == 19200)
+        assert bench.now(s.root)["state"] == "listening"
+        bench.stop(s.root)
+        assert bench.now(s.root)["said"] == "Stopped."
+
+
+def test_an_upload_waits_until_it_can_be_told():
+    """Whoever stops the board must know that a program is on its way to it."""
+    with tempfile.TemporaryDirectory() as t:
+        h, put = heart(t), bench._write
+        waits = []
+        def locked(f, value, patience=1.0):
+            waits.append(patience)
+            raise CommandError("now.json is locked by another program")
+        try:
+            bench._write = locked
+            h.show(state="compiling")
+            assert h.untold
+            for state in ("uploading", "ended"):
+                assert "is locked" in refused(lambda: h.show(state=state))
+            assert waits == [1.0, 10.0, 10.0]
+        finally:
+            bench._write = put
+        h.show(state="listening")
+        assert not h.untold and bench._read(h.folder / "now.json")["state"] == "listening"
+
+
 def test_unplugging_ends_it_and_says_so():
     d = bare()
     with board(d, program=program(d)) as s:

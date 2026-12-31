@@ -491,8 +491,8 @@ def keep(design, old: Path, new: bytes) -> bytes:
 
 # ---- what was measured
 
-def _table(path: Path) -> tuple[dict, dict, list[str]]:
-    """A filled list: what it says of each number, what was written for each, by piece, and the pieces."""
+def _table(path: Path) -> tuple[dict, dict, list[str], list[str]]:
+    """A filled list: what it says of each number, what was written for each, by piece, the pieces, and what is in it twice. Of a number or piece that is there twice, everything that was written is kept."""
     raw = Path(path).read_bytes()
     text = raw.decode("utf-8-sig") if not raw.startswith((b"\xff\xfe", b"\xfe\xff")) else raw.decode("utf-16")
     first = text.splitlines()[0] if text.strip() else ""
@@ -502,13 +502,18 @@ def _table(path: Path) -> tuple[dict, dict, list[str]]:
     if "number" not in head:
         raise CommandError(f"{Path(path).name} has no column called number; fill in the list that came with the plan")
     pieces = {i: lines[0][i].strip() or f"column {i + 1}" for i, h in enumerate(head) if h not in COLUMNS}
-    known, got = {}, {}
+    names = [pieces.get(i, h) for i, h in enumerate(head)]
+    twice, known, got = [f"the column {x!r}" for x in dict.fromkeys(names) if names.count(x) > 1], {}, {}
     for r in lines[1:]:
         r = [*map(str.strip, r), *[""] * (len(head) - len(r))]
         key = r[head.index("number")]
-        known[key] = {c: r[head.index(c)] for c in COLUMNS if c in head}
-        got[key] = {name: r[i] for i, name in pieces.items()}
-    return known, got, list(dict.fromkeys(pieces.values()))
+        if key and key in known:
+            twice.append(f"number {key}")
+        known.setdefault(key, {c: r[head.index(c)] for c in COLUMNS if c in head})
+        cells = got.setdefault(key, {})
+        for i, name in pieces.items():
+            cells[name] = " / ".join(filter(None, [cells.get(name, ""), r[i]]))
+    return known, got, list(dict.fromkeys(pieces.values())), list(dict.fromkeys(twice))
 
 
 @dataclass
@@ -623,9 +628,11 @@ def results(design, part: str, file) -> tuple[Plan, list[Verdict], list[str]]:
     if path.suffix.lower() not in (".csv", ".txt", ".tsv"):
         raise CommandError("save the filled list as CSV")
     try:
-        known, got, pieces = _table(path)
+        known, got, pieces, twice = _table(path)
     except UnicodeDecodeError:
         raise CommandError(f"{path.name} isn't text; save the filled list as CSV UTF-8") from None
+    if twice:
+        raise CommandError(f"{path.name} has {', '.join(twice[:6])}{f' and {len(twice) - 6} more' if len(twice) > 6 else ''} more than once, so nobody can tell which measurement counts. Keep one row for each number and one column for each piece. What was measured again goes in a column of its own, such as \"piece 1 again\", and is judged too")
     paper, _, projection = known.get("plan", {}).get("where", "").partition(" ")
     p = plan(design, part, *((paper, projection) if paper in sheet.PAPER and projection in ("first", "third") else ()))
     notes, stale = [], set()
@@ -637,6 +644,8 @@ def results(design, part: str, file) -> tuple[Plan, list[Verdict], list[str]]:
         gone = [k for k in known if k not in now and k != "plan"]
         if stale or gone:
             notes.append(f"The part or its tolerances changed since this list was made. {len(stale) + len(gone)} numbers mean something else now and don't count: {', '.join(sorted(stale | set(gone), key=_order)[:12])}. Measure them again with a new list.")
+    elif strange := [k or "a row without a number" for k, v in got.items() if any(v.values()) and k != "plan" and not p.row(k)]:
+        raise CommandError(f"{path.name} has measurements for {', '.join(strange[:6])}, which the plan doesn't have. Correct the numbers in its first column")
     if not any(any(v.values()) for k, v in got.items() if k != "plan"):
         raise CommandError(f"nothing is filled in yet in {path.name}: write what you measured in the columns of the pieces")
     verdicts = judge(p, got, pieces, stale)
