@@ -1,5 +1,6 @@
 # generic files to ignore
 .*
+!/.github/
 
 # python temp paths
 __pycache__/
@@ -91,6 +92,7 @@ blendcache_*
 
 # Atlas
 /atlas_deps/site/
+/atlas_deps/headless/
 /atlas_deps/ngspice/
 /atlas_deps/yosys/
 /atlas_deps/esp-rom-elfs/

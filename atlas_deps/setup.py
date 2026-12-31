@@ -4,6 +4,11 @@
     setup_atlas.bat --look       only say what is missing; ends with 1 if something is
     setup_atlas.bat --yes        don't ask
 
+Without the app, any Python 3.13 will do, and what the app would bring is compiled here or downloaded:
+
+    py -3.13 atlas_deps/setup.py --headless     only what checking and simulating a design needs
+    py -3.13 atlas_deps/setup.py --tests        that, and everything else that the tests use
+
 Whatever doesn't have the hash that is written down here is thrown away. A new version takes the place of the old one only once it is complete."""
 from __future__ import annotations
 
@@ -169,6 +174,37 @@ class ArduinoBoards:
         programs._data.cache_clear()
 
 
+@dataclass
+class Engines:
+    """The physics and the chip model, which the app brings with it. They need a C++ compiler and nothing else of Blender."""
+    name: str = "Physics and chip model"
+    down: float = 0
+    disk: float = 30e6
+    source: str = "nowhere: they are compiled here in about a minute"
+    root: Path = HERE.parent
+
+    def missing(self) -> str:
+        made = [self.root / "build" / "lib" / f for f in ENGINES]
+        if not all(f.is_file() for f in made):
+            return "not here"
+        from_ = [f for name in ("atlas_mcu", "atlas_physics") for f in (self.root / "intern" / name).iterdir()]
+        return "older than their source" if max(f.stat().st_mtime for f in from_) > min(f.stat().st_mtime for f in made) else ""
+
+    def get(self):
+        cmake = next((str(f) for f in HERE.glob("headless/cmake/data/bin/cmake.exe")), None) or shutil.which("cmake")
+        if cmake is None:
+            raise Failed("CMake is missing, which comes with the Python packages")
+        at = self.root / "build" / "headless"
+        try:
+            call([cmake, "-S", self.root / "build_files" / "colosseum_headless", "-B", at])
+        except Failed as e:
+            raise Failed(f"{e}\nIf there is no C++ compiler yet, install the Build Tools for Visual Studio with \"Desktop development with C++\": https://visualstudio.microsoft.com/downloads/") from None
+        call([cmake, "--build", at, "--config", "Release", "--parallel", str(os.cpu_count() or 4)])
+        for f in ENGINES:       # one that came out the same isn't written again
+            os.utime(self.root / "build" / "lib" / f)
+
+
+ENGINES = ("atlas_mcu.dll", "atlas_physics.dll")
 ALL = [Packages("Python packages", "site", 384e6, 854e6),
        Packages("Yosys and nextpnr, for chips", "yosys", 131e6, 765e6),
        Archive("ngspice, for circuits", "ngspice", 14e6, 28e6, "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_64.7z",
@@ -180,8 +216,15 @@ ALL = [Packages("Python packages", "site", 384e6, 854e6),
        ArduinoBoards()]
 
 
+HEADLESS = [Packages("Python packages", "headless", 264e6, 630e6), Engines(), *(x for x in ALL if x.name.startswith(("ngspice", "Arduino")))]
+TESTS = [*HEADLESS, *(x for x in ALL if x not in HEADLESS)]
+TRIED = ("build123d", "ngspice", "avr compiler", "chip model", "physics")
+
+
 def built(root: Path) -> list[str]:
-    """What Colosseum itself still lacks. This script can't make that."""
+    """What Colosseum itself still lacks. This script can't make that. A downloaded app has it all."""
+    if (root / "blender.exe").is_file():
+        return []
     return [f"{name} ({f})" for name, f in (("the app", "build/bin/blender.exe"), ("the chip model", "build/lib/atlas_mcu.dll"), ("the physics", "build/lib/atlas_physics.dll")) if not (root / f).is_file()]
 
 
@@ -217,22 +260,27 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Gets what Colosseum needs beside itself, in fixed versions.")
     p.add_argument("--look", action="store_true", help="only say what is missing")
     p.add_argument("--yes", action="store_true", help="don't ask")
+    without = p.add_mutually_exclusive_group()
+    without.add_argument("--headless", action="store_true", help="only what checking and simulating a design without the app needs")
+    without.add_argument("--tests", action="store_true", help="everything that the tests need without the app")
     a = p.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if sys.platform != "win32" or sys.version_info[:2] != (3, 13):
-        print("This is for Windows and the Python 3.13 that comes with Blender 5.2. Start it with setup_atlas.bat.")
+        print("This is for Windows and Python 3.13, which also comes with Blender 5.2. Start it with setup_atlas.bat, or without the app with py -3.13.")
         return 1
     root = HERE.parent
-    sys.path.insert(0, str(root / "scripts" / "modules"))
-    if lacks := built(root):
+    modules = next((m for m in (root / "5.2" / "scripts" / "modules", root / "scripts" / "modules") if (m / "atlas").is_dir()))
+    sys.path.insert(0, str(modules))
+    alone = a.headless or a.tests
+    if lacks := [] if alone else built(root):
         print(f"FAIL Colosseum isn't built here yet: {', '.join(lacks)}. See Setting up in ATLAS.md.")
-    bad = run(ALL, a.yes, a.look)
+    bad = run(HEADLESS if a.headless else TESTS if a.tests else ALL, a.yes, a.look)
     if bad or lacks:
         return 1
-    env = {**os.environ, "PYTHONPATH": str(root / "scripts" / "modules"), "PYTHONIOENCODING": "utf-8"}
+    env = {**os.environ, "PYTHONPATH": str(modules), "PYTHONIOENCODING": "utf-8"}
     print("Trying each tool once:", flush=True)
-    return subprocess.run([sys.executable, "-m", "atlas.toolchain"], env=env, stdin=subprocess.DEVNULL).returncode
+    return subprocess.run([sys.executable, "-m", "atlas.toolchain", *(TRIED if a.headless else ())], env=env, stdin=subprocess.DEVNULL).returncode
 
 
 if __name__ == "__main__":

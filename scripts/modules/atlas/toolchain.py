@@ -170,10 +170,12 @@ def _physics():
 TRIES = {"build123d": _solids, "ngspice": _circuit, "Yosys": _chip, "avr compiler": _program, "chip model": _model, "physics": _physics}
 
 
-def tried() -> list[dict]:
-    """Use each tool once on something whose answer is known. Rows of name, ok and said."""
+def tried(only=()) -> list[dict]:
+    """Use each tool once on something whose answer is known, or only those with these names. Rows of name, ok and said."""
     have, out = found(), []
     for name, use in TRIES.items():
+        if only and name not in only:
+            continue
         if not have[name]["version"] or name == "avr compiler" and not have["arduino-cli"]["version"]:
             out.append({"name": name, "ok": False, "said": "it isn't on this computer"})
             continue
@@ -194,7 +196,10 @@ def shown(name: str) -> str:
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    rows = tried()
+    if unknown := [x for x in sys.argv[1:] if x not in TRIES]:
+        print(f"There is no {', '.join(unknown)} to try; there is {', '.join(TRIES)}.")
+        return 1
+    rows = tried(sys.argv[1:])
     for r in rows:
         print(f"{'ok  ' if r['ok'] else 'FAIL'} {r['name']}: {r['said']}")
     return int(not all(r["ok"] for r in rows))

@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import os
 import re
 import subprocess
 import sys
@@ -128,6 +129,37 @@ def test_the_lock_files_hold_every_package_with_a_version_and_a_hash():
         have = {r.partition("==")[0].lower().replace("_", "-") for r in rows}
         for w in (ROOT / "atlas_deps" / wants).read_text(encoding="utf-8").split():
             assert w.partition("==")[0].lower().replace("_", "-") in have and ("==" not in w or any(r.startswith(f"{w} ") for r in rows)), w
+
+
+def test_without_the_app_the_packages_are_the_same_versions():
+    lines = lambda name: {r.partition("==")[0]: r for r in (ROOT / "atlas_deps" / f"{name}.lock").read_text(encoding="utf-8").splitlines()}
+    site, headless = lines("site"), lines("headless")
+    assert all(re.fullmatch(r"[\w.\-]+==\S+ --hash=sha256:[0-9a-f]{64}", r) for r in headless.values())
+    assert set(headless) - set(site) == {"cmake", "numpy"}, "numpy comes with Blender's Python, and cmake only compiles"
+    assert [k for k in headless if k in site and headless[k] != site[k]] == []
+
+
+def test_the_engines_are_compiled_again_when_their_source_changes():
+    with place() as base:
+        source, made = base / "intern" / "atlas_physics" / "a.cc", [base / "build" / "lib" / f for f in setup.ENGINES]
+        for f in (source, base / "intern" / "atlas_mcu" / "a.cc", *made):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.touch()
+        x, now = setup.Engines(root=base), time.time()
+        for f in made:
+            os.utime(f, (now + 10, now + 10))
+        assert x.missing() == ""
+        os.utime(source, (now + 20, now + 20))
+        assert x.missing() == "older than their source"
+        made[0].unlink()
+        assert x.missing() == "not here"
+
+
+def test_what_is_set_up_without_the_app_is_tried_afterwards():
+    from atlas import toolchain
+    names = lambda items: {x.name for x in items}
+    assert names(setup.HEADLESS) < names(setup.TESTS) and names(setup.ALL) <= names(setup.TESTS)
+    assert set(setup.TRIED) < set(toolchain.TRIES)
 
 
 def test_the_boards_are_the_ones_that_atlas_installs():
