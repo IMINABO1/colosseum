@@ -30,7 +30,7 @@ AUTHOR = os.environ.get("ATLAS_AGENT", "agent")
 IN_JOB = False      # this is a program for work in the background, which goes on while the assistant is paused
 WORKING: dict[str, float] = {}      # the simulations being worked out, and since when
 
-GUIDE = """Atlas holds one hardware design: parts, assembly, circuit, wiring picture and board. The person edits it live in the app while you work.
+GUIDE = """Colosseum holds one hardware design: parts, assembly, circuit, wiring picture and board. The person edits it live in the app while you work. Its tools, files and folders still have its first name, Atlas; call the app Colosseum.
 
 The summary of atlas_get starts with notes from earlier chats: don't try again what they say didn't work. Keep your own with atlas_notes as soon as you know something a later chat needs: what you tried and the numbers, what was decided and why, what they want. atlas_search looks through everything at once: design, programs, datasheets in the design's folder, simulations, notes and earlier chats.
 Try anything uncertain or big in a scratch copy (atlas_draft), and bring over what works, so the design they see is never half done. Start anything slow with atlas_start and finish your turn: you are woken with its answer. atlas_faults shows what a dying battery, a loose wire or a stuck motor does.
@@ -39,7 +39,7 @@ Before you design something common, look in atlas_designs and put it in with atl
 
 Work from the ground up, like an engineer:
 1. Read the design (atlas_get) and the commands you need (atlas_commands).
-2. Circuit first: real devices, real values. Add decoupling, series resistors, flyback diodes and a common ground. Find parts with atlas_library, by kind or name; it holds Atlas's own and KiCad's. Take one of KiCad's with atlas_import, or define_device from a datasheet, and give it its limits with set_behaviour. A whole KiCad project comes in with atlas_import_design. The arrange command tidies the drawing, all of it or some parts; use it if they ask or your additions look messy.
+2. Circuit first: real devices, real values. Add decoupling, series resistors, flyback diodes and a common ground. Find parts with atlas_library, by kind or name; it holds Colosseum's own and KiCad's. Take one of KiCad's with atlas_import, or define_device from a datasheet, and give it its limits with set_behaviour. A whole KiCad project comes in with atlas_import_design. The arrange command tidies the drawing, all of it or some parts; use it if they ask or your additions look messy.
 3. Board: set_board, place_part, autoroute. Keep parts that belong together close. If they'll etch it at home, set_board made="home" before routing; exporting writes board-etch.pdf to print. atlas_place puts parts down for you; then autoroute. Use layers=4 with GND on in1 and the supply on in2 when two layers don't route. If a factory will solder it, set assembled=true, look each part up on the web and store what you read with set_sourcing; never guess a number or a price.
    USB, Ethernet, memory and other fast signals need set_fast_nets, with the ohms and lengths from the standard or datasheet; a chip that takes much current or takes it suddenly needs set_supply. Give nets that switch quickly their swing and rise with set_crosstalk, and nets that are easily disturbed, such as analog inputs, the noise they can bear; without that nobody checks crosstalk. Ask atlas_signals for the width before you route. Before a board is made, run atlas_kicad: KiCad checks the copper on its own, and what it finds counts even when atlas_check finds nothing. If either couldn't be measured, say so, and never call that a pass.
 4. Parts: name the main dimensions with set_param and use them as "=wall*2" so everything follows. Build the first feature, then faces, holes, posts.
@@ -54,7 +54,7 @@ Work from the ground up, like an engineer:
    When it has to work in a real place, atlas_room brings in a scan of it from a phone. Every movement then runs in that room, against its walls and furniture. Weights and materials there are guesses until the person says otherwise: name them as such in your answer. For "will it work there?" run atlas_trials, which tries many values for all that nobody knows exactly, instead of trusting one run.
    atlas_robot writes the assembly for ROS 2, Gazebo, MuJoCo and Isaac, with the scanned room and between what every value may vary. atlas_second_opinion does a simulated movement again in MuJoCo and says how far apart they are and why: use it when a decision rests on one. atlas_dataset saves movements as a LeRobot dataset.
    For whether a part bears a load, shakes itself apart or tires, run atlas_stress, through atlas_start for real parts because meshing can take many minutes. Keep what it has to bear with add_load_case; atlas_check then says when that isn't met, is too close to call or is out of date.
-   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano, but without Bluetooth and an ESP32's Wi-Fi: say so to the person when their program uses them. The Python of a Raspberry Pi or Jetson runs on the person's own computer, so Atlas shows it to them and waits for their yes, and again after every change; you can't answer for them, so get it right before you simulate. Give the board a camera with set_camera and its program sees the simulated world through it, also to ask an AI model what to do; set_code_time says how long such a call takes on the real board. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_board puts the program on a real Arduino Uno, Arduino Nano or ESP32-DevKitC, reads what it prints and runs those tests on it; the person says yes to each of these, so ask for one only when they want it on the real board. atlas_camera shows what a camera on a part sees.
+   If a board needs a program, write it with set_code and use the names in pins.h (atlas_code shows them); it stays with the design. Simulations run it on an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, a Raspberry Pi 5 or a Jetson Orin Nano, but without Bluetooth and an ESP32's Wi-Fi: say so to the person when their program uses them. The Python of a Raspberry Pi or Jetson runs on the person's own computer, so Colosseum shows it to them and waits for their yes, and again after every change; you can't answer for them, so get it right before you simulate. Give the board a camera with set_camera and its program sees the simulated world through it, also to ask an AI model what to do; set_code_time says how long such a call takes on the real board. Tie joints to motors, servos, switches, pots and encoders with wire_joint, and put sensors on parts with mount_sensor; then atlas_motion runs program, circuit and movement on one clock, so test the real code there. For everything the program has to do, keep a test with set_code_test (flip this switch, wait, check that pin or what it prints) and run them with atlas_tests after every change to the program or its circuit; don't call the program done while one fails, and never weaken a test to make it pass. atlas_board puts the program on a real Arduino Uno, Arduino Nano or ESP32-DevKitC, reads what it prints and runs those tests on it; the person says yes to each of these, so ask for one only when they want it on the real board. atlas_camera shows what a camera on a part sees.
    If they want a digital chip of their own, or logic too big for a few gates, write it in Verilog and test it with atlas_chip. For a real one, set_fpga says which FPGA and which of its pins, from the board's own documents, and atlas_fpga makes the bitstream; set_silicon and atlas_silicon lay it out for a chip factory. Never guess a pin: a wrong one can damage the board.
    Wires off the board: say where the pins of motors, batteries and other bought parts are with place_wire_end, then atlas_harness lays the wires through the model and gives their lengths. Exporting then writes the cut list, connector table and a test sheet to go through before power.
 7. atlas_check after every step, and fix what it finds before going on. Then atlas_render and look at the result, close up (names) wherever details matter.
@@ -178,7 +178,7 @@ def atlas_library(query: str = "", type: str = "", kind: str = "") -> str:
     """Find parts the way the person does in the parts window. With nothing given it lists the kinds of part and how many there are of each.
     query is a name, a kind or what it does, such as voltage, battery, "n-channel sot-23" or NE555; every word must match. kind, a group or family from that list, narrows it and shows more.
     type gives one device's pins, properties, limits and datasheet.
-    Prefer Atlas's own parts: it can check and simulate them. Boards that programs can be written for, of Arduino, Espressif, Adafruit, SparkFun, Seeed and others, are under "Boards you can program": bring one in with atlas_import(part="board:…").
+    Prefer Colosseum's own parts: it can check and simulate them. Boards that programs can be written for, of Arduino, Espressif, Adafruit, SparkFun, Seeed and others, are under "Boards you can program": bring one in with atlas_import(part="board:…").
     The rest, over 20,000, are KiCad's: bring one in with atlas_import(part="Library:Name")."""
     if type:
         try:
@@ -236,8 +236,8 @@ def atlas_import(file: str = "", part: str = "", footprint: str = "", height: fl
     A "board:…" is a board that programs can be written for. If what it needs isn't on this computer, nothing is changed and the answer says how the person installs it.
     Or from a KiCad file: a .kicad_sym library, a KiCad 10 .kicad_symdir folder, or a .kicad_sch schematic.
     Or from a STEP file (.step, .stp) of any CAD program: every solid becomes a part with its exact shape, placed as in the file, with connectors at its round holes (hole.1) and pins (pin.1). part then names the parts to take, such as "Lid, Pin*"; without it all are taken.
-    Without part it lists what a KiCad file holds; search narrows the list. footprint is a .kicad_mod file, needed only if Atlas can't find the one the part names. height in mm is for fitting it in a case.
-    Common transistors, diodes, op-amps, regulators and logic chips from KiCad's library already simulate: the answer gives their behaviour and what Atlas assumed. Compare that with the datasheet, and correct a whole type with set_behaviour or one part with set_props.
+    Without part it lists what a KiCad file holds; search narrows the list. footprint is a .kicad_mod file, needed only if Colosseum can't find the one the part names. height in mm is for fitting it in a case.
+    Common transistors, diodes, op-amps, regulators and logic chips from KiCad's library already simulate: the answer gives their behaviour and what Colosseum assumed. Compare that with the datasheet, and correct a whole type with set_behaviour or one part with set_props.
     If the answer has no behaviour, read the datasheet and use set_behaviour, because KiCad files hold no electrical limits. For Altium, Eagle, CADSTAR or EasyEDA files, the user opens them in KiCad and saves them there first; KiCad 10 also opens PADS and Allegro."""
     try:
         if file.lower().endswith((".step", ".stp")):
@@ -310,7 +310,7 @@ def atlas_check(domain: str = "") -> str:
 
 @tool
 def atlas_designs(search: str = "", name: str = "", kind: str = "", values: dict = {}, verify: bool = False) -> str:
-    """Proven structures, mechanisms and circuits to build with, Atlas's own and the person's. Look here before you design something common yourself.
+    """Proven structures, mechanisms and circuits to build with, Colosseum's own and the person's. Look here before you design something common yourself.
     search: the job in plain words, e.g. "hold a motor" or "step 12 V down to 5 V". kind: structure, mechanism, circuit or design. name: everything about one: settings, what to connect, what it isn't for, what was checked.
     verify: check it again with these values before you use it. Takes seconds to minutes. Put one into the design with atlas_insert."""
     if not name:
@@ -476,7 +476,7 @@ def _kept(d, n: int) -> list[str]:
 
 @tool
 def atlas_code(ref: str = "", file: str = "") -> str:
-    """The programs of the boards in the design. With no ref: which there are and whether they compile. With a ref: its files, or just one, and the pins.h that Atlas writes from the schematic.
+    """The programs of the boards in the design. With no ref: which there are and whether they compile. With a ref: its files, or just one, and the pins.h that Colosseum writes from the schematic.
     Change them with atlas_apply and set_code, edit_code or delete_code."""
     ckt = circuit.Circuit(design().data)
     if not ref:
@@ -492,7 +492,7 @@ def atlas_code(ref: str = "", file: str = "") -> str:
     if file:
         return files.get(file) or f"{ref} has no file {file!r}; it has {', '.join(files) or 'none'}"
     pins = programs.pins_file(ckt, ref)
-    return "\n\n".join([*(f"=== {name}\n{text}" for name, text in files.items()), f"=== written by Atlas, for #include\n{pins}"])
+    return "\n\n".join([*(f"=== {name}\n{text}" for name, text in files.items()), f"=== written by Colosseum, for #include\n{pins}"])
 
 
 @tool
@@ -666,7 +666,7 @@ def _of_chip(name: str, what: str) -> dict:
 def atlas_fpga(name: str, build: bool = True) -> str:
     """Build a chip made with design_chip for the FPGA that set_fpga named: Yosys makes cells of it, nextpnr places and routes them, and the chip's own test runs again on those cells. Takes seconds to minutes.
     Says how fast each clock really runs, how full the FPGA is, and where the bitstream is, which is only made when everything passed. Lattice iCE40 and ECP5. build=false: only how the last build stands.
-    The speed comes from tables that others measured, not from Lattice, so leave some room. Atlas doesn't load the bitstream onto a board; the person does that with openFPGALoader or their board's own program."""
+    The speed comes from tables that others measured, not from Lattice, so leave some room. Colosseum doesn't load the bitstream onto a board; the person does that with openFPGALoader or their board's own program."""
     from atlas.elec import fpga
     _of_chip(name, "fpga")
     d = design()
@@ -695,7 +695,7 @@ def atlas_silicon(name: str, build: bool = True) -> list:
 
 @tool
 def atlas_kicad(do: str = "check") -> str:
-    """The board in KiCad, as a second opinion from a program that shares nothing with Atlas's own rules, and for work that Atlas can't do. Takes up to a minute.
+    """The board in KiCad, as a second opinion from a program that shares nothing with Colosseum's own rules, and for work that Colosseum can't do. Takes up to a minute.
     do: "check" lets KiCad check the copper and names what it finds. "factory" makes Gerbers, drill files, placement and a netlist with KiCad, once its check passed for the board as it is now. "write" writes a KiCad project for the person to go on with; layout_from_kicad takes their layout back. "look" only says how the last check stands.
     KiCad doesn't check currents, impedance or the supply: atlas_check and atlas_signals do."""
     from atlas.elec import kicad_board as kicad
@@ -720,7 +720,7 @@ def atlas_signals(ohms: float = 0, layer: str = "top", gap: float = 0) -> str:
     if not ctx.board.exists:
         raise CommandError("there is no board yet; make one with set_board")
     if ctx.data["pcb"].get("kicad"):
-        raise CommandError("this layout is KiCad's file, and Atlas can't measure the tracks in it")
+        raise CommandError("this layout is KiCad's file, and Colosseum can't measure the tracks in it")
     return _j({**({"width": signals.width_on(ctx.board, ohms, layer, gap or None)} if ohms else {}), "fast": signals.table(ctx.board), "supplies": supply.table(ctx), "crosstalk": crosstalk.table(ctx)})
 
 
@@ -816,10 +816,10 @@ def atlas_robot(what: list[str] = [], base: str = "", free: list[str] = [], held
 
 @tool
 def atlas_second_opinion(run: int = 0, python: str = "") -> str:
-    """Does a simulated movement again in MuJoCo, a simulator that shares no code with Atlas's own, and says how far apart every part and joint ends, and what makes the difference. The robot, the scanned room, pushes, throws, planned joints and what the circuit gave the motors all go along. Use it before a decision rests on one simulation. Pass on what it says is different in MuJoCo.
-    run: a kept movement from atlas_runs; 0 is the last. It must be of a movement of the design itself, not of a set of drops. One from an older version of Atlas is simulated again first, which is kept as a new run.
+    """Does a simulated movement again in MuJoCo, a simulator that shares no code with Colosseum's own, and says how far apart every part and joint ends, and what makes the difference. The robot, the scanned room, pushes, throws, planned joints and what the circuit gave the motors all go along. Use it before a decision rests on one simulation. Pass on what it says is different in MuJoCo.
+    run: a kept movement from atlas_runs; 0 is the last. It must be of a movement of the design itself, not of a set of drops. One from an older version of Colosseum is simulated again first, which is kept as a new run.
     It takes about five times as long as MuJoCo needs for the movement, up to four at once: hours for hundreds of joints. Use atlas_start for those.
-    python: the python.exe that has MuJoCo, needed once if Atlas doesn't find one by itself. MuJoCo is the person's to install: ask them, never install it yourself."""
+    python: the python.exe that has MuJoCo, needed once if Colosseum doesn't find one by itself. MuJoCo is the person's to install: ask them, never install it yourself."""
     with _working("the same movement in MuJoCo"):
         r = second.check(here(), run, python, jobs.doing)
     return "\n".join([*second.words(r), f"The files are in {r['folder']}."])
@@ -953,7 +953,7 @@ def atlas_trials(movement: str = "", settings: dict = {}, runs: int = 50, expect
 
 @tool
 def atlas_start(tool: str, arguments: dict, then: str = "") -> str:
-    """Run a slow tool in the background and carry on at once, for anything that takes more than a minute or two: a long atlas_motion or atlas_simulate, atlas_trials, atlas_faults, atlas_analyse, atlas_place. It goes on when your turn ends, even when Atlas is closed.
+    """Run a slow tool in the background and carry on at once, for anything that takes more than a minute or two: a long atlas_motion or atlas_simulate, atlas_trials, atlas_faults, atlas_analyse, atlas_place. It goes on when your turn ends, even when Colosseum is closed.
     tool: its name, and arguments: what you would give it. It works on the design as it is now, so you can go on changing the design.
     then: what you will do with the answer, in one sentence. You are woken with the answer when it is there, so finish your turn instead of waiting. Leave it empty if nothing has to follow."""
     known = globals().get(tool)
@@ -1238,7 +1238,7 @@ def atlas_connectors(component: str) -> str:
 def atlas_harness(route: list[str] = [], names: list[str] = [], angle: str = "iso") -> list:
     """The wires off the circuit board in the 3D model: find their way, how long to cut them, and what is still missing.
     route: wires to lay, as "W4", "BT1.+~J1.1", a part "M1", a bundle or "*" for all. It keeps clear of the solids, bends no tighter than the wire takes, ties wires between the same two components together, and leaves enough to follow joints through their limits. It takes seconds, or many minutes for a wire across ten joints (use atlas_start for that), and stores the way and cut length in the design.
-    First say where pins are that Atlas can't know with place_wire_end (a motor's, a battery's); pads on the board it knows. set_wire_path gives holes and clips to pass, bundle_wires ties wires, set_harness changes slack, clearance and bends (atlas_commands harness).
+    First say where pins are that Colosseum can't know with place_wire_end (a motor's, a battery's); pads on the board it knows. set_wire_path gives holes and clips to pass, bundle_wires ties wires, set_harness changes slack, clearance and bends (atlas_commands harness).
     Without route it only tells how things are. names and angle: what to look at closely in the picture, as in atlas_render. Exporting writes the cut list, connector table and test sheet.
     Not done: wires don't keep clear of each other unless they are in one bundle, and don't sag."""
     d, notes = design(), []
@@ -1329,7 +1329,7 @@ def atlas_screen(picture: bool = False) -> list:
     picture: also a photo of it, exactly as they see it. Use it when they say something looks wrong, or point at something you can't place."""
     said, shots = screen.screen(ROOT), []
     if picture:
-        did = screen.look(ROOT, [], "photo", to=str(_picture().parent)) or "No picture: Atlas didn't answer. It may be closed."
+        did = screen.look(ROOT, [], "photo", to=str(_picture().parent)) or "No picture: Colosseum didn't answer. It may be closed."
         shots = [Image(path=f) for f in re.findall(r"Picture: (.+\.png)", did) if Path(f).is_file()]
         said = f"{said}\n{did}"
     return [*shots, said]
@@ -1346,11 +1346,11 @@ def atlas_look(names: list[str], view: str = "model") -> str:
         saved = [k for k, m in moves.load(ROOT).items() if moves.usable(d, m)]
         if len(names) > 1 or names and names[0] not in saved:
             raise CommandError(f"name one saved movement: {', '.join(saved)}" if saved else "no movement is saved for this design; run atlas_motion with a name")
-        return screen.look(ROOT, names, view) or "Atlas didn't answer, so nothing plays on their screen. It may be closed."
+        return screen.look(ROOT, names, view) or "Colosseum didn't answer, so nothing plays on their screen. It may be closed."
     film = motion.load(ROOT)
     broken = {p["name"]: k for k, p in film["pieces"].items()} if film and film["design"] == motion.fingerprint(d) else {}
     did = screen.look(ROOT, [screen.find(d, n, view, broken) for name in names for n in (screen.groups(d).get(name, [name]) if view == "model" else [name])], view)
-    return did or "Atlas didn't answer, so nothing moved on their screen. It may be closed."
+    return did or "Colosseum didn't answer, so nothing moved on their screen. It may be closed."
 
 
 @tool

@@ -486,7 +486,7 @@ def compared(root, a: str, b: str) -> list[str]:
     p, q = about(x), about(y)
     said = runs.changes(_filled(x), _filled(y)) or ["The design is the same."]
     firm = [f"The program of {r}: {'new' if r not in p['firmware'] else 'gone' if r not in q['firmware'] else 'a different one'}" for r in sorted({*p["firmware"], *q["firmware"]}) if p["firmware"].get(r, {}).get("sha256") != q["firmware"].get(r, {}).get("sha256")]
-    tools = [f"{k}: {p['tools'].get(k, {}).get('version') or 'none'} became {q['tools'].get(k, {}).get('version') or 'none'}" for k in sorted({*p["tools"], *q["tools"]}) if p["tools"].get(k) != q["tools"].get(k)]
+    tools = [f"{toolchain.shown(k)}: {p['tools'].get(k, {}).get('version') or 'none'} became {q['tools'].get(k, {}).get('version') or 'none'}" for k in sorted({*p["tools"], *q["tools"]}) if p["tools"].get(k) != q["tools"].get(k)]
     was, now = ({r["id"]: r["state"] for r in z["rows"]} for z in (p, q))
     checks = [f"{id}: {WORDS.get(was.get(id), 'not there')} became {WORDS.get(now.get(id), 'not there')}" for id in dict.fromkeys([*was, *now]) if was.get(id) != now.get(id)]
     return [*said, *firm, *tools, *checks]
@@ -517,7 +517,7 @@ def verify(had: Path) -> list[str]:
     had = Path(had)
     a, wrong = about(had), []
     if a.get("format") != 1:
-        return ["it was made by another version of Atlas, which this one can't read"]
+        return ["it was made by another version of Colosseum, which this one can't read"]
     now = _hashes(had)
     wrong += [f"{f} is missing" for f in a["files"] if f not in now]
     wrong += [f"{f} was changed" for f, x in a["files"].items() if f in now and now[f] != x]
@@ -681,7 +681,7 @@ def sheet(a: dict) -> str:
     table("Checks", ("What", "How it stands", "Found"), [(r["what"], WORDS[r["state"]], r["said"]) for r in a["rows"]])
     table("Programs", ("Board", "For", "Bytes", "SHA-256"), [(ref, x["for"], x["bytes"], x["sha256"]) for ref, x in a["firmware"].items()])
     table("Parts", ("Place", "Part", "Value", "To order", "Or instead"), [(ref, x["part"], x["value"], x.get("mpn", ""), ", ".join(o["mpn"] for o in x.get("instead", []))) for ref, x in a["parts"].items()])
-    table("Made and checked with", ("Tool", "Version"), [(k, x["version"]) for k, x in a["tools"].items() if x["version"]])
+    table("Made and checked with", ("Tool", "Version"), [(toolchain.shown(k), x["version"]) for k, x in a["tools"].items() if x["version"]])
     return "\n".join(out).rstrip() + "\n"
 
 

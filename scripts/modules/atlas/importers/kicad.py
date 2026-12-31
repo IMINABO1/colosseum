@@ -138,7 +138,7 @@ def described(name: str, family: list[list]) -> tuple[dict, list[str]]:
         raise CommandError(f"{name} has no pins, so it isn't a part that can be wired")
     ref = re.sub(r"[^A-Za-z_]", "", about.get("Reference", "")) or "U"
     sheet = about.get("Datasheet", "")
-    notes = [f"KiCad draws it in {len(units - {0})} pieces; Atlas draws it as one."] if len(units - {0}) > 1 else []
+    notes = [f"KiCad draws it in {len(units - {0})} pieces; Colosseum draws it as one."] if len(units - {0}) > 1 else []
     return {"title": about.get("Value") or name.rpartition(":")[2], "ref": ref, "pins": [p for _, p in sorted(pins.values(), key=lambda x: x[0])],
             "footprint": about.get("Footprint", ""), "datasheet": sheet if sheet.startswith("http") else ""}, notes
 
@@ -219,13 +219,13 @@ def footprint_in(root: list, name: str, rot: float = 0) -> tuple[dict, list[str]
         if kind != "np_thru_hole" and not {"F.Cu", "*.Cu"} & copper:
             if num in on_top:
                 continue  # the far side of a heat pad, joined to the near side by its own holes
-            raise CommandError(f"{what} is on the underside of the board, which Atlas footprints can't do")
+            raise CommandError(f"{what} is on the underside of the board, which Colosseum footprints can't do")
         drill = kid(p, "drill")
         holes = nums(p, "drill")
         if drill and "oval" in drill and len(holes) > 1 and holes[0] != holes[1]:
-            raise CommandError(f"{what} has a slot, and Atlas can only drill round holes")
+            raise CommandError(f"{what} has a slot, and Colosseum can only drill round holes")
         if drill and any(nums(drill, "offset")):
-            raise CommandError(f"{what} has its hole off centre, which Atlas footprints can't do")
+            raise CommandError(f"{what} has its hole off centre, which Colosseum footprints can't do")
         if kind == "np_thru_hole" and not holes:
             continue
         if kind == "np_thru_hole":
@@ -234,10 +234,10 @@ def footprint_in(root: list, name: str, rot: float = 0) -> tuple[dict, list[str]
         if shape == "custom" and (primitives := kid(p, "primitives")):
             w, h, dx, dy = _reach(primitives, w, h)
             if dx or dy:
-                raise CommandError(f"{what} has an uneven shape of its own, which Atlas footprints can't do")
-            notes.append(f"Pad {num} has a shape of its own; Atlas uses the rectangle around it.")
+                raise CommandError(f"{what} has an uneven shape of its own, which Colosseum footprints can't do")
+            notes.append(f"Pad {num} has a shape of its own; Colosseum uses the rectangle around it.")
         if turn % 90 and not (shape == "circle" or shape == "oval" and w == h):
-            raise CommandError(f"{what} is turned {turn:g} degrees, and Atlas can only turn pads by 90")
+            raise CommandError(f"{what} is turned {turn:g} degrees, and Colosseum can only turn pads by 90")
         if round(turn) % 180 == 90:
             w, h = h, w
         pads.append([num, round(x, 4), round(-y, 4), w, h, "round" if shape in ("circle", "oval") else "rect", holes[0] if holes else 0.0])

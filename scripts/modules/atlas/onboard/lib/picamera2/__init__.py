@@ -101,7 +101,7 @@ class Picamera2:
         for name in ("main", "lores"):
             if (stream := camera_config.get(name)) and stream["format"] not in _ORDER:
                 sim.lacks(f"the picture format {stream['format']}", f"Use one of {', '.join(_ORDER)}")
-                raise RuntimeError(f"Atlas's camera has no picture format {stream['format']}")
+                raise RuntimeError(f"Colosseum's camera has no picture format {stream['format']}")
         self.camera_config = camera_config
         self.set_controls(camera_config.get("controls") or {})
 

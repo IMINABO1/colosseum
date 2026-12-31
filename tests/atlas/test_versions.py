@@ -84,7 +84,7 @@ def test_a_file_changed_by_hand_is_kept_first():
     data["params"]["wall"] = 7
     d.path.write_text(json.dumps(data), encoding="utf-8")
     size(d, 8)
-    assert [d.at(v)["params"]["wall"] for v in d.log()[0]] == [1, 7, 8] and notes(d)[1] == "Changed outside Atlas"
+    assert [d.at(v)["params"]["wall"] for v in d.log()[0]] == [1, 7, 8] and notes(d)[1] == "Changed outside Colosseum"
 
 
 def test_older_designs_bring_their_undo_steps():

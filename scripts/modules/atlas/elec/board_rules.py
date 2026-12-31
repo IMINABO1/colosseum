@@ -142,7 +142,7 @@ def loose_pour(ctx):
 
 @rule("P18", "Package is only a stand-in", "board", WARNING)
 def made_up_package(ctx):
-    """Atlas made up the package and pin numbers of this part, because nobody sells it or its real package isn't known. A release waits until it is replaced or accepted."""
+    """Colosseum made up the package and pin numbers of this part, because nobody sells it or its real package isn't known. A release waits until it is replaced or accepted."""
     b = ctx.board
     if not b.exists:
         return
@@ -151,7 +151,7 @@ def made_up_package(ctx):
         if dev is None or dev.type not in NOBODY_SELLS and "chip" not in ctx.data["circuit"]["devices"].get(dev.type, {}):
             continue
         package = b.footprint_name(ref)
-        yield found(f"{ref} is {dev.title}, which has no real package here: Atlas made up the {package} and which pin is on which leg.",
+        yield found(f"{ref} is {dev.title}, which has no real package here: Colosseum made up the {package} and which pin is on which leg.",
                     "Put the real part in its place, with its pins from the datasheet. If something with exactly these legs goes there, accept this and say what.", bound=digest([package, sorted((p.name, p.num) for p in dev.pins)]), symbols=[ref])
 
 

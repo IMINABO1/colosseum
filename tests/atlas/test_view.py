@@ -147,7 +147,7 @@ def test_assistant_tools_over_a_real_connection():
             assert "no movement is saved" in text(await play("Open it"))
             moves.keep(root, {"name": "Open it", "ask": {}, "controls": []})
             assert "name one saved movement: Open it" in text(await play("Close it"))
-            assert "Atlas didn't answer" in text(await play("Open it"))
+            assert "Colosseum didn't answer" in text(await play("Open it"))
             assert view.wanted(root)["view"] == "simulation" and view.wanted(root)["tags"] == ["Open it"]
 
     asyncio.run(go())

@@ -263,7 +263,7 @@ def test_programs_stay_with_their_board():
     assert "delay(1)" in before["code"]["A1"]["files"]["main.ino"]
     refused("isn't in main.ino", COMMANDS["edit_code"], d, "A1", "main.ino", "nothing", "x")
     refused("2 times", COMMANDS["edit_code"], d, "A1", "main.ino", "void", "x")
-    refused("Atlas writes pins.h itself", COMMANDS["set_code"], d, "A1", {"pins.h": ""})
+    refused("Colosseum writes pins.h itself", COMMANDS["set_code"], d, "A1", {"pins.h": ""})
     refused("can't be the name", COMMANDS["set_code"], d, "A1", {"../main.ino": ""})
     refused("doesn't run a program", COMMANDS["set_code"], build(sym("R", "R1")), "R1", {"main.ino": ""})
     COMMANDS["rename_symbol"](d, "A1", "A7")

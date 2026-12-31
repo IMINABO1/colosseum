@@ -119,5 +119,5 @@
    "expect": "abs(end('tilt') - tilt) < 2 and abs(end('pan') - 90) < 2"
   }
  ],
- "source": [{"for": "torque of an SG90", "where": "Tower Pro, SG90 data sheet: 1.8 kgf·cm"}, {"for": "half as much torque again as the weight needs", "where": "Atlas rule M10"}]
+ "source": [{"for": "torque of an SG90", "where": "Tower Pro, SG90 data sheet: 1.8 kgf·cm"}, {"for": "half as much torque again as the weight needs", "where": "Colosseum rule M10"}]
 }

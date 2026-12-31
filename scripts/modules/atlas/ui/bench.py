@@ -334,7 +334,7 @@ class Acts(WithDesign):
 
     def unknown(self) -> str:
         p = plug()
-        return "" if p.fqbn or p.far and p.title else f"\nAtlas can't tell which board this is. Go on only if it is {plugged.way_of(_board(), S.ctx.ckt.devices[ref()].title).name}."
+        return "" if p.fqbn or p.far and p.title else f"\nColosseum can't tell which board this is. Go on only if it is {plugged.way_of(_board(), S.ctx.ckt.devices[ref()].title).name}."
 
 
 class ATLAS_OT_board_upload(Acts, bpy.types.Operator):
@@ -344,7 +344,7 @@ class ATLAS_OT_board_upload(Acts, bpy.types.Operator):
     def invoke(self, context, event):
         if self.refuse():
             return {"CANCELLED"}
-        gone = "It ends the program that Atlas put there before and takes its place.\nEverything else on the board stays." if plug().far else "It replaces the program that is on the board, which can't be brought back from here."
+        gone = "It ends the program that Colosseum put there before and takes its place.\nEverything else on the board stays." if plug().far else "It replaces the program that is on the board, which can't be brought back from here."
         return context.window_manager.invoke_confirm(self, event, title=f"Put the program of {ref()} on {plug().called}?", confirm_text="Replace the program", icon="WARNING",
                                                      message=f"{gone}\nIt starts at once, so motors and other things wired to it can move.{self.unknown()}")
 

@@ -201,10 +201,10 @@ def test_stop_stops_a_program():
 
 
 def test_what_is_missing_is_named_and_nothing_is_installed():
-    refused("needs a_package_nobody_has, which is not on this computer. Atlas installs nothing by itself", run, board("import a_package_nobody_has\n"))
+    refused("needs a_package_nobody_has, which is not on this computer. Colosseum installs nothing by itself", run, board("import a_package_nobody_has\n"))
     refused("rclpy, for ROS", run, board("import rclpy\n"))
     r = run(board("try:\n    import a_package_nobody_has\nexcept ImportError: print('without')\ntry: import board\nexcept ImportError: print('no blinka')\nfrom gpiozero import MCP3008\n"), .01)
-    assert said(r)[:2] == ["without", "no blinka"] and note(r, "Adafruit Blinka") and note(r, "gpiozero.MCP3008, which Atlas can't simulate"), (said(r), r["notes"])
+    assert said(r)[:2] == ["without", "no blinka"] and note(r, "Adafruit Blinka") and note(r, "gpiozero.MCP3008, which Colosseum can't simulate"), (said(r), r["notes"])
     d = build(sym("RASPBERRY_PI_5", "A1"))
     COMMANDS["set_code"](d, "A1", {"a.py": "x = 1\n", "b.py": "x = 2\n"})
     assert "main.py" in programs.in_words(programs.build(Circuit(d.data), "A1"))

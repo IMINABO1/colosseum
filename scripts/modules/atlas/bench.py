@@ -205,7 +205,7 @@ def _known(root) -> dict:
 def on_it(root, data: dict, plug: Plug) -> str:
     """What Atlas knows of the program on a board, which is only what it put there itself."""
     if (k := _known(root).get(plug.key)) is None:
-        return "Atlas hasn't put a program on it from this design"
+        return "Colosseum hasn't put a program on it from this design"
     when = time.strftime("%d %b %H:%M", time.localtime(k["when"]))
     said = f"It has the program of {k['ref']}, put on it {when}"
     if _mark(programs.of(data).get(k["ref"], {})) != k["files"]:
@@ -245,7 +245,7 @@ def chosen(data: dict, ref: str = "") -> str:
         return ref
     if ref:
         code = programs.of(data)
-        raise CommandError(f"there is no {ref} in the design" if ref not in ckt.symbols else f"{ref} has no program" if ref not in code else f"Atlas can put programs on {plugged.ABLE} so far, and {ref} isn't one")
+        raise CommandError(f"there is no {ref} in the design" if ref not in ckt.symbols else f"{ref} has no program" if ref not in code else f"Colosseum can put programs on {plugged.ABLE} so far, and {ref} isn't one")
     if len(can) != 1:
         raise CommandError(f"several boards have a program: {', '.join(can)}. Say which one it is" if can else f"nothing in this design has a program for {plugged.ABLE}")
     return can[0]
@@ -530,7 +530,7 @@ class Heart:
         if (job.get("drive") or tests is not None) and self.plug.far:
             raise CommandError(f"{'a drive' if job.get('drive') else 'a code test'} compares when things happen, and how long the program takes to start on {self.plug.title or 'this board'} isn't known. The program can still be put on it, and what it prints is shown here")
         if (job.get("drive") or tests is not None) and plugged.way(fqbn := self._fqbn(d, job.get("ref", ""))).native:
-            raise CommandError(f"{'a drive' if job.get('drive') else 'a code test'} begins with a restart of the board, and Atlas can't restart {plugged.way(fqbn).name}, because its chip is the USB device itself. The program can still be put on it, and what it prints is shown here")
+            raise CommandError(f"{'a drive' if job.get('drive') else 'a code test'} begins with a restart of the board, and Colosseum can't restart {plugged.way(fqbn).name}, because its chip is the USB device itself. The program can still be put on it, and what it prints is shown here")
         if job.get("drive"):
             from . import drives
             return drives.take(self, d, job)
@@ -763,7 +763,7 @@ def ask(root, do: str, wait: float = HANDS, **what) -> dict:
                 if got.get("going"):
                     began = time.time()
             if not seen and time.time() - began > 8:
-                raise CommandError("Atlas didn't answer. Open this design in Atlas: only the person there can say yes to this")
+                raise CommandError("Colosseum didn't answer. Open this design in Colosseum: only the person there can say yes to this")
             if time.time() - began > wait:
                 raise CommandError("they haven't answered. Say what you would like to do with the board, and let them do it from the Real board panel")
             time.sleep(.1)
@@ -790,7 +790,7 @@ def answer(root, at: int, state: str, said: str = "", going=False):
 def question(a: dict) -> str:
     """What the person is asked, in words."""
     where = f"{a.get('title') or 'the board'} {'at' if a['port'].startswith('ssh:') else 'on'} {a['port'].removeprefix('ssh:')}"
-    sure = f" Atlas can't tell which board that is, so say yes only if it is {a.get('kind') or 'the right one'}." if a.get("unknown") else ""
+    sure = f" Colosseum can't tell which board that is, so say yes only if it is {a.get('kind') or 'the right one'}." if a.get("unknown") else ""
     if a["do"] == "upload":
         return f"Put the program of {a['ref']} on {where}? It replaces what is on it and starts at once, so what is wired to it can move.{sure}"
     if a["do"] == "test":
@@ -819,7 +819,7 @@ def main():
         heart.run()
     except Exception as e:
         traceback.print_exc()
-        heart.show(state="ended", said=f"Something in Atlas went wrong with the board ({e}).", wrong=True, wants="")
+        heart.show(state="ended", said=f"Something in Colosseum went wrong with the board ({e}).", wrong=True, wants="")
 
 
 if __name__ == "__main__":

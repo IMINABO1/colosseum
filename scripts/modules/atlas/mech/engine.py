@@ -26,13 +26,13 @@ def _library():
     spots = [p / FILE for p in here.parents] + [p / "build" / "lib" / FILE for p in here.parents]
     path = next((p for p in spots if p.is_file()), None)
     if path is None:
-        raise EngineMissing(f"{FILE} isn't there. Build Atlas again with build_atlas.bat.")
+        raise EngineMissing(f"{FILE} isn't there. Build Colosseum again with build_atlas.bat.")
     lib, at, i, d = C.CDLL(str(path)), C.c_void_p, C.c_int, C.c_double
     D, N = (np.ctypeslib.ndpointer(t, flags="C") for t in (np.float64, np.int32))
     for name, back, args in (("new", at, (d, d, d)), ("free", None, (at,)), ("pair", None, (at, i, i, d, d, d)), ("body", i, (at, d, D, D, i, N, N, D, d)), ("joint", i, (at, i, i, D, D, D, D, i)),
                              ("ground", at, (i, D, i, N, N, d)), ("ground_free", None, (at,)), ("stand", i, (at, at, D)), ("rays", None, (at, i, i, D, D)), ("motor", None, (at, i, i, d, d)), ("rotor", None, (at, i, i, d, d, d, d, d, d)), ("teeth", i, (at, i, i)), ("mesh", None, (at, i, D, D, D, i)), ("pushed", d, (at, i)), ("part", None, (at, i)), ("effort", None, (at, i, D)), ("state", None, (at, D)), ("velocity", None, (at, i, D)), ("step", None, (at, D, d)), ("contacts", i, (at, i, N, D)), ("met", i, (at, i, N))):
         if (fn := getattr(lib, f"ap_{name}", None)) is None:
-            raise EngineMissing(f"{path} is older than Atlas. Build Atlas again with build_atlas.bat.")
+            raise EngineMissing(f"{path} is older than Colosseum. Build Colosseum again with build_atlas.bat.")
         fn.restype, fn.argtypes = back, args
     return lib
 

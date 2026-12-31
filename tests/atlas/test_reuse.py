@@ -351,7 +351,7 @@ def test_everything_at_once_and_what_is_left_out():
     a, b = Context(d).dc, Context(h).dc
     assert abs(a.pin_amps["R1.1"] - b.pin_amps["l_R1.1"]) < 1e-9
     refused("there is no component, group, symbol or part 'zz'", reuse.save, d, "q", "x", take=["zz"])
-    refused("already used by Atlas", reuse.save, d, "hinge", "x")
+    refused("already used by Colosseum", reuse.save, d, "hinge", "x")
     refused("does says what it is for", reuse.save, d, "q", [])
 
 
@@ -446,7 +446,7 @@ def test_a_part_number_is_what_counts():
     limits = {"v_ds_max": 55, "amps_max": 110}
     d = new(sym("R", "R1", (0, 0), ohms=100), sym("NMOS", "Q1", (20, 0)), sym("NMOS", "Q2", (40, 0), part="IRF3205"))
     d.apply([{"do": "set_limits", "ref": q, "props": limits, "source": "IRF3205 datasheet, page 1"} for q in ("Q1", "Q2")])
-    refused("no part number in Atlas", reuse.remember, d, "R1")
+    refused("no part number in Colosseum", reuse.remember, d, "R1")
     refused("Q1 has no part number", reuse.remember, d, "Q1")
     reuse.remember(d, "Q2", replace=True)
     kept = reuse._remembered()["IRF3205"]["props"]

@@ -135,7 +135,7 @@ class ATLAS_OT_program_python(bpy.types.Operator):
         except Exception as e:
             S.say(str(e), True)
             return {"CANCELLED"}
-        S.say(f"Programs run in {got} now." if got else "Atlas finds a Python for each program by itself again.")
+        S.say(f"Programs run in {got} now." if got else "Colosseum finds a Python for each program by itself again.")
         return {"FINISHED"}
 
 

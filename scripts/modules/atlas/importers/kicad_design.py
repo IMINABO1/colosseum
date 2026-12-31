@@ -387,15 +387,15 @@ class Drawn:
         out = []
         kind = {k: c["devices"].get(s["type"]) for k, s in c["symbols"].items()}
         if own := [k for k, spec in kind.items() if spec and not spec["model"]]:
-            out.append(f"Atlas knows how {len(c['symbols']) - len(own)} of the {len(c['symbols'])} parts behave. The other {len(own)} are on the right nets, but KiCad files hold no limits, "
-                       "so Atlas can't check or simulate them until those are added from their datasheets.")
+            out.append(f"Colosseum knows how {len(c['symbols']) - len(own)} of the {len(c['symbols'])} parts behave. The other {len(own)} are on the right nets, but KiCad files hold no limits, "
+                       "so Colosseum can't check or simulate them until those are added from their datasheets.")
         if typical := [k for k, spec in kind.items() if spec and spec.get("assumed")]:
-            out.append(f"KiCad doesn't say everything about {_few(sorted(typical))}, so Atlas filled the gaps with typical values. The Checks tab lists them.")
+            out.append(f"KiCad doesn't say everything about {_few(sorted(typical))}, so Colosseum filled the gaps with typical values. The Checks tab lists them.")
         for text, n in self.guessed.items():
-            out.append(f"The file doesn't give {text.format(n, s='' if n == 1 else 's')}; Atlas assumed the value in brackets.")
-        for kind, names, text in (("values", self.unread, "Atlas couldn't read the value of {}, so it can't simulate them."),
+            out.append(f"The file doesn't give {text.format(n, s='' if n == 1 else 's')}; Colosseum assumed the value in brackets.")
+        for kind, names, text in (("values", self.unread, "Colosseum couldn't read the value of {}, so it can't simulate them."),
                                   ("", [f"{k} (was {v})" for k, v in sch.renamed.items()], "Some parts had no number of their own and got one: {}."),
-                                  ("not-fitted", self.unfitted, "KiCad marks {} as not fitted. Atlas has no such mark, so they are in the design."),
+                                  ("not-fitted", self.unfitted, "KiCad marks {} as not fitted. Colosseum has no such mark, so they are in the design."),
                                   ("sheets", sch.missing, "These sheets weren't found and are left out: {}."),
                                   ("symbols", sch.unread, "These symbols aren't in the file and are left out: {}.")):
             if names:
@@ -419,7 +419,7 @@ def _way(turn) -> tuple[int, bool]:
             (a, c), (b, d) = rotate(1, 0, rot, mirror), rotate(0, 1, rot, mirror)
             if (a, b, c, d) == tuple(turn):
                 return rot, mirror
-    raise CommandError("a symbol is turned in a way Atlas can't draw")
+    raise CommandError("a symbol is turned in a way Colosseum can't draw")
 
 
 def _drawing(lib, unit, style, names, turn=(1, 0, 0, 1), move=(0, 0)) -> dict:

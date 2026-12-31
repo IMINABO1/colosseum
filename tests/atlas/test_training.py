@@ -353,7 +353,7 @@ def test_a_circuit_drives_the_wheels_in_mujoco_too():
     r = checked(d, 1.0)
     g = gap(r, "chassis")
     assert g["went"] > 300 and g["end"] < .015 * g["went"], g
-    assert not any("exactly as in Atlas" in n for n in r["notes"]), r["notes"]
+    assert not any("exactly as in Colosseum" in n for n in r["notes"]), r["notes"]
 
 
 def servo(**k):
@@ -503,7 +503,7 @@ def test_a_dataset_has_what_was_done_and_what_came_of_it():
         assert info["codebase_version"] == "v3.0" and info["features"]["action"]["shape"] == [2]
         (Path(t) / "export" / "dataset_mine").mkdir()
         (Path(t) / "export" / "dataset_mine" / "x.txt").write_text("mine")
-        refused("isn't a dataset of Atlas", episodes.save, t, d, "mine", [a])
+        refused("isn't a dataset of Colosseum", episodes.save, t, d, "mine", [a])
         if python("LEROBOT"):
             got = ask("LEROBOT", """import pandas as pd, pyarrow.parquet as pq
 from datasets import Dataset

@@ -183,7 +183,12 @@ def tried() -> list[dict]:
             ok, said = False, f"{type(e).__name__}: {e}"
         out.append({"name": name, "ok": bool(ok), "said": f"version {have[name]['version']}, {said}"})
     free = shutil.disk_usage(tempfile.gettempdir()).free
-    return [*out, {"name": "room", "ok": free > 2e9, "said": f"{free / 1e9:.0f} GB free on the disk where Atlas works"}]
+    return [*out, {"name": "room", "ok": free > 2e9, "said": f"{free / 1e9:.0f} GB free on the disk where Colosseum works"}]
+
+
+def shown(name: str) -> str:
+    """A tool as people read it. Releases keep the app under its first name, so that old and new ones can be compared."""
+    return "Colosseum" if name == "Atlas" else name
 
 
 def main() -> int:

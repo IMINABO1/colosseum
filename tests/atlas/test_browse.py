@@ -56,6 +56,11 @@ def test_a_part_the_design_brought_in_is_listed_as_its_own():
     assert (first.id, first.source, first.group) == (made["type"], browse.DESIGN, browse.MINE)
 
 
+def test_its_own_parts_keep_their_source_and_show_the_new_name():
+    own = next(it for it in browse.items() if it.id == "NE555")
+    assert own.source == "Atlas" and browse.SHOWN[own.source] == "Colosseum"
+
+
 def test_the_assistant_sees_the_same_kinds():
     with tempfile.TemporaryDirectory() as home:
         os.environ["ATLAS_PROJECT"] = home

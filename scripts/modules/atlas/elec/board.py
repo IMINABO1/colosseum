@@ -858,7 +858,7 @@ def add_track(d: Design, net: str, pts: list, layer: str = "top", w: float | Non
 def add_via(d: Design, net: str, at: list, layers: list | None = None):
     """Join the copper layers at a point. A via goes through the whole board and joins every layer; blind and buried ones can't be made, so leave layers out."""
     if layers is not None and set(layers) not in (set(LAYERS), set(layer_names(d.data["pcb"]))):
-        raise CommandError(f"a via from {' to '.join(map(str, layers))} would be blind or buried, and Atlas only makes vias that go through the whole board. Leave layers out")
+        raise CommandError(f"a via from {' to '.join(map(str, layers))} would be blind or buried, and Colosseum only makes vias that go through the whole board. Leave layers out")
     ckt = Circuit(d.data)
     net = ckt.net_of.get(net, net)
     if net not in ckt.nets:

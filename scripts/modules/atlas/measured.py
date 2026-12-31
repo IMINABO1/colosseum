@@ -268,7 +268,7 @@ def _dialect(lines: list[str], separator: str, decimal: str) -> tuple[str, bool]
         dot, comma = (next((c for c in cells if re.fullmatch(rf"[-+]?\d+{k}\d+", c)), "") for k in (r"\.", ","))
         if dot and comma:
             raise CommandError(f"some numbers have a dot and others a comma, such as {dot} and {comma}. Save the file with one kind of decimal")
-        raise CommandError("there is no table of numbers in this file that Atlas can find. It should have a row for each moment, with the numbers separated by commas, semicolons, tabs or spaces")
+        raise CommandError("there is no table of numbers in this file that Colosseum can find. It should have a row for each moment, with the numbers separated by commas, semicolons, tabs or spaces")
     return at
 
 
@@ -293,7 +293,7 @@ def _split_up(text: str, separator: str = "", decimal: str = "") -> _Raw:
     ahead = lambda k: [len(c) if _is_data(c := _split(lines[i], sep), comma) else 0 for i in where[k:k + 10]]
     first = next((k for k in range(len(where)) if (n := ahead(k))[0] and sum(q == n[0] for q in n) >= .5 * len(n)), None)      # where numbers go on, not a number in the lines above them
     if first is None:
-        raise CommandError("most lines between the numbers in this file are something else, so Atlas can't find the table; leave only the table in it")
+        raise CommandError("most lines between the numbers in this file are something else, so Colosseum can't find the table; leave only the table in it")
     head = [_split(lines[i], sep) if sep != " " else re.split(r"\s{2,}|\t", lines[i].strip()) for i in where[:first]]
     rows, kept, odd = [], [], 0
     for i in where[first:]:
@@ -453,8 +453,8 @@ def parse(text: str, time: str | int | None = None, every: float | None = None, 
             if want in ("g", "G"):
                 raise CommandError(_what_g(names[k]))
             if given(k):
-                raise CommandError(f"{want!r} isn't a unit Atlas knows; use one such as V, mA, ms, mm, m/s, deg, rpm, g-force or °C, or \"none\"")
-            notes.append(f"{names[k]} is in {want}, which Atlas doesn't know, so it is kept as it is.")
+                raise CommandError(f"{want!r} isn't a unit Colosseum knows; use one such as V, mA, ms, mm, m/s, deg, rpm, g-force or °C, or \"none\"")
+            notes.append(f"{names[k]} is in {want}, which Colosseum doesn't know, so it is kept as it is.")
         columns.append(Column(names[k], found[0] if found else None, y * found[1] + found[2] if found else y))
     if not columns:
         raise CommandError("the file has times and nothing that was measured")
@@ -883,7 +883,7 @@ def load(root, file: str | Path, name: str = "", **how) -> Sheet:
     try:
         about = path.stat()
         if about.st_size > MOST_BYTES:
-            raise CommandError(f"{path.name} is {about.st_size / 1e6:.0f} MB, and Atlas reads up to {MOST_BYTES / 1e6:.0f}; export a shorter stretch")
+            raise CommandError(f"{path.name} is {about.st_size / 1e6:.0f} MB, and Colosseum reads up to {MOST_BYTES / 1e6:.0f}; export a shorter stretch")
         raw = path.read_bytes()
     except OSError as e:
         raise CommandError(f"{path} can't be read: {e.strerror or e}") from None
@@ -1163,7 +1163,7 @@ def _target(design, name: str) -> tuple[float | None, object]:
         raise
     except ValueError:
         raise CommandError(f"{name} isn't a number now, so it can't be fitted") from None
-    raise CommandError(f"{name!r} isn't a value Atlas can change; use a part's (R1.ohms), a joint's (elbow.friction), a motor's on its joint (elbow.M1.stall_nm), a component's friction, rest_friction, bounce or drag (lid.friction), friction(steel, nylon), rest_friction(steel, nylon), or a named dimension")
+    raise CommandError(f"{name!r} isn't a value Colosseum can change; use a part's (R1.ohms), a joint's (elbow.friction), a motor's on its joint (elbow.M1.stall_nm), a component's friction, rest_friction, bounce or drag (lid.friction), friction(steel, nylon), rest_friction(steel, nylon), or a named dimension")
 
 
 def _again(data: dict, params: dict, kind: str, ask: dict) -> runs.Reader:

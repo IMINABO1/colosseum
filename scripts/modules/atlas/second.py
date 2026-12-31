@@ -27,7 +27,7 @@ FOLDER, NAME, CHOSEN = "second", "check", "mujoco_python.txt"
 OFF = 1e-3              # m or rad that the start may differ
 BOUNCES = .3            # m/s from which a hit can throw something back
 SAME = .2               # what changes the gap by less than this share of it doesn't explain it
-HOW_TO = "MuJoCo isn't in any Python that Atlas knows. Install it with: pip install mujoco. Then give the path of that python.exe once"
+HOW_TO = "MuJoCo isn't in any Python that Colosseum knows. Install it with: pip install mujoco. Then give the path of that python.exe once"
 
 
 # ---- a Python with MuJoCo
@@ -171,7 +171,7 @@ def job(root, n: int, folder: Path, tell) -> tuple[runs.Reader, robot.Robot, dic
     shutil.copyfile(training.KIT / "replay.py", train / "replay.py")
     r.notes = _notes(read, r, moves, given, until, more, watch)
     if read is not was:
-        r.notes.insert(0, f"Run {was.facts['run']} was from an older version of Atlas, so it was simulated again and kept as run {read.facts['run']}.")
+        r.notes.insert(0, f"Run {was.facts['run']} was from an older version of Colosseum, so it was simulated again and kept as run {read.facts['run']}.")
     return read, r, todo
 
 
@@ -198,9 +198,9 @@ def _things(place, more: dict, keep, up) -> dict:
 def _notes(read, r, moves, given, until, more, watch) -> list[str]:
     out = []
     if given:
-        out.append(f"Something gives way after {until:.3g} s in Atlas. Nothing does in MuJoCo, so only the time before it is compared.")
+        out.append(f"Something gives way after {until:.3g} s in Colosseum. Nothing does in MuJoCo, so only the time before it is compared.")
     if moves.followed:
-        out.append(f"{in_words(moves.followed)} {'moves' if len(moves.followed) == 1 else 'move'} in MuJoCo exactly as in Atlas, because a formula or a jam decided that, or a servo that never got a pulse. So this checks what the rest does, not {'that joint' if len(moves.followed) == 1 else 'those joints'}.")
+        out.append(f"{in_words(moves.followed)} {'moves' if len(moves.followed) == 1 else 'move'} in MuJoCo exactly as in Colosseum, because a formula or a jam decided that, or a servo that never got a pulse. So this checks what the rest does, not {'that joint' if len(moves.followed) == 1 else 'those joints'}.")
     fast = max((h[3] for h in more.get("hits") or [] if h[4] <= until), default=0)
     if fast > BOUNCES:
         out.append(f"Things hit each other at up to {fast:.2g} m/s. How much that bounces isn't in the MuJoCo file, so after a hit they go different ways.")
@@ -298,12 +298,12 @@ def _share(g: dict) -> str:
 
 
 def words(r: dict) -> list[str]:
-    out = [f"MuJoCo {r['version']} against run {r['run']} in Atlas, {r['called']}. {headline(r)}."]
+    out = [f"MuJoCo {r['version']} against run {r['run']} in Colosseum, {r['called']}. {headline(r)}."]
     if g := _midway(r):
         more = sum(x["most"] > g["most"] / 2 for x in r["gaps"] if x["unit"] == g["unit"] and not x.get("joint")) - 1
         out.append(f"On the way they are further apart: {g['name']} by {_say(g['most'], g['unit'])}, {g['at']:.2g} s in" + (f", and {more} more by over half of that" if more > 0 else "") + ".")
     for g in sorted(r["gaps"], key=lambda g: (bool(g.get("joint")), -g["end"]))[:12]:
-        out.append(f"  {g['name']}: {_say(g['net'], g['unit'])} from where it started in Atlas and {_say(g['net_there'], g['unit'])} in MuJoCo. They end {_say(g['end'], g['unit'])} apart{_share(g)}, and are at most {_say(g['most'], g['unit'])} apart, {g['at']:.2g} s in." + (f" Turned {g['turned']:.2g}° apart." if g.get("turned", 0) > .05 else ""))
+        out.append(f"  {g['name']}: {_say(g['net'], g['unit'])} from where it started in Colosseum and {_say(g['net_there'], g['unit'])} in MuJoCo. They end {_say(g['end'], g['unit'])} apart{_share(g)}, and are at most {_say(g['most'], g['unit'])} apart, {g['at']:.2g} s in." + (f" Turned {g['turned']:.2g}° apart." if g.get("turned", 0) > .05 else ""))
     if len(r["gaps"]) > 12:
         out.append(f"  and {len(r['gaps']) - 12} more")
     out += why(r)

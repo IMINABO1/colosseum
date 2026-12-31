@@ -263,7 +263,7 @@ def seen(root, design, folder, name: str, r: dict, numbers: list[int]) -> Seen:
             out.notes.append(f"In {len(numbers) - len(good)} of the {len(numbers)} runs it never gets there; they aren't counted.")
         if r["unit"] == "A" and (out.runs * out.real < 0).all():
             out.runs, out.drawn = -out.runs, -out.drawn
-            out.notes.append("Atlas counts a current out of a battery as less than 0. Here its sign is turned, as you measured it.")
+            out.notes.append("Colosseum counts a current out of a battery as less than 0. Here its sign is turned, as you measured it.")
         return out
     q = reads(r)
     real_, sims = _recorded(root, r, r["unit"]), {n: [_Kept(kept[n]).line(k) for k in q] for n in kept}

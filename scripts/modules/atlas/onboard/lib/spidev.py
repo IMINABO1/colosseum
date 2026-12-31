@@ -1,4 +1,4 @@
-"""spidev. Nothing in Atlas answers on an SPI bus, so what is read is what an empty bus gives."""
+"""spidev. Nothing in Colosseum answers on an SPI bus, so what is read is what an empty bus gives."""
 import atlas_sim as sim
 
 __getattr__ = sim.missing("spidev")

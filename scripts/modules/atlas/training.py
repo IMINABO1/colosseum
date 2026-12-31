@@ -162,13 +162,13 @@ class Place:
 
     def isaac_note(self) -> str:
         parts = "; ".join(f"/Room/Robot/{name} to {_few(on)}" for name, (_, on) in self.isaac_grips()[1].items())
-        return f"Isaac doesn't take grip from a URDF, so bind these physics materials to the robot's parts there: {parts}. Isaac multiplies them with the room's, which gives each two surfaces the grip they have in Atlas."
+        return f"Isaac doesn't take grip from a URDF, so bind these physics materials to the robot's parts there: {parts}. Isaac multiplies them with the room's, which gives each two surfaces the grip they have in Colosseum."
 
     def notes(self) -> list[str]:
         """What the room loses on the way, and what in it was guessed."""
         if (room := self.room) is None:
             return []
-        out = ["Isaac and MuJoCo let nothing break, bend or come loose, as Atlas does."]
+        out = ["Isaac and MuJoCo let nothing break, bend or come loose, as Colosseum does."]
         things = [k for k, x in room.things.items() if x.moves]
         if stiff := [k for k, x in room.things.items() if not x.moves and not x.spec.get("mass_kg") and x.spec.get("moves") is not False]:
             out.append(f"{_few(stiff)} can't be pushed there either, because nobody said what {'they weigh' if len(stiff) > 1 else 'it weighs'}.")
@@ -193,7 +193,7 @@ def _rows(room: Room, t: int) -> np.ndarray:
 
 
 def _obj(v: np.ndarray, f: np.ndarray) -> str:
-    return "\n".join(["# Atlas, in metres", *(f"v {x:.7g} {y:.7g} {z:.7g}" for x, y, z in v.tolist()), *(f"f {a} {b} {c}" for a, b, c in (f + 1).tolist())]) + "\n"
+    return "\n".join(["# Colosseum, in metres", *(f"v {x:.7g} {y:.7g} {z:.7g}" for x, y, z in v.tolist()), *(f"f {a} {b} {c}" for a, b, c in (f + 1).tolist())]) + "\n"
 
 
 def guessed(room: Room, around) -> list[str]:
@@ -228,7 +228,7 @@ def ranges(design, r, places: dict[str, Place]) -> dict:
     taken = [e.child.name for e in _closing(r)]
     base = r.links[0]
     links = {k.name: _weights(r, k, 1 - SHARE * taken.count(k.name)) for k in r.links}
-    return {"about": f"{r.title}, by Atlas. Each run of a training takes a value from every range, all in it as likely. In % they are a share of the usual. vary.py does it in MuJoCo.",
+    return {"about": f"{r.title}, by Colosseum. Each run of a training takes a value from every range, all in it as likely. In % they are a share of the usual. vary.py does it in MuJoCo.",
             "ranges": out,
             "robot": {"base": base.name, "held": r.held, "links": links},
             "things": {k: {"body": inside.bodies[k], "kg": x.spec["mass_kg"]} for k, x in room.things.items() if x.moves} if room else {},
@@ -369,7 +369,7 @@ def usda(r, place: Place) -> str:
     """The room as USD, for Isaac Sim and Isaac Lab, in the robot's own axes: what stays put as triangles, and what can be pushed as bodies made of boxes. The robot goes in from its URDF."""
     room, e = place.room, place.around
     shares, parts = place.isaac_grips()
-    out = ['#usda 1.0', '(', f'    doc = "{_quote(room.spec["file"])} round {_quote(r.title)}, written by Atlas. Metres and kilograms, Z up. {_quote(place.isaac_note())}"', '    defaultPrim = "Room"', '    metersPerUnit = 1', '    kilogramsPerUnit = 1', '    upAxis = "Z"', ')', '',
+    out = ['#usda 1.0', '(', f'    doc = "{_quote(room.spec["file"])} round {_quote(r.title)}, written by Colosseum. Metres and kilograms, Z up. {_quote(place.isaac_note())}"', '    defaultPrim = "Room"', '    metersPerUnit = 1', '    kilogramsPerUnit = 1', '    upAxis = "Z"', ')', '',
            'def Xform "Room"', '{']
     names, taken = room.names(), {"Robot", "Grips"}
     put = lambda deep, *lines: out.extend("    " * deep + line for line in lines)

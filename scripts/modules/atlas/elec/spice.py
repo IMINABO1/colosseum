@@ -83,7 +83,7 @@ def read_model(text: str) -> tuple[str, str, list[str], list[str]]:
 
 @command
 def set_spice_model(d: Design, ref: str, model: str = "", pins: list | None = None):
-    """Use the maker's SPICE model for a part when simulating over time or frequency. model: the .model or .subckt text; empty goes back to Atlas's own.
+    """Use the maker's SPICE model for a part when simulating over time or frequency. model: the .model or .subckt text; empty goes back to Colosseum's own.
     pins: this symbol's pin names in the order the .subckt lists its own, needed when the names differ."""
     s = get(d.data["circuit"]["symbols"], ref, "symbol")
     if not model.strip():
@@ -135,7 +135,7 @@ class Netlist:
         from . import programs
         cannot = programs.unrunnable(ckt)
         self.notes += [f"The program of {r} didn't run, as you chose. Its pins do what the design or this simulation sets." if r in ckt.left_out else
-                       f"Atlas can't simulate the program of {r}, because it has no model of the chip on the {ckt.devices[r].title} yet. Its pins do what the design or this simulation sets." for r in cannot]
+                       f"Colosseum can't simulate the program of {r}, because it has no model of the chip on the {ckt.devices[r].title} yet. Its pins do what the design or this simulation sets." for r in cannot]
         if any(m[0] == "MCU" for r, dev in ckt.devices.items() if dev and r not in cannot for m in dev.model):
             self.notes.append("Your Arduino code isn't run; its pins do what the design or this simulation sets.")
         if any(e.kind == "MOTOR" for e in self.sv.els):

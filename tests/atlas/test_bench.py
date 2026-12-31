@@ -372,7 +372,7 @@ def test_the_assistant_waits_for_the_persons_answer():
 
 def test_nobody_there_means_no():
     with tempfile.TemporaryDirectory() as t:
-        assert "Atlas didn't answer" in refused(lambda: bench.ask(t, "upload", ref="A1"))
+        assert "Colosseum didn't answer" in refused(lambda: bench.ask(t, "upload", ref="A1"))
 
 
 class Stalls(plugged.Line):

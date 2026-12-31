@@ -152,7 +152,7 @@ def holds(root, key: str) -> tuple[str, str] | None:
 def happened(root, plug, kind: str, ref: str, **what):
     """Something was put on a real board or tested on it. If the board is in a unit, that becomes part of what is known of the unit."""
     if (it := holds(root, plug.key)) and it[1] == ref:
-        _add(root, it[0], kind, "Atlas", ref=ref, real=plug.vid != "0000", **what)
+        _add(root, it[0], kind, "Colosseum", ref=ref, real=plug.vid != "0000", **what)
 
 
 # ---- how one stands
@@ -196,7 +196,7 @@ def standing(root, serial: str) -> dict:
 def _program(unit: dict, ref: str, x: dict, board: dict | None, row):
     what = f"{ref} has the released program"
     if x["for"] in ("", "python"):
-        return row(what, UNMEASURED, "Atlas can't put a program on this kind of board, so it doesn't know what is on it")
+        return row(what, UNMEASURED, "Colosseum can't put a program on this kind of board, so it doesn't know what is on it")
     if board is None:
         return row(what, UNMEASURED, f"it hasn't been said which real board is {ref}")
     put = _last(unit, "programmed", ref, board)

@@ -38,7 +38,7 @@ class ATLAS_OT_board_connect(bpy.types.Operator):
         la.prop(self, "user", placeholder="pi")
         for text in ("The board must be on, in the same network, and let you in over SSH. On a Raspberry Pi, switch SSH on when you write its card, or later in sudo raspi-config.",
                      "A Jetson that is joined to this computer by a USB cable is at 192.168.55.1.",
-                     "A window then asks for the password of that user. Atlas doesn't see it. The board remembers this computer, by a line in the file ~/.ssh/authorized_keys on it, so it is asked for only once."):
+                     "A window then asks for the password of that user. Colosseum doesn't see it. The board remembers this computer, by a line in the file ~/.ssh/authorized_keys on it, so it is asked for only once."):
             paragraphs(la, context, text, wide=wide)
 
     def execute(self, context):

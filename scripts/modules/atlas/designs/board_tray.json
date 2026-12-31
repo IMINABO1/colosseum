@@ -68,5 +68,5 @@
   {"do": "add_screw", "hole": "board.h.4"}
  ],
  "checks": [{"says": "a board lies on the posts and standard screws hold it", "expect": "gap('board', 'tray') < 0.01"}],
- "source": [{"for": "one screw diameter of thread or more", "where": "Atlas rule M06"}]
+ "source": [{"for": "one screw diameter of thread or more", "where": "Colosseum rule M06"}]
 }

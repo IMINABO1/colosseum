@@ -84,7 +84,7 @@ def read(raw: dict, name: str, own: bool = False) -> Entry:
         raise CommandError("it must be one JSON object")
     raw = dict(raw)
     if (version := raw.pop("format", None)) != FORMAT:
-        raise CommandError(f"it uses format {version!r}, but this Atlas reads format {FORMAT}")
+        raise CommandError(f"it uses format {version!r}, but this Colosseum reads format {FORMAT}")
     if missing := [k for k in ("name", "title", "kind", "does", "commands") if not raw.get(k)]:
         raise CommandError(f"it has no {', '.join(missing)}")
     if unknown := set(raw) - set(Entry.__dataclass_fields__) | raw.keys() & {"own"}:
@@ -118,7 +118,7 @@ def entries() -> dict[str, Entry]:
                 continue
             try:
                 if path.stem in out:
-                    raise CommandError(f"Atlas already has an entry called {path.stem}; rename yours")
+                    raise CommandError(f"Colosseum already has an entry called {path.stem}; rename yours")
                 out[path.stem] = _load(str(path), path.stat().st_mtime_ns, folder != BUILT_IN)
             except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 if folder == BUILT_IN:
@@ -326,7 +326,7 @@ def verify(name: str | Entry, values: dict | None = None) -> list[dict]:
         _run(d, e, e.bench, chosen, names)
         report = check(d, ("elec", "mech", "chip"))
         wrong = [f"{f.rule} {f.message}" for f in report.findings if not f.waived]
-        out.append({"says": "Atlas's rules find nothing wrong with it" + (", connected as on the test bench" if e.bench else ""), "ok": not wrong, "measured": "; ".join(wrong) or f"{sum(report.ran.values())} rules, no findings"})
+        out.append({"says": "Colosseum's rules find nothing wrong with it" + (", connected as on the test bench" if e.bench else ""), "ok": not wrong, "measured": "; ".join(wrong) or f"{sum(report.ran.values())} rules, no findings"})
         for n, c in enumerate(e.checks):
             t = Design.from_data(d.data)
             _run(t, e, c.get("with", []), chosen, names)
@@ -601,7 +601,7 @@ def save(design: Design, name: str, does: list[str] | str, take: list[str] | Non
     """Keep some of a design, or all of it, as an entry of yours. take: components, groups, parts and symbols, by name or pattern.
     params says which dimensions can be chosen and how far: {"wall": [1.2, 5]}, or {"r_led": {"of": "R1.ohms", "least": 100, "what": "..."}} for a value in the circuit."""
     if check_id(name) == Path(LIMITS).stem or (BUILT_IN / f"{name}.json").exists():
-        raise CommandError(f"{name} is already used by Atlas; pick another name")
+        raise CommandError(f"{name} is already used by Colosseum; pick another name")
     path = yours() / f"{name}.json"
     if path.exists() and not replace:
         raise CommandError(f"you already have a design called {name}; pick another name, or replace it")
@@ -785,7 +785,7 @@ def _elec_commands(data: dict, refs: list[str], notes: list[str]):
     on = lambda at: [at[0] - x0, at[1] - y0]
     redrawn = {r for r in refs if c["symbols"][r].get("drawn")}
     if redrawn:
-        notes.append(f"the imported drawing of {', '.join(sorted(redrawn))}; Atlas draws it itself")
+        notes.append(f"the imported drawing of {', '.join(sorted(redrawn))}; Colosseum draws it itself")
     for r in refs:
         s = c["symbols"][r]
         out.append({"do": "add_symbol", "type": s["type"], "ref": r, "at": on(s["at"]), "rot": s.get("rot", 0), "mirror": s.get("mirror", False), "props": s.get("props", {})})
@@ -943,13 +943,13 @@ def remember(design: Design, ref: str, source: str = "", props: list[str] | None
     s = get(c["symbols"], ref, "symbol")
     part = _part(c, ref)
     if not part:
-        raise CommandError(f"{ref} has no part number, so there is nothing to remember it by. Set it first, with set_props {{\"part\": \"...\"}}" if "part" in device(c, s["type"]).props else f"{ref} is a {s['type']}, which has no part number in Atlas, so there is nothing to remember it by")
+        raise CommandError(f"{ref} has no part number, so there is nothing to remember it by. Set it first, with set_props {{\"part\": \"...\"}}" if "part" in device(c, s["type"]).props else f"{ref} is a {s['type']}, which has no part number in Colosseum, so there is nothing to remember it by")
     spec, notes, new = c["devices"].get(s["type"]), [], {}
     if spec:
         where = source.strip() or spec.get("source", "")
         new = {k: {"value": v, "source": where} for k, v in spec["props"].items() if k not in USAGE - {"amps"} and k not in spec.get("assumed", {})} if where else {}
         if spec.get("assumed"):
-            notes.append(f"{', '.join(spec['assumed'])} left out: Atlas assumed {'it' if len(spec['assumed']) == 1 else 'them'}")
+            notes.append(f"{', '.join(spec['assumed'])} left out: Colosseum assumed {'it' if len(spec['assumed']) == 1 else 'them'}")
     unsaid = []
     for k, v in s["props"].items():
         if k in USAGE or not spec and device(c, s["type"]).props.get(k) == v and k not in s.get("sources", {}):
@@ -1084,7 +1084,7 @@ def in_words(e: Entry) -> str:
     if e.tried:
         out.append("Also checked with " + "; ".join(", ".join(f"{k} = {v}" for k, v in t.items()) for t in e.tried) + ", and with each setting at its least and most where the others allow it.")
     if e.rules is not None:
-        out.append("When it was saved, Atlas's rules found nothing wrong with it on its own." if not e.rules else "When it was saved, on its own, Atlas's rules found: " + " ".join(e.rules))
+        out.append("When it was saved, Colosseum's rules found nothing wrong with it on its own." if not e.rules else "When it was saved, on its own, Colosseum's rules found: " + " ".join(e.rules))
     if e.left_out:
         out.append(f"Not kept: {'; '.join(e.left_out)}.")
     if e.source:

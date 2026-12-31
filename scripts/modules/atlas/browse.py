@@ -12,6 +12,7 @@ from .elec.library import DEVICES
 from .importers import shelf
 
 ATLAS, KICAD, DESIGN, MAKER = "Atlas", "KiCad", "Yours", "Maker"
+SHOWN = {ATLAS: "Colosseum"}        # where the word on screen is another
 
 SOURCES, BASIC, SWITCHES, DIODES, TRANSISTORS = "Power sources", "Basic parts", "Switches and relays", "Diodes and LEDs", "Transistors"
 POWER, ANALOG, LOGIC, MEMORY, PROCESSORS = "Regulators and power", "Analog chips", "Digital logic", "Memory", "Microcontrollers and boards"

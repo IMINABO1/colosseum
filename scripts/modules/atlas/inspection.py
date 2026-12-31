@@ -425,7 +425,7 @@ def pages(design, p: Plan) -> list:
         out.heading("How to measure these")
         out.table([{"what": k, "how": v} for k, v in ways.items()], [("what", "What", 50), ("how", "How", 210)])
     if grows:
-        out.heading("Bonus", "A position with (M) or (L) may be off by more: by as much as the hole or pin is away from its tightest size for (M), or its loosest for (L). Write down the size as well and Atlas adds it. Threaded holes get none.")
+        out.heading("Bonus", "A position with (M) or (L) may be off by more: by as much as the hole or pin is away from its tightest size for (M), or its loosest for (L). Write down the size as well and Colosseum adds it. Threaded holes get none.")
     if p.lacks:
         out.heading("Not in this plan")
         out.table([{"what": x} for x in p.lacks], [("what", "What the drawing doesn't give", 260)])

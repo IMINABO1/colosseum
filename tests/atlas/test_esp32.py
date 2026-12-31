@@ -202,7 +202,7 @@ def test_crashes_restarts_and_what_cannot_be_simulated():
     assert note.startswith("The program of A1 crashed at 35") and "there is no memory, near main.ino:3." in note and live.upsets(r["notes"]) == [note], r["notes"]
 
     r = spice.over_time(c, .5, ["A1.IO2"], "off", tell([.35, "w"]))
-    assert own(r)[-1] == "offline" and [n for n in r["notes"] if "uses Wi-Fi, which Atlas can't simulate" in n], (own(r), r["notes"])
+    assert own(r)[-1] == "offline" and [n for n in r["notes"] if "uses Wi-Fi, which Colosseum can't simulate" in n], (own(r), r["notes"])
 
     r = spice.over_time(c, .75, ["A1.IO2"], "off", tell([.35, "r"]))
     assert own(r) == ["start 2"] and any("restarted the chip itself at 35" in n for n in r["notes"]) and not live.upsets(r["notes"]), r["notes"]

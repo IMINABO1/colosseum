@@ -508,7 +508,7 @@ def unsolved(ctx):
                     severity=WARNING, title="Keeps switching", symbols=sorted(ctx.dc.unsettled))
 
 
-@rule("E16", "Atlas can't check this part", "elec", WARNING)
+@rule("E16", "Colosseum can't check this part", "elec", WARNING)
 def uncheckable(ctx):
     """A wired part comes without its electrical behaviour or its voltage limit, so the other rules pass it without looking."""
     for ref, dev in ctx.ckt.devices.items():
@@ -520,7 +520,7 @@ def uncheckable(ctx):
             connector = dev.props.get("amps_max") and not any(p.type == "power_in" for p in dev.pins)
             if wired and not connector:
                 _state(ctx, ref, "unchecked", "no electrical behaviour given", 1)
-                yield found(f"{_label(ctx, ref)} has no electrical behaviour, so Atlas counts it as drawing no current and can't tell if it would survive.",
+                yield found(f"{_label(ctx, ref)} has no electrical behaviour, so Colosseum counts it as drawing no current and can't tell if it would survive.",
                             "Ask the assistant to add its supply limits and current from the datasheet. If it is only a connector, give it amps_max.",
                             symbols=[ref], pins=powered)
             continue
@@ -531,7 +531,7 @@ def uncheckable(ctx):
                 known |= set(e.pins[:2])
         if blind := [p for p in powered if p not in known]:
             _state(ctx, ref, "unchecked", "voltage limit not given", 1)
-            yield found(f"{_label(ctx, ref)} doesn't say how much voltage {' and '.join(blind)} can take, so Atlas can't tell if it would survive.",
+            yield found(f"{_label(ctx, ref)} doesn't say how much voltage {' and '.join(blind)} can take, so Colosseum can't tell if it would survive.",
                         "Ask the assistant to add its highest supply voltage from the datasheet.", title="Voltage limit not given", symbols=[ref], pins=blind)
 
 
@@ -545,7 +545,7 @@ def assumed(ctx):
         if wired and (left := tuple(text for k, text in dev.assumed.items() if k not in given)):
             kinds.setdefault((dev.title, left), []).append(ref)
     for (title, left), refs in kinds.items():
-        yield found(f"For {', '.join(sorted(refs))} ({title}) Atlas assumed {in_words(left)}.", "Compare that with the datasheet, or ask the assistant to, and correct what differs.", symbols=sorted(refs))
+        yield found(f"For {', '.join(sorted(refs))} ({title}) Colosseum assumed {in_words(left)}.", "Compare that with the datasheet, or ask the assistant to, and correct what differs.", symbols=sorted(refs))
 
 
 @rule("E22", "Chip fails its test", "chip")
@@ -654,7 +654,7 @@ def startup(ctx):
                             f"Move this wire to another pin, or make sure nothing pulls it {'low' if needs == 'high' else 'high'} during startup.",
                             severity=severity, measured=round(v, 2), unit="V", symbols=[ref], pins=[pin])
             elif drives := [m for m in ctx.ckt.pins_on(ctx.ckt.net_of[pin]) if ctx.ckt.pin(m).type == "output" and not _modelled(ctx, m)]:
-                yield found(f"{drives[0]} drives {pin}, which has to be {needs} as {dev.title} starts. Otherwise {p.boot['else']}. Atlas can't tell what {drives[0]} does at power-on.",
+                yield found(f"{drives[0]} drives {pin}, which has to be {needs} as {dev.title} starts. Otherwise {p.boot['else']}. Colosseum can't tell what {drives[0]} does at power-on.",
                             "Move this wire to another pin, or check its datasheet.", severity=WARNING, title="Check this pin at startup", symbols=[ref], pins=[pin, drives[0]])
 
 
@@ -686,10 +686,10 @@ def _kinds(dev) -> set:
 
 @rule("E17", "Mains voltage", "elec", WARNING)
 def mains(ctx):
-    """Mains can kill, and Atlas doesn't check the gaps and fuses it needs."""
+    """Mains can kill, and Colosseum doesn't check the gaps and fuses it needs."""
     refs = [e.ref for e in ctx.dc.elements if e.kind == "V" and e.p.get("rms", 0) > 50]
     if refs:
-        yield found("This circuit is fed by mains voltage, which can kill. Atlas doesn't check the gaps, fuses or insulation that needs.",
+        yield found("This circuit is fed by mains voltage, which can kill. Colosseum doesn't check the gaps, fuses or insulation that needs.",
                     "Simulate it freely, but build with a certified plug-in adapter in place of the mains side.", symbols=sorted(set(refs)))
 
 

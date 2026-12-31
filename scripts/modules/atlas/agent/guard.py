@@ -4,13 +4,13 @@ from __future__ import annotations
 import re
 
 HERE = "Run it with atlas_motion, or atlas_simulate for a circuit: that plays on the Simulation tab. If it already ran there, atlas_look with view \"simulation\" plays it for them. "
-SIMULATOR = ("The person can't see a simulation that runs outside Atlas. " + HERE +
+SIMULATOR = ("The person can't see a simulation that runs outside Colosseum. " + HERE +
              "free lets go of parked parts, and driven joints get shapes fine enough for hooks and pockets. If it still can't show this, tell them what is missing, and don't work around it.")
 VIDEO = "They didn't ask for a video file, so don't make one or open one, also not one from before. " + HERE + "Only when they ask for a video, in those words, may you make or open one."
 
-BOARD = "Only Atlas talks to a real board, and only after the person says yes. Use atlas_board: it asks them, puts the program on the board, reads it and tests on it."
+BOARD = "Only Colosseum talks to a real board, and only after the person says yes. Use atlas_board: it asks them, puts the program on the board, reads it and tests on it."
 
-PROGRAM = "Only the person can say whether a program of the design may run on this computer. Simulate, and Atlas asks them."
+PROGRAM = "Only the person can say whether a program of the design may run on this computer. Simulate, and Colosseum asks them."
 
 # Scripts from an earlier task don't say what they import, but they need Atlas's own Python.
 _OWN = re.compile(r"\b5\.\d+[\\/]+python[\\/]|\b(?:from|import)\s+atlas\b|-m\s+atlas\b|\b(?:from|import)\s+(?:pybullet|mujoco|pymunk|pychrono|genesis)\b", re.I)

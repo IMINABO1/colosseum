@@ -46,9 +46,9 @@ def finish(reader, path, part, found, origin, notes, footprint="", height=0.0, d
     if not known and not any(p["type"] in ("power_in", "power_out") for p in pins) and len(pins) > 3:
         notes.append("None of its pins is marked as a supply, so check them against the datasheet.")
     if not known:
-        notes.append(f"{reader.APP} files hold no electrical limits, so Atlas can't check this part until its limits and behaviour are added from the datasheet.")
+        notes.append(f"{reader.APP} files hold no electrical limits, so Colosseum can't check this part until its limits and behaviour are added from the datasheet.")
     elif known.assumed:
-        notes.append(f"It simulates, but Atlas assumed {in_words(known.assumed.values())}. Check that against the datasheet.")
+        notes.append(f"It simulates, but Colosseum assumed {in_words(known.assumed.values())}. Check that against the datasheet.")
     return {"do": "define_device", "type": _type(part), "title": found["title"], "pins": pins, "ref": found["ref"], "props": {"part": part, **(known.props if known else {})}, "footprint": spec,
             "source": found["datasheet"], "origin": origin, **({"drawn": drawn} if drawn else {}), **({"units": known.units, "model": known.model, "assumed": known.assumed} if known else {})}, notes
 
@@ -60,8 +60,8 @@ def whole(file, board=True) -> tuple[dict, list[str]]:
         data, notes = DESIGNS[end].read(path, board)
         return json.loads(json.dumps(data)), notes
     if end in THROUGH_KICAD:
-        raise CommandError(f"Atlas can't read {THROUGH_KICAD[end]} files itself. Open {path.name} in KiCad, which is free, save it there, and import the .kicad_pro it makes")
-    raise CommandError(f"Atlas can import designs from {', '.join(DESIGNS)} files, not {end or 'a folder'}")
+        raise CommandError(f"Colosseum can't read {THROUGH_KICAD[end]} files itself. Open {path.name} in KiCad, which is free, save it there, and import the .kicad_pro it makes")
+    raise CommandError(f"Colosseum can import designs from {', '.join(DESIGNS)} files, not {end or 'a folder'}")
 
 
 @command
@@ -116,7 +116,7 @@ def lost_board(ctx):
         return
     yield from _left_out(ctx, False)
     if (came := ctx.data.get("imported")) and "lost" not in came:
-        yield found(f"This board was imported from {came['from']} before Atlas kept apart what an import leaves out, so something may be missing.", "Compare it with the original and accept this, or import it again.", title="Import from before", items=["import"])
+        yield found(f"This board was imported from {came['from']} before Colosseum kept apart what an import leaves out, so something may be missing.", "Compare it with the original and accept this, or import it again.", title="Import from before", items=["import"])
 
 
 def _there(file) -> tuple[Path, str]:
@@ -133,8 +133,8 @@ def _reader(file):
     if end == ".kicad_mod":
         raise CommandError(f"{path.name} is a footprint. Import the part's symbol, a .kicad_sym file, and give this as its footprint")
     if end in THROUGH_KICAD:
-        raise CommandError(f"Atlas can't read {THROUGH_KICAD[end]} files itself. Open {path.name} in KiCad, which is free, save it there, and import the .kicad_sym or .kicad_sch it makes")
-    raise CommandError(f"Atlas can import parts from {', '.join(READERS)} files, not {end or 'a folder like this'}")
+        raise CommandError(f"Colosseum can't read {THROUGH_KICAD[end]} files itself. Open {path.name} in KiCad, which is free, save it there, and import the .kicad_sym or .kicad_sch it makes")
+    raise CommandError(f"Colosseum can import parts from {', '.join(READERS)} files, not {end or 'a folder like this'}")
 
 
 def _type(part: str) -> str:
@@ -168,7 +168,7 @@ def _footprint(reader, path, found, wanted, height):
     if file is None:
         own = found["footprint"].rpartition(":")[2]
         if own in SAME_PADS and pins <= {p.num for p in footprint(own).pads}:
-            return own, [f"It uses Atlas's own {own} footprint."]
+            return own, [f"It uses Colosseum's own {own} footprint."]
         file = shelf.footprint_file(found["footprint"])
     if file is None:
         named = f"The footprint it names, {found['footprint']}, wasn't found." if found["footprint"] else "It doesn't name a footprint."
@@ -190,5 +190,5 @@ def _footprint(reader, path, found, wanted, height):
             raise CommandError(f"{file.name}: {why}")
         return None, [f"Its footprint was left out: {why}."]
     if not height:
-        notes.append(f"The file doesn't say how tall the part is, so Atlas draws it {DRAWN_TALL:g} mm tall. Import it again with its height if it has to fit in a case.")
+        notes.append(f"The file doesn't say how tall the part is, so Colosseum draws it {DRAWN_TALL:g} mm tall. Import it again with its height if it has to fit in a case.")
     return spec, notes

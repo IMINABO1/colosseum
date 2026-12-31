@@ -161,7 +161,7 @@ def test_another_board_at_the_same_address_is_noticed():
         remote.forget(plug.port)
         assert meet(s).port == plug.port
         s.sh(f"mv {s.home}/.ssh/authorized_keys {s.home}/.ssh/old")
-        assert "doesn't let Atlas in any more" in refused(lambda: plugged.Line(plug.port))
+        assert "doesn't let Colosseum in any more" in refused(lambda: plugged.Line(plug.port))
 
 
 def test_what_is_no_address_never_reaches_ssh():

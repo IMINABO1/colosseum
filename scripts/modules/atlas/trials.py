@@ -131,7 +131,7 @@ def set_range(d: Design, what: str, between: list | None = None, why: str = ""):
     """Say between what a value that nobody knows exactly may lie, for when atlas_trials runs a movement many times. The design itself stays as it is. atlas_trials with runs=0 lists what varies, and between what.
     what: grip(rubber), grip(floor), grip(walls) or grip(crate), weight(PLA) and strength(PLA), and size(room), all in % of the usual, so [80, 110]. weight(crate) in kg for a thing in the scanned room. start(x) and start(y) in mm and start(turn) in degrees, off from where it stands.
     lean(x) and lean(y): degrees the floor isn't level. temperature in °C. A value of the design by its name: BT1.charge, R1.ohms, left.M1.rpm, left.M1.stall_nm, elbow.friction, or a named dimension such as wheel_d.
-    between: [least, most], every value in it as likely as another. The same number twice keeps it at that. Left out, it goes back to what Atlas takes by itself.
+    between: [least, most], every value in it as likely as another. The same number twice keeps it at that. Left out, it goes back to what Colosseum takes by itself.
     why: where the range comes from, such as "measured 5 of them"."""
     table = d.data["rules"].get("ranges", {})
     if between is None:
@@ -938,7 +938,7 @@ def main():
         except Exception as e:
             traceback.print_exc()
             if not again:
-                runs._write(Path(folder) / "rows" / f"{n:05d}.json", json.dumps({"n": n, "values": {}, "refused": f"something in Atlas went wrong: {e}", "died": True}).encode())
+                runs._write(Path(folder) / "rows" / f"{n:05d}.json", json.dumps({"n": n, "values": {}, "refused": f"something in Colosseum went wrong: {e}", "died": True}).encode())
         print(f"done {n}", flush=True)
 
 

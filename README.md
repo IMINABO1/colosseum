@@ -4,6 +4,12 @@ linking to external resources instead of including content in-line.
 See 'release/text/readme.html' for the end user read-me.
 -->
 
+Colosseum
+=========
+
+Colosseum is an app for designing real hardware, based on Blender. [ATLAS.md](ATLAS.md) describes it.
+What follows is Blender's own read-me.
+
 Blender
 =======
 

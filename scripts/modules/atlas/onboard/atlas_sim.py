@@ -1,6 +1,6 @@
 """The clock and the pins of a simulated Raspberry Pi or Jetson, inside the program that runs on it.
 
-Atlas keeps the time. The program's own work takes none of it, so time only goes on while all of its threads wait, or a little with each call.
+Colosseum keeps the time. The program's own work takes none of it, so time only goes on while all of its threads wait, or a little with each call.
 Only one thread runs at a time, and which one is decided here and not by the computer, so that the same run gives the same result again."""
 import _thread
 import heapq
@@ -103,7 +103,7 @@ running = None
 def me():
     turn = _turns.get(_thread.get_ident())
     if turn is None:
-        raise RuntimeError("a thread that Python didn't start used the board; Atlas can't follow that")
+        raise RuntimeError("a thread that Python didn't start used the board; Colosseum can't follow that")
     return turn
 
 
@@ -401,7 +401,7 @@ def missing(module):
         if name.startswith("_"):
             raise AttributeError(name)
         lacks(f"{module}.{name}")
-        raise AttributeError(f"Atlas's stand-in for {module} has no {name}. The real one may, so this says nothing about the real board")
+        raise AttributeError(f"Colosseum's stand-in for {module} has no {name}. The real one may, so this says nothing about the real board")
     return get
 
 

@@ -49,7 +49,7 @@ def _checked(d: Design, ref: str, file: str, text: str, ckt: Circuit) -> str:
     if not re.fullmatch(r"[A-Za-z_]\w{0,60}\.\w{1,3}", file) or not file.endswith(_ends(board)):
         raise CommandError(f"{file!r} can't be the name of a file of {ref}; use letters and digits, ending in {', '.join(_ends(board))}")
     if file == _pins_name(board):
-        raise CommandError(f"Atlas writes {file} itself, from the schematic. Include it, and use the names in it")
+        raise CommandError(f"Colosseum writes {file} itself, from the schematic. Include it, and use the names in it")
     if not isinstance(text, str) or len(text) > MOST:
         raise CommandError(f"{file} must be text of up to {MOST:,} characters")
     return text.replace("\r\n", "\n")
@@ -68,7 +68,7 @@ def set_code(d: Design, ref: str, files: dict):
     """Write the program of a board or microcontroller, such as {"main.ino": "..."}. It stays with the design and its history. The files given are added or replaced; the others stay.
     An Arduino or ESP32 takes .ino, .h, .cpp and .c, a Raspberry Pi or Jetson .py. #include "pins.h" gives a name to every wired pin, from the schematic; atlas_code shows it.
     atlas_check compiles it, and atlas_simulate and atlas_motion run it with the circuit when the board is an Arduino Uno or Nano, a bare ATmega328P, an ESP32-DevKitC, another board with one of those chips, a Raspberry Pi 5 or a Jetson Orin Nano.
-    A Raspberry Pi or Jetson starts with main.py. In a simulation it reaches its pins with gpiozero, lgpio, RPi.GPIO, Jetson.GPIO, smbus2, spidev or pyserial and its cameras (set_camera) with picamera2 or cv2.VideoCapture, as on the real board, and time.sleep and time.time go by simulated time. It runs on the person's own computer, so Atlas asks them first, and again after each change: get it right before you simulate."""
+    A Raspberry Pi or Jetson starts with main.py. In a simulation it reaches its pins with gpiozero, lgpio, RPi.GPIO, Jetson.GPIO, smbus2, spidev or pyserial and its cameras (set_camera) with picamera2 or cv2.VideoCapture, as on the real board, and time.sleep and time.time go by simulated time. It runs on the person's own computer, so Colosseum asks them first, and again after each change: get it right before you simulate."""
     ckt = _board(d, ref)
     if not isinstance(files, dict) or not files:
         raise CommandError('files looks like {"main.ino": "void setup() {}\\nvoid loop() {}\\n"}')

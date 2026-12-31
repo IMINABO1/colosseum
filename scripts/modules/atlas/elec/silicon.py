@@ -60,7 +60,7 @@ def set_silicon(d: Design, name: str, mhz: float, density: float = 40, die: list
         c.pop("silicon", None)
         return
     if len(c["clocks"]) != 1:
-        raise CommandError(f"{name} has {len(c['clocks']) or 'no'} clock{'s' * (len(c['clocks']) != 1)}, and Atlas can lay out chips with one")
+        raise CommandError(f"{name} has {len(c['clocks']) or 'no'} clock{'s' * (len(c['clocks']) != 1)}, and Colosseum can lay out chips with one")
     new = {"mhz": real(mhz, "mhz", over=0, most=1000), "density": real(density, "density", least=5, most=85)}
     if die is not None:
         if not isinstance(die, (list, tuple)) or len(die) != 2:

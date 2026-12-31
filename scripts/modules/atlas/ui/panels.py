@@ -1337,6 +1337,10 @@ def node_header(self, context):
         la.prop(o, "sheet_style", text="")
 
 
+# An app that was built before it had the logo doesn't know that icon, and would draw nothing at the top.
+LOGO = "COLOSSEUM" if "COLOSSEUM" in bpy.types.UILayout.bl_rna.functions["operator"].parameters["icon"].enum_items else "INFO"
+
+
 def topbar(self, context):
     la, region = self.layout, context.region
     if region.alignment == "RIGHT":
@@ -1350,6 +1354,7 @@ def topbar(self, context):
             r.operator("atlas.open_checks", text=f"{n} problem{'s' * (n != 1)}" if n else "Checking…" if S.stale else "All rules pass",
                        icon="CANCEL" if n else "SORTTIME" if S.stale else "CHECKMARK", emboss=bool(n))
         return
+    la.operator("wm.splash_about", text="", icon=LOGO, emboss=False)
     la.menu("ATLAS_MT_file")
     la.menu("ATLAS_MT_edit")
     if S.design:

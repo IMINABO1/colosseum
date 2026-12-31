@@ -102,6 +102,6 @@ def write(path, columns: dict[str, tuple[str, list | np.ndarray]], notes: dict[s
         chunks.append([(2, "i64", at), (3, "struct", [(1, "i32", KINDS[kind]), (2, "list", ("i32", [0, 3])), (3, "list", ("text", path_)), (4, "i32", 0), (5, "i64", len(flat)), (6, "i64", size), (7, "i64", size), (9, "i64", at)])])
     foot = _Thrift()
     foot.struct((1, "i32", 1), (2, "list", ("struct", schema)), (3, "i64", rows), (4, "list", ("struct", [[(1, "list", ("struct", chunks)), (2, "i64", len(body) - 4), (3, "i64", rows)]])),
-                (5, "list", ("struct", [[(1, "text", k), (2, "text", v)] for k, v in notes.items()])) if notes else (5, "list", None), (6, "text", "Atlas"))
+                (5, "list", ("struct", [[(1, "text", k), (2, "text", v)] for k, v in notes.items()])) if notes else (5, "list", None), (6, "text", "Colosseum"))
     with open(path, "wb") as f:
         f.write(bytes(body) + bytes(foot.out) + struct.pack("<i", len(foot.out)) + b"PAR1")

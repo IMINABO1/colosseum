@@ -49,7 +49,7 @@ def read(pack: dict):
     """The library device a pack describes, or a refusal that says what is wrong with it."""
     from .library import Device, box, check_spec
     if pack["format"] != FORMAT:
-        raise CommandError(f"it uses pack format {pack['format']!r}, but this Atlas reads format {FORMAT}")
+        raise CommandError(f"it uses pack format {pack['format']!r}, but this Colosseum reads format {FORMAT}")
     if (needs := MUST_SAY.get(pack["code"]["language"])) is None:
         raise CommandError(f"code language can be {' or '.join(MUST_SAY)}, not {pack['code']['language']!r}")
     pack["code"][needs]

@@ -1,4 +1,4 @@
-"""Gets everything Atlas needs beside itself, always in the same versions, and tries each tool once. setup_atlas.bat starts it with Blender's own Python.
+"""Gets everything Colosseum needs beside itself, always in the same versions, and tries each tool once. setup_atlas.bat starts it with Blender's own Python.
 
     setup_atlas.bat              say what is missing, ask, and get it
     setup_atlas.bat --look       only say what is missing; ends with 1 if something is
@@ -181,7 +181,7 @@ ALL = [Packages("Python packages", "site", 384e6, 854e6),
 
 
 def built(root: Path) -> list[str]:
-    """What Atlas itself still lacks. This script can't make that."""
+    """What Colosseum itself still lacks. This script can't make that."""
     return [f"{name} ({f})" for name, f in (("the app", "build/bin/blender.exe"), ("the chip model", "build/lib/atlas_mcu.dll"), ("the physics", "build/lib/atlas_physics.dll")) if not (root / f).is_file()]
 
 
@@ -214,7 +214,7 @@ def run(todo: list, yes: bool, look: bool, ask=input) -> int:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Gets what Atlas needs beside itself, in fixed versions.")
+    p = argparse.ArgumentParser(description="Gets what Colosseum needs beside itself, in fixed versions.")
     p.add_argument("--look", action="store_true", help="only say what is missing")
     p.add_argument("--yes", action="store_true", help="don't ask")
     a = p.parse_args()
@@ -226,7 +226,7 @@ def main() -> int:
     root = HERE.parent
     sys.path.insert(0, str(root / "scripts" / "modules"))
     if lacks := built(root):
-        print(f"FAIL Atlas isn't built here yet: {', '.join(lacks)}. See Setting up in ATLAS.md.")
+        print(f"FAIL Colosseum isn't built here yet: {', '.join(lacks)}. See Setting up in ATLAS.md.")
     bad = run(ALL, a.yes, a.look)
     if bad or lacks:
         return 1

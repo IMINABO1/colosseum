@@ -608,7 +608,7 @@ def _stl(path: Path, v: np.ndarray, f: np.ndarray):
     tri = v[f]
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     rows["n"], rows["v"] = n / np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None], tri
-    path.write_bytes(b"Atlas, in metres".ljust(80) + np.uint32(len(f)).tobytes() + rows.tobytes())
+    path.write_bytes(b"Colosseum, in metres".ljust(80) + np.uint32(len(f)).tobytes() + rows.tobytes())
 
 
 def _shapes(r: Robot, c: str) -> list[np.ndarray]:
@@ -822,7 +822,7 @@ def urdf(r: Robot, meshes: Meshes, where: str = "../meshes/", ros=False) -> str:
             _el(g, mu, _grip(r, link.members[0]))
     if ros:
         _control(top, r)
-    head = f"{r.title}, written by Atlas. Metres, kilograms, seconds and radians."
+    head = f"{r.title}, written by Colosseum. Metres, kilograms, seconds and radians."
     if ros:
         top.set("xmlns:xacro", "http://www.ros.org/wiki/xacro")
     return _written(top, r, head)
@@ -961,7 +961,7 @@ def sdf(r: Robot, meshes: Meshes, where: str = "../meshes/", world=True, model=T
     if model:
         _sdf_model(w, r, meshes, where)
     shift = " Its joints count from where the design has them, because a loop only closes there." if r.loops and any(abs(a.rest) > 1e-9 for a in r.axes) else ""
-    return _written(top, r, f"{r.title}, written by Atlas for {RELEASE.split(' with ')[1]}. Metres, kilograms, seconds and radians.{shift}")
+    return _written(top, r, f"{r.title}, written by Colosseum for {RELEASE.split(' with ')[1]}. Metres, kilograms, seconds and radians.{shift}")
 
 
 def _sdf_model(up, r: Robot, meshes: Meshes, where: str):
@@ -1166,7 +1166,7 @@ def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes", place=None) -> str:
     for e in (contact, tendons, equal, actuators, sensors):
         if len(e):
             top.append(e)
-    return _written(top, r, f"{r.title}, written by Atlas for MuJoCo. Metres, kilograms, seconds and radians. Motors take volts, and servos and joints with only a torque take a position.")
+    return _written(top, r, f"{r.title}, written by Colosseum for MuJoCo. Metres, kilograms, seconds and radians. Motors take volts, and servos and joints with only a torque take a position.")
 
 
 def _closing(r: Robot) -> list[Edge]:
@@ -1263,7 +1263,7 @@ def _touching(r: Robot, meshes: Meshes) -> list[tuple[str, str]]:
 
 def _package_xml(r: Robot) -> str:
     top = _el(None, "package", format="3")
-    for tag, text in (("name", r.name), ("version", "0.1.0"), ("description", f"{r.title}: its description, controllers and simulation, written by Atlas")):
+    for tag, text in (("name", r.name), ("version", "0.1.0"), ("description", f"{r.title}: its description, controllers and simulation, written by Colosseum")):
         _el(top, tag, text)
     _el(top, "maintainer", "Your name", email="you@example.com")
     _el(top, "license", "TODO: choose a licence")
@@ -1387,7 +1387,7 @@ def _readme(r: Robot, controllers: list[str], place=None) -> str:
     drives = "\n".join(f"- `{a.name}`: {_command(a)} in {('m' if a.slides else 'rad') + ('/s' if _command(a) == 'velocity' else '')}" + (f", by {a.motor[1]}" if a.motor[0] != "ideal" else "") for a in r.axes if a.moves) or "- none: no joint has a motor"
     return f"""# {r.name}
 
-{r.title}, written by Atlas as a package for {RELEASE}. Lengths are in metres and angles in radians.
+{r.title}, written by Colosseum as a package for {RELEASE}. Lengths are in metres and angles in radians.
 
 Put this folder in the `src` of a workspace, then:
 

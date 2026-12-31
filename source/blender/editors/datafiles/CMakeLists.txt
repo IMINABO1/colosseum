@@ -259,6 +259,7 @@ if(WITH_BLENDER)
       color_blue
       color_green
       color_red
+      colosseum
       community
       cone
       console

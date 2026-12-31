@@ -252,7 +252,7 @@ class Design:
         log, tree = self.versions.log(), self._tree(now)
         if now["rev"] == 0 and _files(now) == _files(EMPTY) or any(v.tree == tree for v in log):
             return log
-        self.versions.save(_files(now), "you", "Changed outside Atlas" if log else "As it was before")
+        self.versions.save(_files(now), "you", "Changed outside Colosseum" if log else "As it was before")
         return self.versions.log()
 
     def _keep_undone(self, now: dict):

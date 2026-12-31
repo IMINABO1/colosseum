@@ -1,4 +1,4 @@
-"""Does in MuJoCo what the robot did in Atlas, and says how far apart the two are. `python replay.py` reads atlas_run.json next to it. Written by Atlas. Needs mujoco and numpy."""
+"""Does in MuJoCo what the robot did in Colosseum, and says how far apart the two are. `python replay.py` reads atlas_run.json next to it. Written by Colosseum. Needs mujoco and numpy."""
 import json
 import math
 import sys
@@ -158,8 +158,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 2:
         Path(sys.argv[2]).write_text(json.dumps(got), encoding="utf-8")
     else:
-        print(f"MuJoCo {got['version']} against Atlas, {job['times'][-1]:g} s:")
+        print(f"MuJoCo {got['version']} against Colosseum, {job['times'][-1]:g} s:")
         for g in got["gaps"]:
-            print(f"  {g['name']}: {g['net']:.4g} {g['unit']} in Atlas, {g['net_there']:.4g} in MuJoCo; {g['end']:.3g} {g['unit']} apart at the end, {g['most']:.3g} at most, {g['at']:.2g} s in" + (f"; turned {g['turned']:.2g}° apart" if "turned" in g else ""))
+            print(f"  {g['name']}: {g['net']:.4g} {g['unit']} in Colosseum, {g['net_there']:.4g} in MuJoCo; {g['end']:.3g} {g['unit']} apart at the end, {g['most']:.3g} at most, {g['at']:.2g} s in" + (f"; turned {g['turned']:.2g}° apart" if "turned" in g else ""))
         for k, gaps in got["tries"].items():
             print(f"  {k}: {', '.join(f'{g['name']} {g['end']:.3g} {g['unit']}' for g in gaps)} apart at the end")

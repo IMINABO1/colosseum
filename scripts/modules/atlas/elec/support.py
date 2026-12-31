@@ -17,7 +17,7 @@ def loads(board: dict | None) -> bool:
 def rows(board: dict) -> list[tuple[bool, str]]:
     """What can and can't be done with a board, for a list with ticks."""
     python, kit = board["language"] == "python", kits.of(board)
-    return [(True, "Atlas keeps its program" if python else "Atlas writes and compiles its program"),
+    return [(True, "Colosseum keeps its program" if python else "Colosseum writes and compiles its program"),
             (True, "Its program runs in simulations") if runs(board) else (False, "Its program can't run in simulations yet"),
             (True, f"Its program can be put on a real one {'over the network' if python else 'by USB'}") if loads(board) else (False, "Its program can't be put on a real one from here yet"),
             *([(False, f"{kit.name} have to be installed first, {kits.size(kit.down)} to download")] if kit and not kits.here(kit) else []),
@@ -26,10 +26,10 @@ def rows(board: dict) -> list[tuple[bool, str]]:
 
 def yourself(ref: str, title: str) -> str:
     """How to get the program onto a board that Atlas can't put it on."""
-    return f"{ref} is {'an' if title[0] in 'AEIOU' else 'a'} {title}, and Atlas can't put its program on a real one yet. Export the design, then copy the program folder of {ref} to it."
+    return f"{ref} is {'an' if title[0] in 'AEIOU' else 'a'} {title}, and Colosseum can't put its program on a real one yet. Export the design, then copy the program folder of {ref} to it."
 
 
-DRAWN = "Atlas can only draw this one. It can't write, run or load a program for it"      # a processor that is only a symbol
+DRAWN = "Colosseum can only draw this one. It can't write, run or load a program for it"      # a processor that is only a symbol
 
 
 def known() -> str:

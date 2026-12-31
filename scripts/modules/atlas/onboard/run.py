@@ -1,4 +1,4 @@
-"""Runs the Python program of a simulated Raspberry Pi or Jetson: python run.py. Atlas starts it, and talks to it over its standard input and output."""
+"""Runs the Python program of a simulated Raspberry Pi or Jetson: python run.py. Colosseum starts it, and talks to it over its standard input and output."""
 import ast
 import atexit
 import builtins
@@ -40,10 +40,10 @@ class Finder(importlib.abc.MetaPathFinder):
             return importlib.util.spec_from_file_location(name, own, loader=Program(name, own))
         if what := uncovered(root):
             sim.lacks(root, f"That is for {what}")
-            raise ModuleNotFoundError(f"Atlas has no stand-in for {root}, so a simulation can't run what uses it", name=name)
+            raise ModuleNotFoundError(f"Colosseum has no stand-in for {root}, so a simulation can't run what uses it", name=name)
         if root in STAND_INS and root != name and not any(os.path.exists(os.path.join(HERE, "lib", *name.split(".")) + end) for end in (".py", "")):
             sim.lacks(name)
-            raise ModuleNotFoundError(f"Atlas's stand-in for {root} has no {name}", name=name)
+            raise ModuleNotFoundError(f"Colosseum's stand-in for {root} has no {name}", name=name)
         return None
 
 
@@ -103,8 +103,8 @@ def no_second_process():
     import multiprocessing.process as mp
 
     def start(self):
-        sim.lacks("multiprocessing", "Atlas can only keep the clock of one process. Use threads in a simulation")
-        raise RuntimeError("Atlas can't simulate a program that starts a second Python process")
+        sim.lacks("multiprocessing", "Colosseum can only keep the clock of one process. Use threads in a simulation")
+        raise RuntimeError("Colosseum can't simulate a program that starts a second Python process")
     mp.BaseProcess.start = start
 
 

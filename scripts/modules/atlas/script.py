@@ -247,7 +247,7 @@ class _Reader:
                     fixed = {"true": "True", "false": "False", "null": "None", "none": "None"}.get(x.id)
                     raise ScriptError(f"write {fixed}, not {x.id}" if fixed else f"there is no dimension {x.id}. If it is a word and not a size, put it in quotes: \"{x.id}\"", x.lineno)
             elif not isinstance(x, (ast.BinOp, ast.UnaryOp, ast.Call, ast.Constant, ast.Compare, ast.operator, ast.unaryop, ast.cmpop, ast.expr_context)):
-                raise ScriptError(f"{self.source(n)!r} isn't a value Atlas can use here", n.lineno)
+                raise ScriptError(f"{self.source(n)!r} isn't a value Colosseum can use here", n.lineno)
         return "=" + self.source(n)
 
 

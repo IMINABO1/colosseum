@@ -7,7 +7,7 @@
     data = world.start()            # a fresh MjData, with the robot where these values put it
     mujoco.mj_step(world.model, data)
 
-ranges.json next to this file says between what each value may lie, where that comes from, and which ones MuJoCo can't take. Written by Atlas. Needs mujoco and numpy.
+ranges.json next to this file says between what each value may lie, where that comes from, and which ones MuJoCo can't take. Written by Colosseum. Needs mujoco and numpy.
 """
 import json
 import math

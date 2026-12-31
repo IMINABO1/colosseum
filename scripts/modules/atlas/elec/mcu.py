@@ -25,7 +25,7 @@ def _library():
     spots = [p / FILE for p in here.parents] + [p / "build" / "lib" / FILE for p in here.parents]
     path = next((p for p in spots if p.is_file()), None)
     if path is None:
-        raise CommandError(f"{FILE} isn't there, so programs can't be run. Build Atlas again with build_atlas.bat.")
+        raise CommandError(f"{FILE} isn't there, so programs can't be run. Build Colosseum again with build_atlas.bat.")
     lib, h, i, u, q, d = C.CDLL(str(path)), C.c_void_p, C.c_int, C.c_uint32, C.c_uint64, C.c_double
     for name, back, args in (("new", h, ()), ("free", None, (h,)), ("load", None, (h, C.c_char_p, i, i)), ("run", i, (h, q)), ("cycle", q, (h,)), ("keep", None, (h,)), ("back", None, (h,)), ("pins", None, (h, C.POINTER(u))), ("wire", None, (h, u, q)),
                              ("see", None, (h, u, u)), ("edge", None, (h, q, i, i)), ("volts", None, (h, d, d, d)), ("said", i, (h, C.POINTER(C.c_uint8), C.POINTER(q), i)), ("tell", None, (h, C.c_char_p, i)),

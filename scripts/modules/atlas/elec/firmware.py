@@ -47,7 +47,7 @@ def pins_file(ckt: Circuit, ref: str) -> str:
     mark, line = ("#", "{}_PIN = {}") if python else ("//", "constexpr uint8_t {}_PIN = {};")
     left = [line.format(name, code) for name, code, _ in named]
     wide = max(map(len, left), default=0)
-    lines = [f"{mark} {ref} in {_plain(ckt.data['name'])}. Atlas writes this file from the schematic: change the wiring there, then export again.",
+    lines = [f"{mark} {ref} in {_plain(ckt.data['name'])}. Colosseum writes this file from the schematic: change the wiring there, then export again.",
              *(_python_top(dev) if python else _arduino_top(dev, board)), ""]
     lines += [f"{a:<{wide}}  {mark} {about}" for a, (_, _, about) in zip(left, named)] or [f"{mark} Nothing is wired to its signal pins yet."]
     return "\n".join(lines) + "\n"

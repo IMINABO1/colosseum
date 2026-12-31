@@ -238,5 +238,5 @@ def _frame(d, s, ckt, routes, title, rev):
     d.line([(bx + 14.5, by), (bx + 14.5, by + 1.5)], c, .06)
     d.text(bx + .5, by + 3.5, "TITLE", .4, fade(c, .75))
     d.text(bx + .5, by + 2.4, title or "Untitled", 1.0, c, bold=True)
-    d.text(bx + .5, by + .75, "Atlas schematic", .55, c)
+    d.text(bx + .5, by + .75, "Colosseum schematic", .55, c)
     d.text(bx + 15, by + .75, f"REV {rev}", .55, c)

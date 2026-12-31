@@ -33,7 +33,7 @@ UNSUPPORTED = 0x106     # the error a real one gives for something the chip does
 def _library():
     lib, h, i, u, q, d = mcu._library(), C.c_void_p, C.c_int, C.c_uint32, C.c_uint64, C.c_double
     if not hasattr(lib, "esp_new"):
-        raise CommandError(f"{mcu.FILE} is from before Atlas could run ESP32 programs. Build Atlas again with build_atlas.bat.")
+        raise CommandError(f"{mcu.FILE} is from before Colosseum could run ESP32 programs. Build Colosseum again with build_atlas.bat.")
     for name, back, args in (("new", h, ()), ("free", None, (h,)), ("rom", None, (h, C.c_char_p, i)), ("flash", None, (h, C.c_char_p, i)), ("kept_flash", i, (h, C.c_char_p)), ("hook", None, (h, u, i, u, i)), ("boot", None, (h, u)), ("run", i, (h, q)), ("clock", q, (h,)), ("keep", None, (h,)), ("back", None, (h,)),
                              ("pins", None, (h, C.POINTER(C.c_int64))), ("wire", None, (h, q)), ("see", None, (h, q, q)), ("edge", None, (h, q, i, i)), ("volts", None, (h, d)), ("said", i, (h, C.POINTER(C.c_uint8), C.POINTER(q), i)), ("tell", None, (h, C.c_char_p, i)),
                              ("slave", None, (h, i, i, i, i)), ("registers", i, (h, i, i, i, C.c_char_p, i)), ("story", i, (h, C.POINTER(q), i)), ("memory", None, (h, u, i, C.c_char_p)), ("look", u, (h, i, i))):

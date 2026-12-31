@@ -56,9 +56,9 @@ def read(path: str | Path) -> Scan:
     path = Path(path).expanduser()
     kind = path.suffix.lower()
     if kind in OTHERS:
-        raise CommandError(f"Atlas can't read {kind} scans. Export it again from the scanning app as GLB, or as OBJ, PLY or STL")
+        raise CommandError(f"Colosseum can't read {kind} scans. Export it again from the scanning app as GLB, or as OBJ, PLY or STL")
     if kind not in READS:
-        raise CommandError(f"{path.name} isn't a 3D scan that Atlas knows. It reads {', '.join(READS)}")
+        raise CommandError(f"{path.name} isn't a 3D scan that Colosseum knows. It reads {', '.join(READS)}")
     if not path.is_file():
         raise CommandError(f"there is no file {path}")
     try:
@@ -133,7 +133,7 @@ def _gltf(folder: _Folder, name: str) -> Scan:
     g = json.loads(data.decode("utf-8-sig"))
     for k, what in CANT.items():
         if k in g.get("extensionsRequired", ()):
-            raise CommandError(f"{name} is packed with {what} compression, which Atlas can't open. Export it again without compression")
+            raise CommandError(f"{name} is packed with {what} compression, which Colosseum can't open. Export it again without compression")
     beside = posixpath.dirname(name)
 
     def fetch(x, own=b""):
@@ -157,7 +157,7 @@ def _gltf(folder: _Folder, name: str) -> Scan:
     def values(i, plain=False):
         a = g["accessors"][i]
         if "sparse" in a or "bufferView" not in a:
-            raise CommandError(f"{name} is stored in a way that Atlas can't open. Export it again as OBJ")
+            raise CommandError(f"{name} is stored in a way that Colosseum can't open. Export it again as OBJ")
         kind, wide, (raw, stride) = np.dtype(KINDS[a["componentType"]]), WIDE[a["type"]], view(a["bufferView"])
         start, row = a.get("byteOffset", 0), kind.itemsize * wide
         stride = stride or row

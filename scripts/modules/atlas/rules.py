@@ -261,7 +261,7 @@ def _run(r, ctx) -> list[Finding]:
     except Exception as e:
         import traceback
         traceback.print_exc()
-        return [found(f"Rule {r.id} ({r.title}) stopped with {type(e).__name__}: {e}. It checked nothing.", "This is a fault in Atlas, not in your design.", ERROR, "Rule could not run")]
+        return [found(f"Rule {r.id} ({r.title}) stopped with {type(e).__name__}: {e}. It checked nothing.", "This is a fault in Colosseum, not in your design.", ERROR, "Rule could not run")]
 
 
 def found(message: str, fix: str = "", severity: str = "", title: str = "", measured=None, limit=None, unit="", bound="", **where) -> Finding:

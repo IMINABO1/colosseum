@@ -45,7 +45,7 @@ class ATLAS_PT_training(bpy.types.Panel):
         col.operator("atlas.form", text="Check a movement in MuJoCo…", icon="VIEWZOOM").name = "atlas_second_opinion"
         col.operator("atlas.form", text="Save movements as a dataset…", icon="FILE_TICK").name = "atlas_dataset"
         if (r := _last()) is None:
-            return paragraphs(la, context, "MuJoCo is another simulator. Where it and Atlas agree, a movement is less likely to be a mistake of either.")
+            return paragraphs(la, context, "MuJoCo is another simulator. Where it and Colosseum agree, a movement is less likely to be a mistake of either.")
         box = la.box()
         paragraphs(box, context, f"MuJoCo against simulation {r['run']}, {r['called']}", "CHECKMARK")
         paragraphs(box, context, second.headline(r) + ".")

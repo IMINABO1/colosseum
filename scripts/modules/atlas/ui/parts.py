@@ -74,7 +74,7 @@ def _row_picked(self, context):
 
 class AtlasParts(bpy.types.PropertyGroup):
     query: StringProperty(name="Search", description="A name, a kind of part or what it does. Every word has to match", options={"TEXTEDIT_UPDATE"}, update=_searched)
-    only: BoolProperty(name="Only parts that simulate", description="Leave out parts Atlas has no limits or behaviour for", update=_searched)
+    only: BoolProperty(name="Only parts that simulate", description="Leave out parts Colosseum has no limits or behaviour for", update=_searched)
     group: StringProperty()
     family: StringProperty()
     kinds: CollectionProperty(type=AtlasPartKind)
@@ -242,8 +242,8 @@ class ATLAS_UL_part_rows(bpy.types.UIList):
         for t in filter(None, it.tags.split("\n")):
             tags.operator("atlas.part_tag", text=t).word = t
         source = end.row()
-        source.ui_units_x = 3
-        source.label(text=it.source)
+        source.ui_units_x = 4
+        source.label(text=browse.SHOWN.get(it.source, it.source))
 
     def draw_filter(self, context, layout):
         pass
@@ -381,7 +381,7 @@ class ATLAS_OT_add_device(bpy.types.Operator):
                 if not S.do(*made, note=f"add {name} from KiCad's library"):
                     return {"CANCELLED"}
                 spec = made[0]
-                does = (f"{name} comes from KiCad's library, which holds no limits, so Atlas can't check or simulate it until the assistant adds them from its datasheet." if not spec.get("model") else
+                does = (f"{name} comes from KiCad's library, which holds no limits, so Colosseum can't check or simulate it until the assistant adds them from its datasheet." if not spec.get("model") else
                         f"{name} simulates. Some of its values are typical ones; the Checks tab says which." if spec.get("assumed") else f"{name} simulates.")
                 S.say(" ".join([does, *([f"{support.DRAWN}. {support.known()}."] if drawn else []),
                                 *(["It has no footprint yet, so it can't go on a board."] if not spec["footprint"] else [])]))

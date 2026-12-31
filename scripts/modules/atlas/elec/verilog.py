@@ -101,7 +101,7 @@ def build(source: str, top: str = "") -> Built:
             raise CommandError("a pin that lets go of its wire ('z', or inout) isn't supported yet. Use an input, an output and an output that says when to drive it.")
         raise CommandError(f"these can't be made of gates: {', '.join(x.lstrip(chr(92)) for x in odd)}")
     if len(m["cells"]) > MOST_GATES:
-        raise CommandError(f"this chip takes {len(m['cells']):,} gates; Atlas simulates up to {MOST_GATES:,}")
+        raise CommandError(f"this chip takes {len(m['cells']):,} gates; Colosseum simulates up to {MOST_GATES:,}")
     return _read(name.lstrip("\\"), m, said, start)
 
 
@@ -115,7 +115,7 @@ def _read(top: str, m: dict, said: str, start: str) -> Built:
         ports.append((name, p["direction"], [name] if len(p["bits"]) == 1 and not first else [f"{name}{gap}{first + i}" for i in range(len(p["bits"]))]))
     pins = [x for *_, names in ports for x in names]
     if bad := {"VCC", "GND"} & set(pins):
-        raise CommandError(f"Atlas adds VCC and GND itself, so {in_words(sorted(bad))} can't be the name of a pin")
+        raise CommandError(f"Colosseum adds VCC and GND itself, so {in_words(sorted(bad))} can't be the name of a pin")
     if len(pins) > MOST_PINS:
         raise CommandError(f"{len(pins)} pins is more than the {MOST_PINS} a chip can have here")
     wire = {"0": "0", "1": "1", "x": "0", "z": "0"}

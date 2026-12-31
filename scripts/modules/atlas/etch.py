@@ -56,7 +56,7 @@ def _pdf(pages: list[Page], title: str) -> bytes:
         body = "\n".join(p.ops).encode("cp1252")
         objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {p.w * MM:.4f} {p.h * MM:.4f}] /Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * k} 0 R >>".encode())
         objs.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(body), body))
-    objs.append(f"<< /Title ({title}) /Producer (Atlas) >>".encode())
+    objs.append(f"<< /Title ({title}) /Producer (Colosseum) >>".encode())
     out, at = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"), []
     for n, o in enumerate(objs, 1):
         at.append(len(out))

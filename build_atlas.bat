@@ -1,5 +1,5 @@
 @echo off
-rem Builds Atlas. Usage: build_atlas.bat [jobs]
+rem Builds Colosseum. Usage: build_atlas.bat [jobs]
 setlocal
 set ROOT=%~dp0
 set JOBS=%1

@@ -299,7 +299,7 @@ class State:
         elif version != self.version:
             self.say("The circuit changed while it was being arranged. Press Arrange again.", True)
         elif not moves:
-            self.say("This is already as neat as Atlas can make it.")
+            self.say("This is already as neat as Colosseum can make it.")
         elif self.do(*moves, note="arrange") is not None:
             self.say("Arranged. Ctrl Z puts it back.")
 
@@ -336,7 +336,7 @@ class State:
                 self._result = (rev, self._checker.run(python_exe(), data, tell, root, watch))
             except Exception as e:
                 traceback.print_exc()
-                self._result = (rev, Report([Finding("", "Checks could not run", f"The checks of parts and movement stopped: {e}", "This is a fault in Atlas, not in your design. Any change to the design runs them again.", domain="mech")], {}, {}))
+                self._result = (rev, Report([Finding("", "Checks could not run", f"The checks of parts and movement stopped: {e}", "This is a fault in Colosseum, not in your design. Any change to the design runs them again.", domain="mech")], {}, {}))
 
         self._worker = threading.Thread(target=work, daemon=True)
         self._worker.start()

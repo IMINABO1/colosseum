@@ -28,7 +28,7 @@ def tick():
             if _failed.get(each.__qualname__) != repr(e):
                 _failed[each.__qualname__] = repr(e)
                 traceback.print_exc()
-                S.say(f"Something in Atlas went wrong ({e}). The rest keeps working, and your design is safe.", True)
+                S.say(f"Something in Colosseum went wrong ({e}). The rest keeps working, and your design is safe.", True)
     try:
         live = False
         for win in bpy.context.window_manager.windows:

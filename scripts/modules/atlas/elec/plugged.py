@@ -326,7 +326,7 @@ class _Windows(Line):
 
     def _open(self):
         if sys.platform != "win32":
-            raise CommandError("Atlas can only talk to a board from Windows so far")
+            raise CommandError("Colosseum can only talk to a board from Windows so far")
         self.k = k = C.WinDLL("kernel32", use_last_error=True)
         k.CreateFileW.restype, k.CreateFileW.argtypes = C.c_void_p, (C.c_wchar_p, C.c_uint32, C.c_uint32, C.c_void_p, C.c_uint32, C.c_uint32, C.c_void_p)
         for name in ("ReadFile", "WriteFile"):
@@ -463,7 +463,7 @@ def meant(board: dict, title: str, plug: Plug):
 def fits(fqbn: str | None, plug: Plug):
     """Refuse a board that this compiled program isn't for."""
     if not fqbn:
-        raise CommandError(f"Atlas can put programs on {ABLE} so far")
+        raise CommandError(f"Colosseum can put programs on {ABLE} so far")
     base = ":".join(fqbn.split(":")[:3])
     if plug.fqbn and base not in (plug.fqbn, *plug.also) and not _alike(fqbn, plug.fqbn):
         raise CommandError(f"the program is for {way(fqbn).name}, and {plug.called} isn't one")

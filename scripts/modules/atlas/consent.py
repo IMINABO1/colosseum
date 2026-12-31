@@ -63,7 +63,7 @@ class _Waiting:
 def ask(ref: str, title: str, design: str, files: dict[str, str], without=False) -> str:
     """Ask the person, and wait. Returns YES, or WITHOUT if they can choose that. Refuses if they say no, or if nobody is there."""
     if "bpy" in sys.modules and threading.current_thread() is threading.main_thread() and not sys.modules["bpy"].app.background:
-        raise NotAllowed(f"the program of {ref} hasn't been allowed to run on this computer yet. Press Simulate, and Atlas asks you")
+        raise NotAllowed(f"the program of {ref} hasn't been allowed to run on this computer yet. Press Simulate, and Colosseum asks you")
     import psutil
     from .elec.spice import RUNNING
     at, me, answer = time.time_ns(), _Waiting(), {}
@@ -84,7 +84,7 @@ def ask(ref: str, title: str, design: str, files: dict[str, str], without=False)
             if me.stopped:
                 raise NotAllowed("Stopped. The last result is still here.")
             if not answer and time.time() - began > SEEN:
-                raise NotAllowed(f"the program of {ref} runs on this computer itself when it is simulated, so the person has to look at it and allow it first, once for each version of it. Open Atlas and simulate again: it asks there. Nobody else can allow it")
+                raise NotAllowed(f"the program of {ref} runs on this computer itself when it is simulated, so the person has to look at it and allow it first, once for each version of it. Open Colosseum and simulate again: it asks there. Nobody else can allow it")
             if time.time() - began > WAIT:
                 raise NotAllowed(f"nobody has answered whether the program of {ref} may run on this computer. Simulate again when they are there")
             time.sleep(.1)

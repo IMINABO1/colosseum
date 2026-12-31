@@ -177,7 +177,7 @@ class Claude(Provider):
                                 "options": [{"id": "allow", "name": "Allow"}, {"id": "deny", "name": "Deny"}]})
             if answer == "allow":
                 return PermissionResultAllow(updated_input=tool_input)
-            return PermissionResultDeny(message="The user declined this action in Atlas.")
+            return PermissionResultDeny(message="The user declined this action in Colosseum.")
 
         async def stay(call, _id, _context):
             """Asked before every tool, also those that need no permission."""
@@ -388,7 +388,7 @@ class Codex(Provider):
         env = {**os.environ, "CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "atlas"}
         self.rpc = JsonRpc([exe, "app-server", "-c", "thread_unload_delay_secs=0"], False, self._notify, self._request, env)
         await self.rpc.start(self.root)
-        await self.rpc.call("initialize", {"clientInfo": {"name": "atlas", "title": "Atlas", "version": "0.1"},
+        await self.rpc.call("initialize", {"clientInfo": {"name": "atlas", "title": "Colosseum", "version": "0.1"},
                                            "capabilities": {"experimentalApi": True}})
         await self.rpc.notify("initialized")
 
@@ -466,7 +466,7 @@ class Codex(Provider):
             if method in ("execCommandApproval", "applyPatchApproval"):
                 return {"decision": {"accept": "approved", "acceptForSession": "approved_for_session"}.get(answer, "denied")}
             return {"decision": answer}
-        raise RuntimeError(f"Atlas does not handle {method}")
+        raise RuntimeError(f"Colosseum does not handle {method}")
 
     async def run(self, prompt, opts, thread, emit, ask):
         await self._ensure()
@@ -620,7 +620,7 @@ class Antigravity(Provider):
             if answer in {o["optionId"] for o in opts}:
                 return {"outcome": {"outcome": "selected", "optionId": answer}}
             return {"outcome": {"outcome": "cancelled"}}
-        raise RuntimeError(f"Atlas does not handle {method}")
+        raise RuntimeError(f"Colosseum does not handle {method}")
 
     async def run(self, prompt, opts, thread, emit, ask):
         await self._ensure()

@@ -24,11 +24,11 @@ BEGIN
     BEGIN
       VALUE "FileVersion", BLEN_VER_RC_STR
       VALUE "ProductVersion", BLEN_VER_RC_STR
-      VALUE "CompanyName", "Atlas"
-      VALUE "FileDescription", "Atlas"
+      VALUE "CompanyName", "Colosseum"
+      VALUE "FileDescription", "Colosseum"
       VALUE "LegalCopyright", "GPLv3 (Blender Foundation)"
       VALUE "OriginalFilename", "blender.exe"
-      VALUE "ProductName", "Atlas (based on Blender)"
+      VALUE "ProductName", "Colosseum (based on Blender)"
     END
   END
   BLOCK "VarFileInfo"

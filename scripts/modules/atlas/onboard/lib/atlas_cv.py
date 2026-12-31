@@ -1,4 +1,4 @@
-"""The camera, as OpenCV gives it: VideoCapture, whether the rest of cv2 is the real one or Atlas's few functions."""
+"""The camera, as OpenCV gives it: VideoCapture, whether the rest of cv2 is the real one or Colosseum's few functions."""
 import re
 
 import atlas_sim as sim

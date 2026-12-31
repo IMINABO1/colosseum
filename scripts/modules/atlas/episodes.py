@@ -92,7 +92,7 @@ def movement(root, read: runs.Reader, tell) -> runs.Reader:
         raise CommandError(f"run {read.facts['run']} is {runs.called(read.facts)}, not a movement")
     if "events" in read.more:
         return read
-    data, ask, so = read.more["data"], {k: v for k, v in read.facts["ask"].items() if v is not None}, f"Run {read.facts['run']} is from an older version of Atlas, so it is simulated again"
+    data, ask, so = read.more["data"], {k: v for k, v in read.facts["ask"].items() if v is not None}, f"Run {read.facts['run']} is from an older version of Colosseum, so it is simulated again"
     tell(so)
     result = simulate(data, Design.from_data(data).params, tell=lambda text: tell(f"{so}: {text}"), **{"show": read.facts.get("show"), **ask})
     return runs.reader(root, keep(root, data, result, ask))
@@ -154,7 +154,7 @@ def save(root, design, name: str = "", runs_: list[int] = (), tries: int = 0, ta
     label = re.sub(r"[^A-Za-z0-9_-]+", "_", name or f"{design.data['name']}_moves").strip("_") or "moves"
     folder = Path(root) / "export" / f"dataset_{label}"
     if folder.exists() and any(folder.iterdir()) and not (folder / "meta" / MARK).exists():
-        raise CommandError(f"{folder} is there already and isn't a dataset of Atlas. Give another name")
+        raise CommandError(f"{folder} is there already and isn't a dataset of Colosseum. Give another name")
     got, skipped, about, set_ = [], [], [], None
     for n, read, extra in _sources(root, runs_, tries, skipped, tell or (lambda text: None)):
         e = episode(read, fps)
@@ -234,7 +234,7 @@ def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int
     text = lambda name, value: (folder / "meta" / name).write_text(json.dumps(value, indent=1), encoding="utf-8")
     text("info.json", info)
     text("stats.json", {k: _stats(v) for k, (_, v) in columns.items()})
-    text(MARK, {"about": "Simulated by Atlas, not measured on a real robot.", "units": "pos in rad or m, vel in rad/s or m/s, x y z in m, quaternions w x y z. " + "; ".join(f"{k} in {u}" for k, u in got[0]["units"].items()),
+    text(MARK, {"about": "Simulated by Colosseum, not measured on a real robot.", "units": "pos in rad or m, vel in rad/s or m/s, x y z in m, quaternions w x y z. " + "; ".join(f"{k} in {u}" for k, u in got[0]["units"].items()),
                 "places": "In the scanned room's axes. A part's x y z is its origin's, and a thing's is the middle of its weight. A thing's quaternion is how it has turned since the scan." if data.get("room") else "In the design's axes.", "guesses": _guesses(data), "episodes": about})
     return info
 

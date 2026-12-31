@@ -190,6 +190,7 @@ def test_a_release_holds_the_version_its_files_and_its_evidence():
         assert to == d.root / "releases" / "A" and a["design"]["version"] == number and not release.verify(to)
         assert {"making/board-F_Cu.gtl", "making/board.drl", "making/parts.csv", "design/design.atlas.json", "release.md"} <= set(a["files"]), sorted(a["files"])
         assert a["tools"]["Atlas"]["sha256"] == toolchain.source() and a["parts"]["R1"]["part"]
+        assert f"| Colosseum | {toolchain.source()[:12]} |" in (to / "release.md").read_text(encoding="utf-8")
         assert d.version(number).name == "Release A"
         assert json.loads((to / "design" / "design.atlas.json").read_text(encoding="utf-8"))["pcb"] == d.data["pcb"]
         d.apply({"do": "clear_tracks"})

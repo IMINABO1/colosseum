@@ -43,7 +43,7 @@ def part_of(text: str) -> dict:
         if m[4] not in ECP5:
             raise CommandError(f"{m[4]} isn't a package of the ECP5; it has {in_words(sorted(ECP5))}")
         return {"family": "ecp5", "args": [f"--{ {None: '', 'M': 'um-', 'M5G': 'um5g-'}[m[1]]}{m[2]}k", "--package", ECP5[m[4]], "--speed", m[3]], "cells": ""}
-    raise CommandError(f"{text!r} isn't a part Atlas can build for. Give the full name of a Lattice iCE40 or ECP5, such as iCE40HX1K-TQ144, iCE40UP5K-SG48 or LFE5U-25F-6BG256C")
+    raise CommandError(f"{text!r} isn't a part Colosseum can build for. Give the full name of a Lattice iCE40 or ECP5, such as iCE40HX1K-TQ144, iCE40UP5K-SG48 or LFE5U-25F-6BG256C")
 
 
 def bits(ports) -> dict[str, str]:

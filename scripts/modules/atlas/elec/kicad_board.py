@@ -57,7 +57,7 @@ def tool() -> outside.Tool:
 
 def _new_enough(t: outside.Tool) -> outside.Tool:
     if int((re.match(r"\d+", t.version) or ["0"])[0]) < 9:
-        raise CommandError(f"KiCad {t.version or 'of an unknown version'} is too old; Atlas needs 9 or later")
+        raise CommandError(f"KiCad {t.version or 'of an unknown version'} is too old; Colosseum needs 9 or later")
     return t
 
 
@@ -219,7 +219,7 @@ def project(design) -> tuple[Path, str]:
         return design.root / own["file"], "The layout is in KiCad's own file already, so nothing was written."
     n, said = 1, ""
     while _touched(folder := design.root / "kicad" / f"board{f'-{n}' * (n > 1)}"):
-        n, said = n + 1, f"The one in {folder.name} was changed since Atlas wrote it, so it was left alone. "
+        n, said = n + 1, f"The one in {folder.name} was changed since Colosseum wrote it, so it was left alone. "
     folder.mkdir(parents=True, exist_ok=True)
     files, _ = write(design, folder)
     (folder / WRITTEN).write_text(json.dumps({f.name: outside.digest(f.read_bytes()) for f in files}), encoding="utf-8")
@@ -273,7 +273,7 @@ def check(design) -> dict:
             job.find(f"{v.get('description', v.get('type', 'a problem'))}: {who}.", "note" if v.get("excluded") else v.get("severity", "error"), type=v.get("type"), point=place(items[0]["pos"]) if items and items[0].get("pos") else None, **where)
         job.measure(errors=sum(f["severity"] == "error" for f in job.record["findings"]), warnings=sum(f["severity"] == "warning" for f in job.record["findings"]), unconnected=len(got["unconnected_items"]))
         if not own:
-            job.note(f"KiCad wasn't asked about: {', '.join(x.replace('_', ' ') for x in NOT_ASKED)}. The parts come without a schematic, so it didn't compare the two; Atlas's own rules do.")
+            job.note(f"KiCad wasn't asked about: {', '.join(x.replace('_', ' ') for x in NOT_ASKED)}. The parts come without a schematic, so it didn't compare the two; Colosseum's own rules do.")
         return job.end()
 
 
@@ -329,7 +329,7 @@ def _parity(data: dict, root) -> list[str]:
     pads = {ref: {p.num for p in b.parts[ref].pads if p.shape != "hole"} for ref in b.parts}
     here = {_ref(f) for f in kids(root, "footprint")}
     if lost := [r for r in b.parts if r not in here]:
-        out.append(f"{in_words(lost)} {'is' if len(lost) == 1 else 'are'} on the board in Atlas and not in KiCad's.")
+        out.append(f"{in_words(lost)} {'is' if len(lost) == 1 else 'are'} on the board in Colosseum and not in KiCad's.")
     if extra := sorted(r for r in here if r and r not in ckt.symbols and any(theirs.get(r, {}).values())):
         out.append(f"{in_words(extra)} {'is' if len(extra) == 1 else 'are'} in KiCad's board and not in the circuit.")
     mine, other = defaultdict(set), defaultdict(set)
@@ -371,7 +371,7 @@ def _what_is_lost(b: Board, root) -> list[str]:
         size = max((_area([tuple(float(v) for v in xy[1:3]) for xy in kids(kid(p, "pts") or [], "xy")]) for p in kids(z, "polygon")), default=0)
         on = [n for n in b.layers if copper(n, b.layers) in ((kid(z, "layer") or kid(z, "layers") or [])[1:])]
         if size < .9 * whole or len(on) != 1 or on[0] not in pours:
-            out.append("a copper area that doesn't fill a whole layer, or on a layer that has none in Atlas")
+            out.append("a copper area that doesn't fill a whole layer, or on a layer that has none in Colosseum")
             break
     if n := sum(str(s[0]).startswith("gr_") and (kid(s, "layer") or ["", ""])[1].endswith(".Cu") for s in root if isinstance(s, list) and s):
         out.append(f"{n} drawing{'s' * (n != 1)} in copper")
@@ -385,7 +385,7 @@ def _area(pts) -> float:
 @command
 def layout_from_kicad(d: Design, file: str, keep_in_kicad: bool = False):
     """Take over the layout of a .kicad_pcb that began as this board (atlas_kicad writes it): where the parts are, the tracks and the vias. Nothing is taken over if anything would be lost or joined in another way than the circuit.
-    keep_in_kicad: for a layout that Atlas can't hold, such as one with more layers or buried vias. The design keeps KiCad's file, its factory files come from KiCad, and the board in Atlas is only a sketch of it. detach_kicad ends that."""
+    keep_in_kicad: for a layout that Colosseum can't hold, such as one with more layers or buried vias. The design keeps KiCad's file, its factory files come from KiCad, and the board in Colosseum is only a sketch of it. detach_kicad ends that."""
     path = Path(file)
     if path.suffix != ".kicad_pcb" or not path.is_file():
         raise CommandError(f"{file} isn't a KiCad board (.kicad_pcb)")
@@ -412,7 +412,7 @@ def layout_from_kicad(d: Design, file: str, keep_in_kicad: bool = False):
         d.data["pcb"]["kicad"] = {"file": f"kicad/{sha[:12]}/board.kicad_pcb", "sha256": outside.digest(rest), "layers": sum(isinstance(x, list) and x[1].endswith(".Cu") for x in kid(root, "layers")[1:])}
         return f"The layout stays in KiCad's file, {d.data['pcb']['kicad']['layers']} copper layers."
     if lost := _what_is_lost(b, root):
-        raise CommandError(f"Atlas can't hold this layout without losing something: {'; '.join(lost)}. Nothing was taken over. With keep_in_kicad=true the design keeps KiCad's file as the real layout")
+        raise CommandError(f"Colosseum can't hold this layout without losing something: {'; '.join(lost)}. Nothing was taken over. With keep_in_kicad=true the design keeps KiCad's file as the real layout")
     _take_over(d, b, root)
 
 
@@ -421,10 +421,10 @@ def _take_over(d: Design, b: Board, root):
     edges = [s for s in root if isinstance(s, list) and str(s[0]).startswith("gr_") and (kid(s, "layer") or ["", ""])[1] == "Edge.Cuts"]
     pts = [nums(s, k)[:2] for s in edges for k in ("start", "end") if kid(s, k)]
     if any(s[0] != "gr_line" for s in edges) or not pts:
-        raise CommandError("the board's edge was redrawn in KiCad; set it in Atlas first")
+        raise CommandError("the board's edge was redrawn in KiCad; set it in Colosseum first")
     want = {tuple(round(v, 2) for v in Writer(b).at(*p)) for p in b.outline}
     if {tuple(round(v, 2) for v in p) for p in pts} != want:
-        raise CommandError("the board's edge or its place on the sheet changed in KiCad; set the outline in Atlas and write the KiCad project again")
+        raise CommandError("the board's edge or its place on the sheet changed in KiCad; set the outline in Colosseum and write the KiCad project again")
     x0, y1 = b.bounds[0], b.bounds[3]
     back = lambda p: [round(p[0] - AT + x0, 4) + 0, round(y1 + AT - p[1], 4) + 0]
     names = {n[-1]: n[-1] for n in kids(root, "net")} | {n: n for f in _nets_of(root).values() for n in f.values()}
@@ -506,7 +506,7 @@ def _chain(parts: list[dict]) -> dict | None:
 
 @command
 def detach_kicad(d: Design):
-    """The board in Atlas is the real layout again, and no longer the KiCad file."""
+    """The board in Colosseum is the real layout again, and no longer the KiCad file."""
     if not d.data["pcb"].pop("kicad", None):
         raise CommandError("this design has no KiCad layout")
 
@@ -583,4 +583,4 @@ def in_kicad(ctx):
     elif now != outside.PASS:
         yield found(f"The real layout is KiCad's file, and KiCad's check of it is {now}. {why}", "Run KiCad's check.", title="KiCad's check is missing", kind=now, items=["layout"])
     unseen = ["whether its tracks and vias carry their current", *["the impedance of its fast tracks"] * bool(ctx.data["pcb"].get("fast")), *["the crosstalk between its tracks"] * bool(ctx.data["pcb"].get("fast") or ctx.data["pcb"].get("crosstalk")), *["what its supplies lose"] * bool(ctx.data["pcb"].get("supplies"))]
-    yield found(f"KiCad doesn't check {in_words(unseen)}, and Atlas can't see this layout.", "Work that out for KiCad's layout by hand, or give Atlas a layout that it can hold.", severity=WARNING, title="Not checked in KiCad's layout", kind="unseen", items=["layout"])
+    yield found(f"KiCad doesn't check {in_words(unseen)}, and Colosseum can't see this layout.", "Work that out for KiCad's layout by hand, or give Colosseum a layout that it can hold.", severity=WARNING, title="Not checked in KiCad's layout", kind="unseen", items=["layout"])

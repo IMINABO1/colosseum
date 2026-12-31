@@ -60,7 +60,7 @@ def gerber(design, folder: Path) -> list[Path]:
 
     def write(name, func, body):
         funcs[f"board{name}"] = func
-        head = ["G04 Atlas*", f"%TF.FileFunction,{func}*%", "%FSLAX46Y46*%", "%MOMM*%", "%LPD*%"]
+        head = ["G04 Colosseum*", f"%TF.FileFunction,{func}*%", "%FSLAX46Y46*%", "%MOMM*%", "%LPD*%"]
         p = folder / f"board{name}"
         p.write_text("\n".join([*head, *body, "M02*"]) + "\n", encoding="ascii")
         out.append(p)
@@ -144,7 +144,7 @@ def _job(b, name: str, funcs: dict[str, str]) -> dict:
         layers.append({"Type": "Copper", "Thickness": t, "Name": cu[k]})
         if k < len(stack["gaps"]):
             layers.append({"Type": "Dielectric", "Thickness": stack["gaps"][k], "Material": "FR4", "Name": f"{cu[k]}/{cu[k + 1]}"})
-    return {"Header": {"GenerationSoftware": {"Vendor": "Atlas", "Application": "Atlas", "Version": "1"}},
+    return {"Header": {"GenerationSoftware": {"Vendor": "Colosseum", "Application": "Colosseum", "Version": "1"}},
             "GeneralSpecs": {"ProjectId": {"Name": name, "GUID": str(uuid.uuid5(uuid.NAMESPACE_URL, name)), "Revision": "1"}, "Size": {"X": round(x1 - x0, 3), "Y": round(y1 - y0, 3)},
                              "LayerNumber": len(b.layers), "BoardThickness": round(b.pcb.get("thickness", 1.6), 3)},
             "DesignRules": [{"Layers": w, "PadToPad": b.rules["clearance"], "PadToTrack": b.rules["clearance"], "TrackToTrack": b.rules["clearance"], "MinLineWidth": b.rules["min_track"]} for w in ("Outer", "Inner")],

@@ -1,6 +1,6 @@
-"""This runs on the real Raspberry Pi or Jetson, with nothing but its own Python (3.8 or later). Atlas sends it there over SSH each time it connects.
+"""This runs on the real Raspberry Pi or Jetson, with nothing but its own Python (3.8 or later). Colosseum sends it there over SSH each time it connects.
 
-As a visitor it answers Atlas for as long as the connection lasts. As a keeper it stays there with the design's program, so that the program goes on when the connection ends: it holds the last of what the program printed, passes on what is typed, and ends it when asked."""
+As a visitor it answers Colosseum for as long as the connection lasts. As a keeper it stays there with the design's program, so that the program goes on when the connection ends: it holds the last of what the program printed, passes on what is typed, and ends it when asked."""
 import codecs
 import collections
 import hashlib

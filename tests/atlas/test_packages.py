@@ -255,7 +255,7 @@ def test_a_board_that_is_its_own_usb_device_is_followed_to_its_new_port():
             assert second.resets == n
             bench.stop(s.root)
             bench.start(s.root, {"ref": "A1", "tests": ["any"], "port": first.address})
-            until(lambda: "Atlas can't restart an Arduino Leonardo" in bench.now(s.root).get("said", ""))
+            until(lambda: "Colosseum can't restart an Arduino Leonardo" in bench.now(s.root).get("said", ""))
         finally:
             for k in ("REAL_CLI", "MOVED_TO", "ATLAS_ARDUINO_CLI"):
                 os.environ.pop(k)

@@ -108,7 +108,7 @@ def width_on(board, ohms: float, layer: str = "top", gap: float | None = None) -
         raise CommandError(f"no other layer of this board is filled, so a track on {layer} has no fixed impedance. Fill the next layer with ground (set_board pours)")
     outer = k in (0, len(board.layers) - 1)
     if not outer and len(near) == 1:
-        raise CommandError(f"{layer} has a filled layer on one side only, and Atlas works out inner tracks between two of them. Fill the other side too, or use an outer layer")
+        raise CommandError(f"{layer} has a filled layer on one side only, and Colosseum works out inner tracks between two of them. Fill the other side too, or use an outer layer")
     er = board.pcb.get("laminate", {}).get("er", ER)
     at = (s["copper"][k], near[0], None if outer else near[1], er, gap)
     w = width_of(ohms, *at)

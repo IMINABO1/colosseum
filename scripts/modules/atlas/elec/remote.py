@@ -156,11 +156,11 @@ def _why(said: str, host: str) -> str:
     if "identification has changed" in low or "host key verification failed" in low or "host key is known" in low:
         return f"{host} doesn't have the key that it had when you connected it, so it may be another board. If you set it up anew, forget it here and connect it again"
     if "permission denied" in low:
-        return f"{host} doesn't let Atlas in any more. Connect it again"
+        return f"{host} doesn't let Colosseum in any more. Connect it again"
     if "unprotected private key" in low or "bad permissions" in low:
         return f"other people on this computer can read the key {_ssh_folder() / KEY}, so SSH refuses it. Delete it and connect the board again"
     if "python3" in low and "not found" in low:
-        return f"{host} has no Python, which Atlas needs there. Install it on the board: sudo apt install python3"
+        return f"{host} has no Python, which Colosseum needs there. Install it on the board: sudo apt install python3"
     if any(w in low for w in ("resolve", "refused", "timed out", "unreachable", "no route")):
         return there(host) or f"{host} doesn't answer. Try again"
     return f"{host} can't be used: {' '.join(said.split())[-300:] or 'the connection ended at once'}"
@@ -205,12 +205,12 @@ def connect(user: str, host: str, port: int = 22, tell=lambda text: None) -> Plu
 
 def _window(user: str, host: str, port: str, public: str) -> int:
     """What the window for the password does."""
-    print(f"\n  This connects Atlas to your board {host}.\n\n  Type the password of {user} on that board and press Enter. Nothing shows while you type.\n  Atlas doesn't see it. The board then remembers this computer, so it is asked for only once.\n")
+    print(f"\n  This connects Colosseum to your board {host}.\n\n  Type the password of {user} on that board and press Enter. Nothing shows while you type.\n  Colosseum doesn't see it. The board then remembers this computer, so it is asked for only once.\n")
     line = f"restrict {public} atlas"
     add = f"umask 077; mkdir -p ~/.ssh && {{ grep -qsF '{public}' ~/.ssh/authorized_keys || printf '\\n%s\\n' '{line}' >> ~/.ssh/authorized_keys; }}"
     code = subprocess.run(_call(user, host, int(port), add, typed=True)).returncode
     if code:
-        print(f"\n  That didn't work, so {host} isn't connected. Check the user name and the password, then connect it again from Atlas.")
+        print(f"\n  That didn't work, so {host} isn't connected. Check the user name and the password, then connect it again from Colosseum.")
         try:
             input("  Press Enter to close this window. ")
         except EOFError:
@@ -330,7 +330,7 @@ class _Remote(Line):
             if "began" in m:
                 self.began = m["began"] + self.ahead
             if not m["runs"]:
-                self.notes.append((_ended(m), m["ended"] + self.ahead) if "ended" in m else ("No program from Atlas is running on it", time.perf_counter()))
+                self.notes.append((_ended(m), m["ended"] + self.ahead) if "ended" in m else ("No program from Colosseum is running on it", time.perf_counter()))
         return b""
 
     def _read(self, wait=0.0) -> bytes:
@@ -357,7 +357,7 @@ class _Remote(Line):
     def end(self) -> str:
         """End the program. Returns what there is to say about that."""
         how = self.ask("stop")["how"]
-        return KILLED if how == "SIGKILL" else "" if how else "No program from Atlas was running on it"
+        return KILLED if how == "SIGKILL" else "" if how else "No program from Colosseum was running on it"
 
     def speed(self, baud: int):
         pass
@@ -405,7 +405,7 @@ def fits(title: str, plug: Plug) -> str:
     if jetson != ("Jetson" in plug.title) or not jetson and "Raspberry Pi" not in plug.title:
         raise CommandError(f"the program is for a {title}, and the board at {plug.port.removeprefix('ssh:')} is a {plug.title}")
     known = re.match(r"Raspberry Pi \w+|.*?Jetson Orin Nano", title)
-    return "" if known is None or known[0].replace("NVIDIA ", "") in plug.title else f"This is a {plug.title}, and the design has a {title}. The pins have the same names, but Atlas checked the limits of the other one"
+    return "" if known is None or known[0].replace("NVIDIA ", "") in plug.title else f"This is a {plug.title}, and the design has a {title}. The pins have the same names, but Colosseum checked the limits of the other one"
 
 
 def put(b: programs.Build, title: str, mark: str, plug: Plug) -> list[str]:

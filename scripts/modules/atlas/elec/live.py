@@ -593,7 +593,7 @@ class EspBoard(Board):
                 pipe.set(f"{name}=", analog[bit] / 255 if bit in analog else -1.0)
 
     def tells(self) -> list[str]:
-        out = [f"The program of {self.ref} uses {what}, which Atlas can't simulate. {LACKS.get(what, 'That part of it did nothing here.')}" for what in self.lacks]
+        out = [f"The program of {self.ref} uses {what}, which Colosseum can't simulate. {LACKS.get(what, 'That part of it did nothing here.')}" for what in self.lacks]
         out += [f"{self.ref} didn't run its program at {fmt(t, 's')}: {why}." for t, why in self.waits[:3]]
         if self.starts and not (self.begun or self.waits or self.crashes):
             out.append(f"This was over before the program of {self.ref} began. An ESP32 takes 0.1 to 0.4 s to start, so simulate for longer.")

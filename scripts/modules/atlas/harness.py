@@ -339,7 +339,7 @@ class Harness:
         same = next((c for c in comps.values() if c.id.lower() == ref.lower() and c.built), None)
         if same and (con := _named_like(same, name)):
             return _spot(same.id, con)
-        return f"Atlas doesn't know where {pin} is in the model. {tell}."
+        return f"Colosseum doesn't know where {pin} is in the model. {tell}."
 
     def _pad(self, pin):
         ref = pin.partition(".")[0]

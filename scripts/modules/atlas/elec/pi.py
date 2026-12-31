@@ -129,10 +129,10 @@ def python_for(ref: str, files: dict) -> str:
     """A Python that has everything a program needs. Says what is missing if there is none, and installs nothing."""
     for m in imports(files)[0]:
         if what := uncovered(m):
-            raise CommandError(f"the program of {ref} uses {m}, for {what}. Atlas has no stand-in for that, so it can't be simulated. gpiozero, lgpio, RPi.GPIO, Jetson.GPIO, smbus2, spidev, pyserial, picamera2 and OpenCV can")
+            raise CommandError(f"the program of {ref} uses {m}, for {what}. Colosseum has no stand-in for that, so it can't be simulated. gpiozero, lgpio, RPi.GPIO, Jetson.GPIO, smbus2, spidev, pyserial, picamera2 and OpenCV can")
     need, have = tuple(packages(files)), pythons()
     if not have:
-        raise CommandError("there is no Python on this computer that Atlas can use for the programs of a Raspberry Pi or Jetson")
+        raise CommandError("there is no Python on this computer that Colosseum can use for the programs of a Raspberry Pi or Jetson")
     lacks = {}
     for exe in have:
         if (gone := _lacks(exe, need)) is not None:
@@ -144,7 +144,7 @@ def python_for(ref: str, files: dict) -> str:
     own = [exe for exe in lacks if exe != sys.executable and "blender" not in exe.lower() and f"{os.sep}5." not in exe]
     best = min(own or lacks, key=lambda exe: len(lacks[exe]))
     gone = lacks[best]
-    raise CommandError(f"the program of {ref} needs {in_words(gone)}, which {'is' if len(gone) == 1 else 'are'} not on this computer. Atlas installs nothing by itself. If you want {'it' if len(gone) == 1 else 'them'}, run: \"{best}\" -m pip install {' '.join(PIP.get(m, m) for m in gone)}")
+    raise CommandError(f"the program of {ref} needs {in_words(gone)}, which {'is' if len(gone) == 1 else 'are'} not on this computer. Colosseum installs nothing by itself. If you want {'it' if len(gone) == 1 else 'them'}, run: \"{best}\" -m pip install {' '.join(PIP.get(m, m) for m in gone)}")
 
 
 # ---- the process
@@ -542,7 +542,7 @@ class PiBoard(Board):
         ref = self.ref
         out = [f"The program of {ref} got stuck at {fmt(t, 's')}{f', near {spot}' if spot else ''}: it went on for {fmt(float(os.environ.get('ATLAS_PROGRAM_PATIENCE') or PATIENCE), 's')} of real time without using a pin, the clock or the camera. It was ended there, and its pins stayed as they were." for t, spot in self.stuck]
         out += [f"The program of {ref} was cut off at {fmt(t, 's')}, because {why}. A real one takes about half a minute to start again." for t, why in self.cut]
-        out += [f"The program of {ref} uses {what}, which Atlas can't simulate." + f" {why}." * bool(why) for what, why in self.lacking.items()]
+        out += [f"The program of {ref} uses {what}, which Colosseum can't simulate." + f" {why}." * bool(why) for what, why in self.lacking.items()]
         out += [f"{other} started again at {fmt(t, 's')}, because {ref} opened its USB port. A real one does that too, and doesn't listen for {fmt(1.0, 's')} after it." for t, other in self.reopened[:3]]
         out += [r + "." * (not r.endswith(".")) for r in self.remarks]
         if self.kept_said > MOST_SAID:

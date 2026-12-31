@@ -66,7 +66,7 @@ class ATLAS_OT_board_lists(bpy.types.Operator):
 
 
 class ATLAS_OT_board_link(bpy.types.Operator):
-    """Add a brand that Atlas doesn't know, by the package link that it gives for the Arduino IDE, and fetch its list of boards"""
+    """Add a brand that Colosseum doesn't know, by the package link that it gives for the Arduino IDE, and fetch its list of boards"""
     bl_idname, bl_label, bl_options = "atlas.board_link", "Add a brand by its link", {"INTERNAL"}
     name: StringProperty(name="Brand", options={"SKIP_SAVE"})
     url: StringProperty(name="Link", description="Begins with https:// and ends with package_…_index.json", options={"SKIP_SAVE"})
@@ -142,7 +142,7 @@ class ATLAS_OT_board_file(bpy.types.Operator):
             return {"CANCELLED"}
         f = packages.own_file()
         packages.own()
-        S.say(" ".join([f"Your boards are in {f}. Atlas reads it again whenever you save it.", *(f"{p}." for p in packages.PROBLEMS)]), bool(packages.PROBLEMS))
+        S.say(" ".join([f"Your boards are in {f}. Colosseum reads it again whenever you save it.", *(f"{p}." for p in packages.PROBLEMS)]), bool(packages.PROBLEMS))
         # Windows may have no program for this kind of file, but it always has this one.
         return bpy.ops.wm.path_open(filepath=str(f)) if os.name != "nt" else _notepad(f)
 

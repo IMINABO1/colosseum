@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Atlas: mechanical CAD, schematics, wiring and circuit boards on one design file."""
+"""Colosseum: mechanical CAD, schematics, wiring and circuit boards on one design file."""
 import bpy
 from bpy.app.handlers import persistent
 

@@ -99,5 +99,5 @@
   }
  ],
  "tried": [{"in_x": 200, "in_y": 120, "in_z": 60, "lid_t": 5}],
- "source": [{"for": "thread length and wall", "where": "Atlas rules M06 and M07"}]
+ "source": [{"for": "thread length and wall", "where": "Colosseum rules M06 and M07"}]
 }

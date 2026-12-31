@@ -77,7 +77,7 @@ def test_wires_power_and_labels_join_what_kicad_joins():
     s = data["circuit"]["symbols"]
     assert (s["R1"]["type"], s["R1"]["props"]["ohms"]) == ("R", 4700) and s["D1"]["type"] == "LED"
     assert s["C1"]["props"]["farads"] == 1e-7 and s["C1"]["props"]["volts_max"] == 16
-    assert any("Atlas assumed" in n for n in notes)
+    assert any("Colosseum assumed" in n for n in notes)
 
 
 def test_a_wire_crossing_another_joins_only_at_a_dot():

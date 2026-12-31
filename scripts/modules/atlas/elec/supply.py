@@ -72,7 +72,7 @@ def set_supply(d: Design, net: str, drop: float | None = None, source: str | Non
     if caps is not None:
         for ref, own in caps.items():
             if ref not in ckt.symbols or ckt.symbols[ref]["type"] not in ("C", "CP") and "farads" not in own:
-                raise CommandError(f"{ref} isn't a capacitor Atlas knows the value of; give its farads too")
+                raise CommandError(f"{ref} isn't a capacitor Colosseum knows the value of; give its farads too")
             if odd := set(own) - {"esr", "esl", "farads"}:
                 raise CommandError(f"a capacitor has esr, esl and farads, not {in_words(sorted(odd))}")
         new["caps"] = {**new.get("caps", {}), **{r: {k: real(v, f"{k} of {r}", least=0) for k, v in own.items()} for r, own in caps.items()}}

@@ -36,7 +36,7 @@ CALLED = {"esp32:esp32": "Espressif ESP32", "arduino": "Arduino", "adafruit": "A
           "teensy": "Teensy", "STMicroelectronics": "STM32", "MiniCore": "Bare ATmega chips", "ATTinyCore": "Bare ATtiny chips", "WCH": "WCH CH32", "atmel-avr-xminis": "Microchip", "SiliconLabs": "Silicon Labs", "renesas": "Renesas", "industruino": "Industruino", "ozobot": "Ozobot"}
 BRANDS = ("Adafruit", "SparkFun", "Seeed", "XIAO", "M5Stack", "M5", "LilyGo", "TTGO", "WEMOS", "LOLIN", "DFRobot", "FireBeetle", "Waveshare", "Heltec", "Olimex", "OLIMEX", "u-blox", "Unexpected Maker", "Arduino")
 TEMPLATE = {
-    "about": "Your own boards, and lists of boards that Atlas doesn't know. Each board needs a name and what it is compiled as, which is a board of an installed package. volts and pins are only needed where they differ from that board.",
+    "about": "Your own boards, and lists of boards that Colosseum doesn't know. Each board needs a name and what it is compiled as, which is a board of an installed package. volts and pins are only needed where they differ from that board.",
     "links": {}, "boards": [],
     "example": {"links": {"My brand": "https://example.com/package_mybrand_index.json"},
                 "boards": [{"name": "My robot board", "as": "esp32:esp32:esp32s3", "volts": 3.3, "pins": {"MOTOR_LEFT": 4, "MOTOR_RIGHT": 5, "SDA": 8, "SCL": 9}}]}}
@@ -463,7 +463,7 @@ def part(kind: Kind, circuit: dict) -> tuple[dict | None, str, list[str]]:
     if mine and mine["pins"]:
         signals = _their_pins(signals, mine["pins"])
     if not signals:
-        raise CommandError(f"the package of {kind.name} doesn't say its pins in a way that Atlas can read. Describe them in boards.json: Real board, Your own boards")
+        raise CommandError(f"the package of {kind.name} doesn't say its pins in a way that Colosseum can read. Describe them in boards.json: Real board, Your own boards")
     type_ = type_of(kind.name)
     five = volts > 4
     rail, half = "5V" if five else "3V3", (len(signals) + 1) // 2
@@ -488,7 +488,7 @@ def part(kind: Kind, circuit: dict) -> tuple[dict | None, str, list[str]]:
         return None, type_, []
     if have or type_ in DEVICES:
         type_ = spec["type"] = next(t for i in range(2, 99) if (t := f"{type_}_{i}") not in circuit.get("devices", {}) and t not in DEVICES)
-    said = [f"Its pins come from its own package, which can name some that the board doesn't bring out. Compare them with what is printed on it.", f"Atlas assumed that {', '.join(assumed.values())}."]
+    said = [f"Its pins come from its own package, which can name some that the board doesn't bring out. Compare them with what is printed on it.", f"Colosseum assumed that {', '.join(assumed.values())}."]
     return spec, type_, said
 
 

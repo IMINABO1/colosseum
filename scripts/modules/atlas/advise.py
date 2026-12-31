@@ -130,7 +130,7 @@ def materials(aim: str, load: str = "", temperature: float | None = None, made: 
     if not wants:
         if celsius is None and not made:
             raise CommandError(f"say what it should be: {', '.join(k for k, _ in SAYS)}, a temperature such as 100 °C, or 3D-printed"
-                               + (f". Atlas has no figures for {' or '.join(asked['unknown'])}" if asked["unknown"] else ""))
+                               + (f". Colosseum has no figures for {' or '.join(asked['unknown'])}" if asked["unknown"] else ""))
         wants = ["light", "strong"]
     elif load and set(wants) <= {"light", "cheap"}:
         wants = [*wants, "stiff", "strong"]
@@ -149,7 +149,7 @@ def materials(aim: str, load: str = "", temperature: float | None = None, made: 
         else:
             pool.append(warm)
     if not pool:
-        raise CommandError(f"none of Atlas's materials does all of that: {'; '.join(f'{k} {v}' for k, v in left_out.items())}")
+        raise CommandError(f"none of Colosseum's materials does all of that: {'; '.join(f'{k} {v}' for k, v in left_out.items())}")
     index = _indices([w for w in wants if w != "clear"] or ["light", "strong"], load or "bend")
     values = {s.name: [f(s) for _, _, f in index] for s in pool}
     best = [max(v[i] for v in values.values()) for i in range(len(index))]
@@ -320,7 +320,7 @@ def in_words(got: dict) -> str:
     if got["left_out"]:
         out.append("Left out: " + "; ".join(f"{k} {v}" for k, v in got["left_out"].items()) + ".")
     if got["unknown"]:
-        out.append(f"Atlas has no figures for {' or '.join(got['unknown'])}, so check that yourself.")
+        out.append(f"Colosseum has no figures for {' or '.join(got['unknown'])}, so check that yourself.")
     if "shapes" in got:
         if got["load"] == "pull":
             out.append("Shape: for a straight pull only the amount of material counts, so a solid bar is as good as any shape.")

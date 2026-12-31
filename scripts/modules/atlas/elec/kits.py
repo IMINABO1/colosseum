@@ -199,7 +199,7 @@ def busy() -> bool:
 def ready(kit: Kit):
     """Refuse what can't be installed now."""
     if programs.compiler() is None:
-        raise CommandError(f"the Arduino tools aren't on this computer. Install the Arduino IDE from {IDE} and open it once. It holds what Atlas installs the rest with")
+        raise CommandError(f"the Arduino tools aren't on this computer. Install the Arduino IDE from {IDE} and open it once. It holds what Colosseum installs the rest with")
     if busy():
         raise CommandError(f"{now.kit.name} are still being installed")
     if (free := _free()) < kit.disk + SPARE:
