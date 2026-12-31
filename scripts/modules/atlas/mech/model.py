@@ -121,7 +121,7 @@ class Joint:
 
 def part_built(data: dict, params: dict, name: str) -> Built:
     spec = data["parts"][name]
-    made = json.dumps([spec, data["pcb"] if spec.get("library") == "pcb" else None,
+    made = json.dumps([{k: v for k, v in spec.items() if k != "drawing"}, data["pcb"] if spec.get("library") == "pcb" else None,
                        {r: [s["type"], s.get("props")] for r, s in data["circuit"]["symbols"].items()} if spec.get("library") == "pcb" else None,
                        [hash(data.get("solids", {}).get(f.get("solid"))) for f in spec.get("features", []) if f.get("type") == "step"]],
                       sort_keys=True, default=str, ensure_ascii=False)

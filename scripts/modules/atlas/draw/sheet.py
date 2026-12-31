@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,6 +22,7 @@ MANY = 100              # lines in a picture before they are drawn finer
 S = math.sqrt
 VIEWS = {  # right, up, towards the eye
     "front": ((1, 0, 0), (0, 0, 1), (0, -1, 0)), "top": ((1, 0, 0), (0, 1, 0), (0, 0, 1)), "right": ((0, 1, 0), (0, 0, 1), (1, 0, 0)), "left": ((0, -1, 0), (0, 0, 1), (-1, 0, 0)),
+    "back": ((-1, 0, 0), (0, 0, 1), (0, 1, 0)), "below": ((1, 0, 0), (0, -1, 0), (0, 0, -1)),
     "iso": ((1 / S(2), 1 / S(2), 0), (-1 / S(6), 1 / S(6), 2 / S(6)), (1 / S(3), -1 / S(3), 1 / S(3)))}
 HELVETICA = dict(zip(map(chr, range(32, 127)), (278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, *[556] * 10, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611,
                                                 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278,
@@ -33,6 +35,10 @@ def wide(text: str, size: float = TEXT) -> float:
 
 def say(v: float) -> str:
     return f"{round(v, 2) + 0.0:.2f}".rstrip("0").rstrip(".")
+
+
+def say3(v: float) -> str:
+    return f"{v:.3f}".rstrip("0").rstrip(".") if v >= .001 else f"{v:.1g}"
 
 
 @dataclass
@@ -160,8 +166,8 @@ class _Sheet:
         x, y = way[0] / n, way[1] / n
         self.d.poly([tip, (tip[0] - size * x - size * .17 * y, tip[1] - size * y + size * .17 * x), (tip[0] - size * x + size * .17 * y, tip[1] - size * y - size * .17 * x)], INK)
 
-    def size(self, a, b, off, text, vertical=False):
-        """A size between two points, its line this far from them."""
+    def size(self, a, b, off, text, vertical=False, taken=()):
+        """A size between two points, its line this far from them. taken: the stretches of a level line where its words can't stand."""
         i = 1 if vertical else 0
         at = (min(a[0], b[0]) if vertical else min(a[1], b[1])) - off
         ends = [(at, p[1]) if vertical else (p[0], at) for p in (a, b)]
@@ -180,11 +186,20 @@ class _Sheet:
             self.line([tuple(p - 5 * w_ for p, w_ in zip(lo, way)), tuple(p + 5 * w_ for p, w_ in zip(hi, way))])
             self.arrow(lo, way)
             self.arrow(hi, (-way[0], -way[1]))
-        if room > w + 1 or room <= 7:
-            x, y = mid if room > w + 1 else (mid[0], mid[1])
-            self.text(x - 2.2 if vertical else x, y if vertical else y + 2.2 if room > w + 1 else y - 2.6, text, ax="c", rot=90 if vertical else 0)
-        else:
-            self.text(mid[0] - 2.2 if vertical else mid[0], mid[1] if vertical else mid[1] - 2.6, text, ax="c", rot=90 if vertical else 0)
+        if room > w + 1 and any(x0 < mid[0] + w / 2 and mid[0] - w / 2 < x1 for x0, x1 in taken):
+            clear = [x for t in taken for x in (t[0] - w / 2, t[1] + w / 2) if lo[0] + 3 < x - w / 2 and x + w / 2 < hi[0] - 3 and not any(x0 < x + w / 2 - .01 and x - w / 2 + .01 < x1 for x0, x1 in taken)]
+            x = min(clear, key=lambda x: abs(x - mid[0]), default=lo[0] - 3 - w / 2)
+            if not clear:
+                self.line([(x - w / 2, lo[1]), lo])
+            self.text(x, lo[1] + 2.2, text, ax="c")
+        elif vertical:
+            self.text(mid[0] - 2.2, mid[1], text, ax="c", rot=90)
+        elif room > w + 1:
+            self.text(mid[0], mid[1] + 2.2, text, ax="c")
+        else:       # beside a narrow one, because under it is the name of the view
+            x = hi[0] + (6 if room <= 7 else 2)
+            self.line([hi, (x + w, hi[1])])
+            self.text(x, hi[1] + 2.2, text)
 
 
 def _dashes(pts, pattern):
@@ -233,21 +248,27 @@ def _meet(p, q, a, b) -> bool:
     return side(p, q, a) * side(p, q, b) < 0 and side(a, b, p) * side(a, b, q) < 0
 
 
-def _call_out(s: _Sheet, target, r, text, room) -> bool:
-    """Write something about a round thing beside it, with a line to its edge, where nothing is in the way."""
-    w, best = wide(text), None
+def _call_out(s: _Sheet, target, r, text, room, rows=(), way=None, datum=False) -> bool:
+    """Write something beside a thing, with a line to its edge, where nothing is in the way. rows: frames and letters to go under the text.
+    way: the way a face looks, so that the line comes from outside it. datum: the line ends in the triangle of a datum, square to the face."""
+    w, best, gap = max([wide(text), *(q.wide for q in rows)]), None, .6 if rows else 0
+    high = TEXT * .8 if text else rows[0].tall / 2
+    low = sum(q.tall for q in rows) - (0 if text else high) + (TEXT * .8 + .3 if text else 0)
+    if way is None:
+        turns = [math.radians(15 * k + 7.5) for k in range(24)]
+    else:
+        turns = [math.atan2(way[1], way[0]) + math.radians(t) for t in ((0,) if datum else (0, 15, -15, 30, -30, 45, -45, 60, -60))]
     for far in (7, 11, 16, 22, 30, 40, 52):
-        for k in range(24):
-            a = math.radians(15 * k + 7.5)
+        for a, side in ((a, side) for a in turns for side in ((1, -1) if abs(math.cos(a)) < .05 else (1 if math.cos(a) >= 0 else -1,))):
             c, n = math.cos(a), math.sin(a)
             knee = target[0] + (r + far) * c, target[1] + (r + far) * n
-            side = 1 if c >= 0 else -1
             end = knee[0] + side * 2, knee[1]
-            box = (end[0] + .6, end[1] - TEXT * .8, end[0] + w + 1, end[1] + TEXT * .8) if side > 0 else (end[0] - w - 1, end[1] - TEXT * .8, end[0] - .6, end[1] + TEXT * .8)
+            box = (end[0] + (.6 if text else .1), end[1] - low, end[0] + w + 1, end[1] + high) if side > 0 else (end[0] - w - 1, end[1] - low, end[0] - (.6 if text else .1), end[1] + high)
             if box[0] < room[0] or box[1] < room[1] or box[2] > room[2] or box[3] > room[3]:
                 continue
             tip = target[0] + r * c, target[1] + r * n
-            if any(box[0] < q[2] and q[0] < box[2] and box[1] < q[3] and q[1] < box[3] for q in s.boxes) or any(_crosses(*g, box) for g in s.lines):
+            clear = box[0] - gap, box[1] - gap, box[2] + gap, box[3] + gap
+            if any(box[0] < q[2] and q[0] < box[2] and box[1] < q[3] and q[1] < box[3] for q in s.boxes) or any(_crosses(*g, clear) for g in s.lines):
                 continue
             if any(_crosses(tip, knee, (q[0] - .8, q[1] - .8, q[2] + .8, q[3] + .8)) for q in s.boxes):
                 continue
@@ -260,9 +281,28 @@ def _call_out(s: _Sheet, target, r, text, room) -> bool:
         return False
     _, tip, knee, end, side = best
     s.line([tip, knee, end])
-    s.arrow(tip, (tip[0] - knee[0], tip[1] - knee[1]))
-    s.text(end[0] + .8 * side, end[1], text, ax="l" if side > 0 else "r")
+    if datum:
+        n = math.dist(knee, tip)
+        x, y = (knee[0] - tip[0]) / n, (knee[1] - tip[1]) / n
+        pts = [(tip[0] - 1.4 * y, tip[1] + 1.4 * x), (tip[0] + 1.4 * y, tip[1] - 1.4 * x), (tip[0] + 2.4 * x, tip[1] + 2.4 * y)]
+        s.d.poly(pts, INK)
+        s.boxes.append((*map(min, zip(*pts)), *map(max, zip(*pts))))
+    else:
+        s.arrow(tip, (tip[0] - knee[0], tip[1] - knee[1]))
+    if text:
+        s.text(end[0] + .8 * side, end[1], text, ax="l" if side > 0 else "r")
+    top = end[1] - TEXT * .8 - .3 if text else end[1] + high
+    for q in rows:
+        q.draw(s, end[0] + (.8 if text else 0) if side > 0 else end[0] - (.8 if text else 0) - q.wide, top)
+        top -= q.tall
     return True
+
+
+def _broken(text: str) -> tuple[str, str]:
+    """A text in two lines, parted near its middle after a comma or before a bracket."""
+    spots = [m.end() for m in re.finditer(r", | (?=\()", text)]
+    at = min(spots, key=lambda i: abs(i - len(text) / 2), default=len(text))
+    return text[:at].rstrip(), text[at:]
 
 
 def _spread(want: list[float], gap: float, lo: float, hi: float) -> list[float] | None:
@@ -288,8 +328,8 @@ def _spread(want: list[float], gap: float, lo: float, hi: float) -> list[float] 
     return out
 
 
-def _places(s: _Sheet, v: View, marks: dict[float, float], across: bool, text_of) -> bool:
-    """A row of positions, each counted from the view's lower left corner. marks: each place, and where its line starts."""
+def _places(s: _Sheet, v: View, marks: dict[float, float], across: bool, text_of, exact=()) -> bool:
+    """A row of positions, each counted from the view's lower left corner or from a datum. marks: each place, and where its line starts. exact: those in a box, which a geometric tolerance says how exact they are."""
     x0, y0, x1, y1 = v.frame
     i = 0 if across else 1
     keys = sorted(marks)
@@ -304,6 +344,9 @@ def _places(s: _Sheet, v: View, marks: dict[float, float], across: bool, text_of
         s.line(pts, color=GREY)
         t = text_of(m)
         s.text(*((at, edge + 7.8) if across else (edge + 7.8, at)), t, rot=90 if across else 0)
+        if m in exact:
+            a, b, c, d = at - 1.75, edge + 7.1, at + 1.75, edge + 8.5 + wide(t)
+            s.line([(a, b), (c, b), (c, d), (a, d), (a, b)] if across else [(b, a), (b, c), (d, c), (d, a), (b, a)], .2)
     return True
 
 
@@ -327,8 +370,9 @@ def _facing(z) -> str | None:
 
 
 def _threads(built) -> list:
+    """The tapped holes. One that a screw only goes through also says which screw, but is wider than its thread."""
     from ..mech.model import _mat
-    return [(_mat(c.loc), c.thread, c.d) for c in built.connectors.values() if c.thread and c.kind == "hole"]
+    return [(_mat(c.loc), c.thread, c.d) for c in built.connectors.values() if c.thread and c.kind == "hole" and (c.d is None or c.d < float(c.thread[1:]))]
 
 
 def _thread_at(threads, h) -> str:
@@ -376,8 +420,9 @@ def _levels(solid) -> list[dict[float, float]]:
     return out
 
 
-def draw(design, part: str, paper: str = "A4", projection: str = "first") -> Drawing:
-    """The drawing of a part, in mm on the paper. projection: first (as in Europe) or third (as in America) angle; the sheet says which."""
+def draw(design, part: str, paper: str = "A4", projection: str = "first") -> list[Drawing]:
+    """The drawing of a part, in mm on the paper: a sheet with its views, then its sections. projection: first (as in Europe) or third (as in America) angle; the sheet says which."""
+    from . import frames, section
     from ..mech.model import material, part_built
     from ..mech.part import FeatureError
     from ..mech.step_in import rounds
@@ -407,14 +452,24 @@ def draw(design, part: str, paper: str = "A4", projection: str = "first") -> Dra
         for row in v.seen:
             s.line([v.on(p) for p in row], THIN if crowded else .3 if v is iso and len(v.seen) > MANY else .35 if v is iso else THICK)
     holes, pins = rounds(solid)
-    notes = _dimension(s, {"front": front, "top": top, "side": end}, cells, solid, holes, pins, _threads(built))
+    asked, threads, outside = frames.read(built, spec, design.params), _threads(built), {"front": front, "top": top, "side": end}
+    cuts, lost = section.wanted(built, spec, design.params, list(outside.values()), holes, third)
+    notes = _dimension(s, outside, cells, solid, holes, pins, threads, asked, cuts)
+    more, uncut = section.pages(solid, cuts, holes, pins, threads, asked, W, H)
+    notes += [*asked.notes, *asked.missing(), *lost, *uncut]
     if many := [v.name for v in views.values() if v.behind and _crowded(v)]:
         notes.append(f"Hidden lines are left out of the {' and '.join(many)} view{'s' * (len(many) > 1)}, where there are too many to read.")
     for name, v in (("Front", front), ("Top", top), (side.capitalize(), end), ("Isometric, not to scale", iso)):
         x0, y0, x1, _ = cells[v.name]
         s.text((x0 + x1) / 2, y0 + 1.8, name, 1.9, "c", color=GREY)
-    _strip(s, design, part, spec, built, k, paper, projection, W, notes, material)
-    return s.d
+    if asked.controls:
+        rules = "ASME Y14.5" if third else "ISO 1101 and ISO 5459"
+        notes.insert(0, f"Geometric tolerances: {rules}." + (" Sizes in a box are exact." if any(c.kind == "position" for c in asked.controls) else ""))
+    of = 1 + len(more)
+    _strip(s, design, part, spec, built, k, paper, projection, W, notes, material, (1, of))
+    for i, (page, scale) in enumerate(more, 2):
+        _strip(page, design, part, spec, built, scale, paper, projection, W, ["Sizes in brackets are also on sheet 1."], material, (i, of))
+    return [s.d, *(page.d for page, _ in more)]
 
 
 def _crowded(v: View) -> bool:
@@ -460,15 +515,17 @@ def _y(row, i):
     return (row[i],)
 
 
-def _dimension(s: _Sheet, views, cells, solid, holes, pins, threads) -> list[str]:
+def _dimension(s: _Sheet, views, cells, solid, holes, pins, threads, asked, cuts) -> list[str]:
+    from . import frames, section
     notes, bb = [], solid.bounding_box()
     front, top, side = views["front"], views["top"], views["side"]
     lo, hi = tuple(bb.min), tuple(bb.max)
     axis = {"side": 0, "front": 1, "top": 2}
     turned = {i for h in pins if (f := _facing(h.out)) for i in [axis[f]] if all(abs(h.d - (hi[j] - lo[j])) < 1e-3 for j in range(3) if j != i)}       # round all over, seen along this axis
     sign = lambda i: "Ø" if turned - {i} else ""
+    asked.turned = turned
     x0, y0, x1, y1 = front.frame
-    s.size((x0, y0), (x1, y0), 7, sign(0) + say(hi[0] - lo[0]))
+    s.size((x0, y0), (x1, y0), 7, sign(0) + say(hi[0] - lo[0]), taken=[section.taken(front, cut) for cut in cuts if cut.axis == 0])
     s.size((x0, y0), (x0, y1), 7, sign(2) + say(hi[2] - lo[2]), vertical=True)
     x0, y0, x1, y1 = top.frame
     s.size((x0, y0), (x0, y1), 7, sign(1) + say(hi[1] - lo[1]), vertical=True)
@@ -500,36 +557,69 @@ def _dimension(s: _Sheet, views, cells, solid, holes, pins, threads) -> list[str
             ax = int(np.argmax(np.abs(VIEWS[v.name][i])))
             way = VIEWS[v.name][i][ax]
             flats = {} if n == "side" or n == "top" and i == 0 else {k * way: a for k, a in levels[ax].items() if lo[ax] + .02 < k < hi[ax] - .02 and a > .5}
-            base, far = v.box[i], v.box[3 - i]
-            if spots and all(abs(m - (v.box[i] + v.box[i + 2]) / 2) < 1e-3 for m in marks) and not flats:
+            base, far, exact = v.box[i], v.box[3 - i], set()
+            placed = asked.places(axis[n])
+            if (origin := next((o for c in placed if (o := asked.origin(c, ax)) is not None), None)) is not None:
+                base = origin * way
+            for c in placed:
+                if (o := asked.origin(c, ax)) is None or abs(o * way - base) < 1e-3:
+                    exact |= {round(v.flat(tuple(h.at))[i], 3) for h in c.target.rounds}
+                    if o is None and i == 0:
+                        notes.append(f"{c.id}: its frame is about the places of the holes to each other. How far they are from the edge follows the usual tolerance.")
+                else:
+                    notes.append(f"{c.id}: its place along {'XYZ'[ax]} counts from its datum, not from where this row counts.")
+            exact.discard(round(base, 3))
+            if spots and not exact and all(abs(m - (v.box[i] + v.box[i + 2]) / 2) < 1e-3 for m in marks) and not flats:
                 continue        # in the middle, which the centre lines show
             flats = sorted((k for k in flats if all(abs(k - m) > .02 for m in marks)), key=lambda k: -flats[k])
             if not marks and not flats:
                 continue
             for most in dict.fromkeys((len(flats), 12, 6, 3, 0)):
-                some = {**{k: far + 1 / v.k for k in flats[:most]}, **marks, base: far + 1 / v.k}
-                if len(some) > 1 and _places(s, v, some, i == 0, lambda m: say(m - base)):
+                own = next((m for m in marks if abs(m - base) < 1e-3), base)
+                some = {**{k: far + 1 / v.k for k in flats[:most] if abs(k - base) > .02}, **marks, own: marks.get(own, far + 1 / v.k)}
+                if len(some) > 1 and _places(s, v, some, i == 0, lambda m: say(abs(m - base)), exact):
+                    asked.given |= {(ax, round(m * way, 2) + 0.0) for m in some}
+                    if n != "side":
+                        asked.base[ax] = base * way
                     if most < len(flats):
                         notes.append(f"{n.capitalize()}: {len(flats) - most} smaller steps have no size here.")
                     break
             else:
                 notes.append(f"{n.capitalize()}: the holes are too close together to write each position; take them from the DXF or STEP file.")
+    for cut in cuts:
+        section.mark(s, views, cut)
     rounded = _corners(solid)
+    rooms = {n: (a + 1, b + 4, c - 1, d - 1) for n, v in views.items() for a, b, c, d in [cells[v.name]]}
+    frames.on_faces(s, views.values(), rooms.values(), asked)
+    told = frames.on_pins(s, views.values(), rooms.values(), pins, asked, lambda h: (f := _facing(h.out)) is None or not any(h is q for _, q, _ in where[f]))
     for n, v in views.items():
-        a, b, c, d = cells[v.name]
-        room = a + 1, b + 4, c - 1, d - 1
+        room = rooms[n]
         facing = VIEWS[v.name][2][axis[n]]
         kinds: dict[tuple, list] = {}
         for kind, h, thread in where[n]:
             other = tuple(h.out)[axis[n]] * facing < 0
             text = lambda many, h=h, thread=thread, other=other: _hole_words(h, thread, many, other and not h.through)
-            kinds.setdefault((kind, text(1) if kind == "hole" else f"Ø{say(h.d)}"), []).append((h, text))
-        for (kind, words), hs in kinds.items():
+            kinds.setdefault((kind, text(1) if kind == "hole" else f"Ø{say(h.d)}", tuple(q.id for q in asked.of(h))), []).append((h, text))
+        for (kind, words, _), hs in sorted(kinds.items(), key=lambda t: -len(t[0][2])):
+            if all(any(h is q for q in told) for h, _ in hs):
+                continue
+            rows, letters = asked.of(hs[0][0]), asked.letter([h for h, _ in hs])
+            if len(hs) == 1:
+                rows, letters = [*rows, *letters], []
+            for q in rows:
+                q.hangs = isinstance(q, frames.Letter)
             spots = len({tuple(round(x, 2) for x in v.flat(tuple(h.at))) for h, _ in hs})
             said = hs[0][1](len(hs)) if kind == "hole" else (f"{spots}× " if spots > 1 else "") + words
+            first, rest = _broken(said)
             order = sorted(hs, key=lambda q: -sum(v.flat(tuple(q[0].at))))
-            if not any(_call_out(s, v.on(v.flat(tuple(h.at))), max((h.bore or h.sink or (h.d,))[0], h.d) / 2 * v.k, said, room) for h, _ in order):
+            put = lambda text, under, some=order: any(_call_out(s, v.on(v.flat(tuple(h.at))), max((h.bore or h.sink or (h.d,))[0], h.d) / 2 * v.k, text, room, under) for h, _ in some)
+            if put(said, rows) or rest and put(first, [frames.Words(rest), *rows]):
+                asked.wrote(rows, [h for h, _ in hs])
+            elif not (rows and put(said, ())):
                 notes.append(f"{n.capitalize()}: {said}")
+            for q in letters:
+                q.hangs = True
+                q.done = put(f"(Ø{say(hs[0][0].d)})", (q,), [t for t in hs if any(t[0] is r for r in asked.datums[q.letter].rounds)])
         for size, mids in sorted(rounded.get(n, {}).items(), key=lambda t: -len(t[1]))[:4]:
             here = {(round(p[0], 1), round(p[1], 1)): p for p in (v.flat(m) for m in mids)}
             said = (f"{len(here)}× " if len(here) > 1 else "") + size
@@ -540,7 +630,7 @@ def _dimension(s: _Sheet, views, cells, solid, holes, pins, threads) -> list[str
     return notes
 
 
-def _strip(s: _Sheet, design, part, spec, built, k, paper, projection, W, notes, material):
+def _strip(s: _Sheet, design, part, spec, built, k, paper, projection, W, notes, material, page):
     from ..mech import stack
     s.d.rect(EDGE, EDGE, W - 2 * EDGE, PAPER[paper][1] - 2 * EDGE, None, INK, .5)
     s.d.line([(EDGE, EDGE + STRIP), (W - EDGE, EDGE + STRIP)], INK, .35)
@@ -565,6 +655,8 @@ def _strip(s: _Sheet, design, part, spec, built, k, paper, projection, W, notes,
             tall -= .1
         s.text(x + at + 1.5, y + h + 3, _short(value, tall, w - 3), tall, bold=name == "Part")
     _symbol(s, W - EDGE - 11, y + 4.5, projection)
+    if page[1] > 1:
+        s.text(W - EDGE - 1.5, y + 34, f"Sheet {page[0]} of {page[1]}", 1.5, "r", color=GREY)
     exact, said = stack.grade(process or "3D print")[0], stack.tolerances(design.data)
     pm = lambda t: f"±{t[0]:g}" if t[0] == t[1] else f"+{t[0]:g}/-{t[1]:g}"
     general = f"{pm(said[part])} mm" if part in said else exact
@@ -669,18 +761,21 @@ def to_pdf(drawings: list[Drawing], title: str) -> bytes:
 
 
 def save(design, part: str, path, paper: str = "A4", projection: str = "first") -> Path:
-    """Write the drawing of a part as .pdf, .svg or .png."""
+    """Write the drawing of a part as .pdf, .svg or .png. A PDF holds all its sheets; the others get a file for each, the second one NAME-2."""
     path = Path(path)
     if path.suffix.lower() not in (".pdf", ".svg", ".png"):
         raise CommandError(f"a drawing can be a .pdf, .svg or .png, not {path.suffix or path.name!r}; use dxf for a flat part to cut")
-    d = draw(design, part, paper, projection)
-    if path.suffix.lower() == ".svg":
-        path.write_text(to_svg(d), encoding="utf-8")
-    elif path.suffix.lower() == ".pdf":
-        path.write_bytes(to_pdf([d], f"{design.data['name']}: {part}"))
-    else:
-        from .display import render_png
-        render_png(d, path, width=2400, margin=0, flow_time=None)
+    pages = draw(design, part, paper, projection)
+    if path.suffix.lower() == ".pdf":
+        path.write_bytes(to_pdf(pages, f"{design.data['name']}: {part}"))
+        return path
+    from .display import render_png
+    for i, d in enumerate(pages, 1):
+        to = path if i == 1 else path.with_stem(f"{path.stem}-{i}")
+        if path.suffix.lower() == ".svg":
+            to.write_text(to_svg(d), encoding="utf-8")
+        else:
+            render_png(d, to, width=2400, margin=0, flow_time=None)
     return path
 
 

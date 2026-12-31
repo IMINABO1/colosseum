@@ -606,6 +606,7 @@ class _Check:
 
     def parts(self):
         from .mech import commands as C
+        from .mech import gdt
         from .mech.model import part_built
         from .mech.part import FEATURES as STEPS
         from .mech.part import FeatureError
@@ -613,7 +614,7 @@ class _Check:
         for name in self.changed("parts"):
             path, p = ("parts", name), parts[name]
             self.at(path, check_id, name)
-            self.fields(path, ("title", "library", "params") if "library" in p else ("title", "material", "process", "color", "features"), p)
+            self.fields(path, ("title", "library", "params") if "library" in p else ("title", "material", "process", "color", "drawing", "features"), p)
             if "library" not in p:
                 p["material"] = self.at(path, C._material, p.get("material", "PETG"))
                 p.setdefault("title", name.replace("_", " "))
@@ -645,6 +646,9 @@ class _Check:
                     except FeatureError:
                         continue
                 raise _At(("parts", name, FEATURES, getattr(e, "feature", "")), f"part {name}: {e}") from None
+        for name in self.changed("parts"):
+            if "drawing" in parts[name] and parts[name]["drawing"] != self.old["parts"].get(name, {}).get("drawing"):
+                self.at(("parts", name), gdt.put_back, self.d, name, parts[name]["drawing"])
         C._forget_solids(self.d)
 
     def circuit(self):
