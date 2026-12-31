@@ -12,7 +12,7 @@ from pathlib import Path
 import bpy
 from bpy.props import IntProperty, StringProperty
 
-from .. import release, units
+from .. import changes, release, units
 from ..agent.providers import python_exe
 from ..doc import CommandError
 from . import bench, history
@@ -188,6 +188,9 @@ def _details(box, context, row, paragraphs):
             r = box.row(align=True)
             r.operator("atlas.unit_pair", text="Its board…").serial = serial
             r.operator("atlas.unit_part", text="Its parts…").serial = serial
+            if (new := next((x["name"] for x in _now["rows"] if x["state"] == "approved"), "")) and new != got["release"]:
+                op = box.operator("atlas.unit_bring", text=f"It was brought up to release {new}…", translate=False, icon="FILE_REFRESH")
+                op.serial, op.release = serial, new
 
 
 # ---- buttons
@@ -360,6 +363,30 @@ class ATLAS_OT_unit_build(Named, bpy.types.Operator):
         return got
 
 
+class ATLAS_OT_unit_bring(Named, bpy.types.Operator):
+    """Write down that this unit was changed into what a later release says"""
+    bl_idname, bl_label = "atlas.unit_bring", "A unit was brought up to a later release"
+    serial: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    release: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    by: StringProperty(name="Your name")
+    note: StringProperty(name="Note", options={"SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        return self.ask(context, 520)
+
+    def draw(self, context):
+        from .panels import paragraphs
+        la, wide = self.layout, 500 * context.preferences.system.ui_scale
+        paragraphs(la, context, f"From now on unit {self.serial} has to be what release {self.release} says, with its program and its tests.", wide=wide)
+        for x in changes.after(S.now.root, units.of(S.now.root, self.serial)["release"])[:8]:
+            paragraphs(la, context, f"Change {x['number']}: {x['title']}. {'; '.join(x['items'][:4])}", "INFO", wide=wide)
+        la.prop(self, "by")
+        la.prop(self, "note")
+
+    def execute(self, context):
+        return _done(lambda: units.bring(S.now.root, self.serial, self.release, self.signed(), self.note), f"Unit {self.serial} is release {self.release} now. Put its program on it and test it again.")
+
+
 class ATLAS_OT_unit_pick(HasDesign, bpy.types.Operator):
     """Show what is known of this unit"""
     bl_idname, bl_label, bl_options = "atlas.unit_pick", "Show", {"INTERNAL"}
@@ -407,7 +434,7 @@ class ATLAS_OT_unit_part(Named, bpy.types.Operator):
         return _done(lambda: units.fit(S.now.root, self.serial, self.ref.strip(), self.signed(), mpn=self.mpn, lot=self.lot, why=self.why), f"{self.ref} of unit {self.serial} is written down.")
 
 
-CLASSES = [ATLAS_OT_release_look, ATLAS_OT_release_stop, ATLAS_OT_release_make, ATLAS_OT_release_pick, ATLAS_OT_release_verify, ATLAS_OT_release_decide, ATLAS_OT_unit_build, ATLAS_OT_unit_pick, ATLAS_OT_unit_pair, ATLAS_OT_unit_part]
+CLASSES = [ATLAS_OT_release_look, ATLAS_OT_release_stop, ATLAS_OT_release_make, ATLAS_OT_release_pick, ATLAS_OT_release_verify, ATLAS_OT_release_decide, ATLAS_OT_unit_build, ATLAS_OT_unit_bring, ATLAS_OT_unit_pick, ATLAS_OT_unit_pair, ATLAS_OT_unit_part]
 
 
 def register():

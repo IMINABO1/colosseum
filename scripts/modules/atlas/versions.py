@@ -155,3 +155,13 @@ def _write(at: Path, body: bytes):
         except PermissionError:     # Windows refuses while someone is reading it
             time.sleep(.02)
     raise OSError(f"{at.name} is locked by another program")
+
+
+def _text(at: Path) -> str:
+    """What is in a file that another window may be writing."""
+    for attempt in range(50):
+        try:
+            return at.read_text(encoding="utf-8")
+        except PermissionError:     # Windows locks it for a moment while it is being replaced
+            time.sleep(.02)
+    raise OSError(f"{at.name} is locked by another program")

@@ -746,7 +746,7 @@ form("Rules and goals", "atlas_rules", "List every built-in rule", "With what ea
 form("Rules and goals", "waive", "Accept a finding", "Say why. An empty reason takes it back.", finding=("Finding", Words("finding")), reason=Field("Why", Words(), empty=""))
 form("Rules and goals", "add_goal", "Say what a simulation has to show", "Judged each time that simulation runs again.", id=("Name", Words("goal")), expect=("What has to hold", Words(), "Such as end('elbow') > 80 or highest('V(OUT)') < 5.25"), why=("Why", Words()), run=("Of simulation", Num(whole=True), "0 is the last"))
 form("Rules and goals", "remove_goal", "Delete a goal", "", id=pick("goal", "Goal"))
-form("Rules and goals", "set_release_needs", "Say what a release takes", "Besides every check. A release keeps what was asked when it was made.", approvals=("How many people approve", Num(whole=True)), independent=("Somebody else than its maker", Maybe()), bench=("Code tests on a real board too", Maybe()), accepted_days=("An accepted finding counts for", Num("days", whole=True), "0 is for as long as it gets no worse"))
+form("Rules and goals", "set_release_needs", "Say what a release takes", "Besides every check. A release keeps what was asked when it was made.", approvals=("How many people approve", Num(whole=True)), independent=("Somebody else than its maker", Maybe()), bench=("Code tests on a real board too", Maybe()), accepted_days=("An accepted finding counts for", Num("days", whole=True), "0 is for as long as it gets no worse"), changes=("Every difference in an agreed change", Maybe()))
 form("Rules and goals", "atlas_goals", "How do the goals stand?", "", simulate=("Run again what is out of date", Switch()))
 
 # ---- library
@@ -769,7 +769,7 @@ form("Notes and copies", "dismiss_import_notes", "Hide the import notes", "", mi
 
 BUTTONS = {     # tool: the button that does the same
     "atlas_get": "atlas.script", "atlas_library": "atlas.add_device", "atlas_import_design": "atlas.import_design", "atlas_check": "atlas.open_checks", "atlas_code": "atlas.program", "atlas_chip": "atlas.chip_run", "atlas_board": "atlas.board_upload", "atlas_drive": "atlas.drive_start", "atlas_jobs": "atlas.form_stop",
-    "atlas_render": "atlas.frame", "atlas_sketch": "atlas.pad", "atlas_look": "atlas.look", "atlas_show": "atlas.hide", "atlas_undo": "atlas.undo", "atlas_history": "atlas.history", "atlas_restore": "atlas.version_restore", "atlas_name_version": "atlas.version_name", "atlas_release": "atlas.release_make",
+    "atlas_render": "atlas.frame", "atlas_sketch": "atlas.pad", "atlas_look": "atlas.look", "atlas_show": "atlas.hide", "atlas_undo": "atlas.undo", "atlas_history": "atlas.history", "atlas_restore": "atlas.version_restore", "atlas_name_version": "atlas.version_name", "atlas_release": "atlas.release_make", "atlas_change": "atlas.change_new",
     "atlas_apply": "atlas.form_run", "atlas_start": "atlas.form_run", "atlas_commands": "atlas.find", "atlas_guide": "atlas.find", "atlas_screen": "atlas.chat_picture"}
 THROUGH = {     # a command that only carries what a tool worked out: that tool's form
     "store_harness": "atlas_harness", "add_step": "atlas_import", "store_room": "atlas_room"}

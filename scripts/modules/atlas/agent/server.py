@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import atlas  # noqa: F401
-from atlas import advise, alerts, bench, bound, browse, code_tests, drafts, drives, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, outside, pad, reality, release, reuse, robot, runs, second, takeover, trials, units
+from atlas import advise, alerts, bench, bound, browse, changes, code_tests, drafts, drives, episodes, faults, finder, goals, harness, importers, jobs, measured, notebook, outside, pad, reality, release, reuse, robot, runs, second, takeover, trials, units
 from atlas import view as screen
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -1404,6 +1404,26 @@ def atlas_release(do: str = "review", name: str = "", why: str = "", other: str 
     if do == "units":
         return "\n".join(line for s in ([name] if name else units.every(ROOT)) for line in units.in_words(units.standing(ROOT, s))) or "No unit is written down yet."
     raise CommandError("do is review, make, list, compare, verify or units")
+
+
+@tool
+def atlas_change(do: str = "list", number: int = 0, title: str = "", why: str = "", built: str = "", things: list[str] = []) -> str:
+    """Changes: what is to be different from the approved release, why, and what that means for units already built. Only the person agrees to one or declines it, under Changes on the History tab; what you say or put in afterwards has to be agreed to again.
+    do: list says how each one stands and what is different that none speaks for; propose writes a new one down and needs title and why; say changes title, why or built of a number; put brings a number up to date with the design and puts things under it, everything that belongs to no change if things is empty; out takes things out of it.
+    built: keep, rework or scrap for units already built; ask the person, never guess. things: names such as R1 or a part, as list shows them. Put only what the change is really about under it; say so when something else is different too."""
+    who = "the assistant" if AUTHOR != "you" else AUTHOR
+    if do == "list":
+        return "\n".join(changes.in_words(Design(ROOT)))
+    if do == "propose":
+        return f"Change {changes.propose(ROOT, title, why, who, built)} is written down. The person agrees to it under Changes on the History tab."
+    if do == "say":
+        return changes.told(changes.say(ROOT, number, who, title, why, built))
+    if do in ("put", "out"):
+        if drafts.current(ROOT):
+            raise CommandError("this is a scratch copy, and a change is about the real design. Bring the copy over or leave it first")
+        it = changes.put(Design(ROOT), number, who, things, out=do == "out")
+        return "\n".join([changes.told(it), *(f"  {x['text']}" for x in it["items"].values())])
+    raise CommandError("do is list, propose, say, put or out")
 
 
 if __name__ == "__main__":

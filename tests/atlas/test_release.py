@@ -23,7 +23,7 @@ from test_kicad import KICAD, buried, needs_kicad, whole
 from test_programs import coded
 from test_solve import build, supply, sym, wire
 
-from atlas import bench, code_tests, export, outside, release, toolchain, units
+from atlas import bench, changes, code_tests, export, outside, release, toolchain, units
 from atlas.doc import CommandError, Design
 from atlas.elec import fpga, kicad_board, plugged, spice
 from atlas.elec.circuit import Circuit
@@ -434,21 +434,24 @@ def test_what_the_bench_does_to_a_board_is_kept_with_its_unit():
         assert tried["mark"] == next(r for r in a["rows"] if r["id"] == "code_test:talks")["mark"]
 
 
-def test_a_unit_can_be_read_while_it_is_written():
+def test_units_and_changes_can_be_read_while_they_are_written():
     root = Path(tempfile.mkdtemp())
     (root / units.FOLDER).mkdir()
+    n = changes.propose(root, "thicker wall", "it broke", "Ada")
     unit, stop = {"serial": "SN1", "events": [{"what": "built", "note": "x" * 20000}]}, threading.Event()
     units._put(root, unit)
+    said = changes._events(root, n)
 
     def keep_writing():
         while not stop.is_set():
             units._put(root, unit)
+            changes._put(root, n, said)
 
     writer = threading.Thread(target=keep_writing)
     writer.start()
     try:
         for _ in range(3000):
-            assert units.of(root, "SN1") == unit
+            assert units.of(root, "SN1") == unit and changes._events(root, n) == said
     finally:
         stop.set()
         writer.join()

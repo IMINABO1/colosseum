@@ -8,10 +8,10 @@ import re
 import time
 from pathlib import Path
 
-from . import code_tests, release
+from . import changes, code_tests, release
 from .doc import CommandError, locked
 from .release import BLOCKED, FAIL, GOOD, MADE_OF, PASS, STALE, UNMEASURED, WORDS
-from .versions import _write
+from .versions import _text, _write
 
 FOLDER = "units"
 
@@ -23,17 +23,12 @@ def _file(root, serial: str) -> Path:
 
 
 def of(root, serial: str) -> dict:
-    f = _file(root, serial)
-    for _ in range(50):
-        try:
-            return json.loads(f.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            raise CommandError(f"there is no unit {serial}; there is {', '.join(every(root)) or 'none yet'}") from None
-        except PermissionError:     # Windows locks it for a moment while it is being replaced
-            time.sleep(.02)
-        except (OSError, ValueError):
-            break
-    raise CommandError(f"what is known of unit {serial} can't be read")
+    try:
+        return json.loads(_text(_file(root, serial)))
+    except FileNotFoundError:
+        raise CommandError(f"there is no unit {serial}; there is {', '.join(every(root)) or 'none yet'}") from None
+    except (OSError, ValueError):
+        raise CommandError(f"what is known of unit {serial} can't be read") from None
 
 
 def every(root) -> list[str]:
@@ -74,6 +69,40 @@ def build(root, serial: str, name: str, by: str, note: str = "", parts: dict[str
         unit = {"serial": str(serial), "release": name, "digest": release.digest(had), "events": [{"what": "built", "when": now, "by": by, "note": note.strip()}, *({**r, "when": now, "by": by} for r in rows)]}
         _put(root, unit)
     return unit
+
+
+def bring(root, serial: str, name: str, by: str, note: str = "") -> dict:
+    """Write down that a unit was brought up to a later approved release: from now on it has to be what that one says."""
+    had, by, unit = release.pick(root, name), _name(by), of(root, serial)
+    if unit["release"] == name:
+        raise CommandError(f"unit {serial} is release {name} already")
+    if (state := next(r["state"] for r in release.standing(root) if r["name"] == name)) != "approved":
+        raise CommandError(f"release {name} is {state}, and units are brought up only to an approved one")
+    if wrong := release.verify(had):
+        raise CommandError(f"release {name} isn't what was released any more: {wrong[0]}")
+    if bad := next((x for x in changes.after(root, unit["release"]) if x["built"] == "scrap"), None):
+        raise CommandError(f"change {bad['number']} says that units built before release {bad['release']} must not be used any more")
+    was, now = release.about(release.pick(root, unit["release"]))["parts"], release.about(had)["parts"]
+    event = {"what": "brought", "when": time.time(), "by": by, "note": note.strip(), "from": unit["release"], "to": name, "places": sorted(ref for ref in {*was, *now} if was.get(ref) != now.get(ref))}
+    with locked(Path(root) / FOLDER / "lock"):
+        unit = of(root, serial)
+        if unit["release"] != event["from"]:
+            raise CommandError(f"somebody else changed unit {serial} just now; try again")
+        unit["events"].append(event)
+        unit.update(release=name, digest=release.digest(had))
+        _put(root, unit)
+    return unit
+
+
+def _fitted(unit: dict) -> dict[str, dict]:
+    """What was said to be in each place. Where a later release wants another part, what was there before counts no more."""
+    out = {}
+    for e in unit["events"]:
+        if e["what"] == "part":
+            out[e["ref"]] = e
+        elif e["what"] == "brought":
+            out = {ref: x for ref, x in out.items() if ref not in e["places"]}
+    return out
 
 
 def _part(a: dict, ref: str, mpn: str = "", manufacturer: str = "", lot: str = "", why: str = "") -> dict:
@@ -144,7 +173,10 @@ def standing(root, serial: str) -> dict:
     wrong = ["it isn't the release that this unit was built from"] if release.digest(had) != unit["digest"] else release.verify(had)
     good = not wrong and state in ("approved", "superseded")
     row(f"Built from release {unit['release']}", PASS if good else FAIL, wrong[0] if wrong else state)
-    for ref, e in {e["ref"]: e for e in unit["events"] if e["what"] == "part"}.items():
+    for x in changes.after(root, unit["release"]) if not wrong else []:
+        if x["built"] in ("rework", "scrap"):
+            row(f"Change {x['number']}: {x['title']}", FAIL, f"it came with release {x['release']}. {changes.BUILT[x['built']]}")
+    for ref, e in _fitted(unit).items():
         want = a["parts"][ref]
         may = {x.casefold() for x in (want.get("mpn", ""), *(o["mpn"] for o in want.get("instead", []))) if x}
         what, lot = f"{ref} is {f'{e['manufacturer']} {e['mpn']}'.strip() or 'as ordered'}", f"lot {e['lot']}" if e["lot"] else ""
