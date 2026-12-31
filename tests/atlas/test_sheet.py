@@ -1,4 +1,5 @@
 """Drawings: the sizes written on them against the sizes the parts were made with, and that everything can be read."""
+import itertools
 import math
 import re
 import sys
@@ -40,17 +41,17 @@ def words(d) -> list[str]:
 
 def test_sizes_are_the_ones_it_was_made_with():
     d = design()
-    got = words(sheet.draw(d, "bracket"))
+    got = words(sheet.draw(d, "bracket")[0])
     for want in ("60", "40", "3× Ø4.5 through", "2× M3 × 0.5 through (drill Ø2.5)", "2× R6", "aluminium 6061", "1:1", "first angle"):
         assert want in got, (want, got)
     # Holes at x = 15 and -10 from the middle, 30 from the left edge; at y = ±12 and 0, 20 from the lower edge.
     for want in ("45", "20", "32", "8", "25"):
         assert want in got, (want, got)
-    got = words(sheet.draw(d, "shaft"))
+    got = words(sheet.draw(d, "shaft")[0])
     for want in ("80", "Ø20", "Ø12", "M4 × 0.7, 12 deep (drill Ø3.3)", "30", "68", "1:2"):
         assert want in got, (want, got)
     assert "40" in got and "2× Ø12" not in got
-    got = " | ".join(words(sheet.draw(d, "sunk")))
+    got = " | ".join(words(sheet.draw(d, "sunk")[0]))
     assert "counterbore Ø" in got and "countersink Ø" in got and "× 90°" in got, got
 
 
@@ -65,10 +66,8 @@ def boxes(d):
 
 
 def test_nothing_is_written_over_anything_else():
-    d = design()
-    for part in PARTS:
-        for paper, projection in (("A4", "first"), ("A4", "third"), ("A3", "first")):
-            s = sheet.draw(d, part, paper, projection)
+    for d, part, paper, projection in ((d, *how) for d in (design(), asked()) for how in itertools.product(PARTS, ("A4", "A3"), ("first", "third"))):
+        for s in sheet.draw(d, part, paper, projection):
             W, H = sheet.PAPER[paper]
             said = boxes(s)
             for i, (t, a) in enumerate(said):
@@ -80,11 +79,36 @@ def test_nothing_is_written_over_anything_else():
                         assert not any(sheet._crosses(p, q, a) for p, q in zip(o.pts, o.pts[1:])), (part, paper, projection, t)
 
 
+def asked():
+    """The same parts with datums, geometric tolerances and sections."""
+    d = design()
+    do = lambda what, part, **k: d._one({"do": what, "part": part, **k}, 0)
+    must = lambda part, id, kind, of, mm, *datums, **k: do("add_geometric_tolerance", part, id=id, kind=kind, of=of, mm=mm, datums=list(datums), **k)
+    for part, letters in {"bracket": {"A": "<Z", "B": "<X", "C": "<Y"}, "shaft": {"A": "a.top"}, "plate": {"A": "<Z"}, "box": {"A": "<Z", "B": "post.1"}, "sunk": {"A": "<Z", "B": "h"}}.items():
+        for k, of in letters.items():
+            do("set_datum", part, id=k, of=of)
+    must("bracket", "flat", "flatness", "<Z", .05)
+    must("bracket", "up", "perpendicularity", "<X", .1, "A")
+    must("bracket", "holes_at", "position", "holes", .2, "A", "B", "C", at_size="most")
+    must("bracket", "taps_at", "position", "t", .15, "B", "A", "C")
+    must("bracket", "rim", "profile", {"near": [30, 0, 2.5]}, .3, "A", "B", "C")
+    must("shaft", "round", "cylindricity", "a.bottom", .01)
+    must("shaft", "true", "total_runout", "b.top", .02, "A")
+    must("shaft", "shoulder", "runout", {"dir": ">Z", "near": [8, 0, 40]}, .02, "A")
+    must("plate", "level", "parallelism", ">Z", .1, "A")
+    must("box", "posts", "position", "post", .3, "A")
+    must("box", "floor", "parallelism", {"dir": ">Z", "near": [0, 0, 2.4]}, .2, "A")
+    must("sunk", "apart", "position", "k", .1, "A", "B")
+    for part, across, at in (("shaft", "Y", "c.1"), ("box", "X", None), ("box", "Y", None), ("box", "Z", 5), ("plate", "Y", None)):
+        do("add_section", part, across=across, at=at)
+    return d
+
+
 def test_views_are_where_the_projection_says():
     d = design()
     at = {}
     for projection in ("first", "third"):
-        at[projection] = {o.text: o.pts[0] for o in sheet.draw(d, "bracket", projection=projection).ops if o.kind == "text"}
+        at[projection] = {o.text: o.pts[0] for o in sheet.draw(d, "bracket", projection=projection)[0].ops if o.kind == "text"}
     assert at["first"]["Top"][1] < at["first"]["Front"][1] and at["first"]["Left"][0] > at["first"]["Front"][0] and "Right" not in at["first"]
     assert at["third"]["Top"][1] > at["third"]["Front"][1] and at["third"]["Right"][0] > at["third"]["Front"][0] and "Left" not in at["third"]
     from atlas.mech.model import part_built
@@ -109,7 +133,7 @@ def test_hidden_lines_are_dashed_and_in_the_right_place():
 def test_files():
     d, root = design(), Path(tempfile.mkdtemp())
     pdf = sheet.save(d, "bracket", root / "a.pdf").read_bytes()
-    assert pdf.startswith(b"%PDF-") and pdf.count(b" Tj ET") == len(words(sheet.draw(d, "bracket")))
+    assert pdf.startswith(b"%PDF-") and pdf.count(b" Tj ET") == len(words(sheet.draw(d, "bracket")[0]))
     assert not re.search(rb"\d[eE][-+]?\d+ ", pdf), "PDF has no numbers with exponents, and drops what has one"
     import xml.etree.ElementTree as ET
     svg = ET.fromstring(sheet.save(d, "bracket", root / "a.svg", "A3").read_text(encoding="utf-8"))

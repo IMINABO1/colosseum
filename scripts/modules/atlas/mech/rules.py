@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ..rules import WARNING, found, rule
-from . import stack  # noqa: F401
+from . import gdt, stack  # noqa: F401
 from .model import MATERIALS, _aabb, _mat, _once, _touch, known, material, material_name, seen_from
 from .part import THREADS
 

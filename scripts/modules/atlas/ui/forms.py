@@ -209,7 +209,7 @@ def _clicked(kind) -> list[str]:
     tags = [t.partition(":")[::2] for t in S.selected]
     comps = [k for t, k in tags if t == "component" and k in d["assembly"]["components"]]
     joints = d["assembly"]["joints"]
-    if of in ("place", "face") and S.pick:
+    if of in ("place", "face", "drawn") and S.pick:
         select = S.pick["select"]
         if isinstance(kind, Face):
             return [kind.show(select)]
@@ -236,13 +236,13 @@ def _fill_in():
         of = getattr(x.kind, "of", "")
         if k not in about and not (of == _active() and of in f.on):
             continue
-        if of not in ("component", "part", "joint", "symbol", "wire", "label", "track", "place", "face", "own_device", "thing", "room_part") or of in used or now[k] not in (fresh[k], was.get(k)):
+        if of not in ("component", "part", "joint", "symbol", "wire", "label", "track", "place", "face", "drawn", "own_device", "thing", "room_part") or of in used or now[k] not in (fresh[k], was.get(k)):
             continue
         used.add(of)
         many = isinstance(x.kind, Many)
         if got := _clicked(x.kind.item if many else x.kind):
             now[k] = was[k] = got if many else got[0]
-    if "part" in f.fields and not isinstance(f.fields["part"].kind, Many) and now.get("part") and "name" not in f.fields and S.opts.feature and "id" in f.fields and now["id"] in ("", was.get("id")):
+    if "part" in f.fields and not isinstance(f.fields["part"].kind, Many) and now.get("part") and "name" not in f.fields and S.opts.feature and "id" in f.fields and f.fields["id"].kind.of == "feature" and now["id"] in ("", was.get("id")):
         now["id"] = was["id"] = S.opts.feature
 
 

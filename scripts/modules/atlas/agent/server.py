@@ -43,6 +43,7 @@ Work from the ground up, like an engineer:
 3. Board: set_board, place_part, autoroute. Keep parts that belong together close. If they'll etch it at home, set_board made="home" before routing; exporting writes board-etch.pdf to print. atlas_place puts parts down for you; then autoroute. Use layers=4 with GND on in1 and the supply on in2 when two layers don't route. If a factory will solder it, set assembled=true, look each part up on the web and store what you read with set_sourcing; never guess a number or a price.
    USB, Ethernet, memory and other fast signals need set_fast_nets, with the ohms and lengths from the standard or datasheet; a chip that takes much current or takes it suddenly needs set_supply. Ask atlas_signals for the width before you route. Before a board is made, run atlas_kicad: KiCad checks the copper on its own, and what it finds counts even when atlas_check finds nothing. If either couldn't be measured, say so, and never call that a pass.
 4. Parts: name the main dimensions with set_param and use them as "=wall*2" so everything follows. Build the first feature, then faces, holes, posts.
+   For a workshop, atlas_drawing draws a part. Where a face or hole has to be true or in its place for the thing to work, name what it is measured from with set_datum and say so with add_geometric_tolerance; leave the rest to the usual tolerances, because each one costs money. add_section cuts the part open.
 5. Assembly: ground one component, then add_joint between connectors. Never place parts by eye. Gears: add_gears makes a pair that fits, and once each is on its revolute joint, gear_joints makes them turn each other; then drive only one of them. Put screws in with add_screw; it finds the threaded hole behind and picks the length. When there are several copies of a thing, or many components, put each thing's components in a named group (group, arrange_groups), as the person sees them in the Assembly list. Do that too when they ask you to group, sort or tidy the parts.
 6. Where timing matters (capacitors, coils, motors, PWM, filters, op-amps), run atlas_simulate or atlas_frequency; atlas_check only knows the steady state. atlas_analyse says how long a battery lasts, sweeps values, tries tolerances, and finds distortion, noise, stability and truth tables. If you have the maker's SPICE model, set_spice_model uses it.
    For how the assembly moves, falls, slides, balances or floats, and whether it survives being dropped, run atlas_motion. When a movement is what the design is for, give it a name and controls, so they can run and adjust it themselves. A simulation is always atlas_motion or atlas_simulate, because the Simulation tab is where the person watches it: never a script, an engine of your own or a video. When it can't show something, say what is missing. Never say a movement works if they can't play it there. It is an ordinary room on Earth unless set_surroundings says otherwise. Its broken pieces have names such as base_frag_1, which the person can select and rename: atlas_fragments lists and renames them, and atlas_look goes to one. When they ask to see a simulation, play it for them: atlas_look with view "simulation" opens the tab and plays a movement by its name. The note under their message says which are saved, and that is newer than anything said before about what the tab can play.
@@ -368,22 +369,25 @@ def atlas_stack(a: str | dict, b: str | dict, along: str = "") -> str:
 
 @tool
 def atlas_drawing(part: str, paper: str = "A4", projection: str = "first") -> list:
-    """Draw a part as a sheet for a workshop: front, top, side and isometric views with sizes, holes, threads, material, scale and tolerance. Writes export/<part>-drawing.pdf, and <part>.dxf to cut if the part is flat, and shows the sheet. projection: first or third angle."""
+    """Draw a part as a sheet for a workshop: front, top, side and isometric views with sizes, holes, threads, material, scale and tolerance, the datums and geometric tolerances it was given, and a second sheet with sections. Writes export/<part>-drawing.pdf, and <part>.dxf to cut if the part is flat, and shows the sheets. projection: first or third angle.
+    A part gets one section by itself when something inside shows in no view; add_section and remove_section choose them. set_datum and add_geometric_tolerance put GD&T on it."""
     from atlas.draw import sheet
     from atlas.draw.display import render_png
     d, out, folder = design(), _picture(), here().resolve() / "export"
-    drawing = sheet.draw(d, part, paper, projection)
+    pages = sheet.draw(d, part, paper, projection)
     folder.mkdir(exist_ok=True)
     pdf = folder / f"{part}-drawing.pdf"
-    pdf.write_bytes(sheet.to_pdf([drawing], f"{d.data['name']}: {part}"))
+    pdf.write_bytes(sheet.to_pdf(pages, f"{d.data['name']}: {part}"))
     said = [f"Drawing: {pdf}"]
     try:
         thick = sheet.dxf(d, part, folder / f"{part}.dxf")
         said.append(f"To cut from {thick:.3g} mm: {folder / f'{part}.dxf'}")
     except CommandError:
         pass
-    render_png(drawing, out, width=2000, margin=0)
-    return [Image(path=str(out)), "\n".join(said)]
+    shown = [out if i == 1 else out.with_stem(f"{out.stem}-{i}") for i in range(1, len(pages) + 1)]
+    for page, to in zip(pages, shown):
+        render_png(page, to, width=2000, margin=0)
+    return [*(Image(path=str(p)) for p in shown), "\n".join(said)]
 
 
 @tool

@@ -13,6 +13,7 @@ import numpy as np
 from ..doc import CommandError, Design, check_id, command, get, real
 from ..expr import ExprError, names_used, number, resolve_params
 from ..rules import found, rule
+from .gdt import freedom
 
 ISO_M = ((3, .1), (6, .1), (30, .2), (120, .3), (400, .5), (1000, .8), (2000, 1.2), (math.inf, 2.0))
 ISO_F = ((3, .05), (6, .05), (30, .1), (120, .15), (400, .2), (1000, .3), (math.inf, .5))
@@ -288,6 +289,8 @@ def _needed(features: list[dict], uses: list) -> list[dict]:
 def _tolerance(m, part: str, fid: str, path, raw, value: float, angle: bool) -> tuple[float, float]:
     """What is allowed above and below a size: said for it, for the dimension it is made from, for its part, or usual for the process."""
     said = tolerances(m.data)
+    if (place := freedom(m.data, m.params, part, fid, path)) is not None:
+        return (place[0] + _grown(m, part, fid, path) / 2 if place[1] else place[0],) * 2
     full = [part, fid, *path]
     for n in range(len(full), 1, -1):
         if (key := ".".join(full[:n])) in said:
@@ -310,6 +313,15 @@ def _tolerance(m, part: str, fid: str, path, raw, value: float, angle: bool) -> 
         return 0.0, 0.0
     t = grade(m.data["parts"][part].get("process", "3D print"))[1](abs(value))
     return t, t
+
+
+def _grown(m, part: str, fid: str, path) -> float:
+    """How much larger than its tightest size a hole can come out, which a position with a modifier lets it be off by as well."""
+    from .model import part_built
+    con = part_built(m.data, m.params, part).connectors.get(f"{fid}.{int(path[1]) + 1 if len(path) > 2 else 1}")
+    f = next(f for f in m.data["parts"][part]["features"] if f["id"] == fid)
+    field = "size" if f["type"] == "hole" else "hole" if f.get("hole") else "d"
+    return sum(_tolerance(m, part, fid, (field,), f.get(field), con.d, False)) if con and con.d else 0.0
 
 
 def _from(params: dict, name: str) -> set[str]:
@@ -439,7 +451,7 @@ def of(design, a, b, along: str = "") -> Stack:
 def set_tolerance(d: Design, of: str, plus: float | None, minus: float | None = None):
     """Say how exact something is made, in mm (degrees for an angle): plus above its size and minus below, or both the same. null takes it away.
     of: one size "lid.plate.size.2" (part, feature, field), a whole feature "lid.plate", a whole part "lid", every size made from a named dimension "=wall", or the gap set in a joint "joint_1".
-    What isn't said follows the part's process: 3D print ±0.2 mm or 0.5 %, laser cut ±0.15, CNC ±0.125, and ISO 2768-m for the rest and for bought parts. set_part changes the process, which can also be "ISO 2768-f"."""
+    A hole's place follows its position instead, if add_geometric_tolerance gives it one. What isn't said follows the part's process: 3D print ±0.2 mm or 0.5 %, laser cut ±0.15, CNC ±0.125, and ISO 2768-m for the rest and for bought parts. set_part changes the process, which can also be "ISO 2768-f"."""
     table = d.data["rules"].get("tolerances", {})
     if plus is None:
         get(table, of, "tolerance")
