@@ -112,6 +112,18 @@ def test_friction_in_a_joint_stops_it():
     assert abs(math.sin(math.radians(t["swing"][1][-1]))) <= held * 1.05
 
 
+def test_a_torque_of_a_formula_works_against_the_friction():
+    I = swing_inertia()[2]
+    d = make(*arm(friction=.001), around(gravity=0, medium="vacuum", floor=False))
+    _, t = run(d, .4, "swing", drive={"swing": {"torque": ".003 - .006 * after(.2)"}})
+    x, y = t["swing"]
+    near(np.interp(.2, x, y), math.degrees(.002 / I * .2 ** 2 / 2), .03)
+    fast, back = .002 / I * .2, .004 / I        # and slowing down, the friction helps
+    near(np.interp(.25, x, y) - np.interp(.2, x, y), math.degrees(fast * .05 - back * .05 ** 2 / 2), .03)
+    _, t = run(d, .3, "swing", drive={"swing": {"torque": ".0009"}})
+    assert abs(t["swing"][1] - t["swing"][1][0]).max() < .01, "a push weaker than the friction moved it"
+
+
 def test_limits_stop_a_joint():
     d = make(*arm(value=60, limits=[20, 90]), around(floor=False))
     _, t = run(d, 1, "swing")

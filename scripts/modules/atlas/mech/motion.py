@@ -990,7 +990,7 @@ class Run:
                 if h.powered:
                     continue
                 if h.rule:
-                    self._react(h, self.t - begun, dt)
+                    self._react(h, self.t - begun, dt, R)
                 elif h.plan or h.most is not None:
                     goal, soon = h.target(self.t - begun), h.target(self.t - begun + dt)
                     self.world.motor(h.index, direction, (soon - goal) / dt + 40 * (goal - h.now), 1e6 if h.most is None else max(h.most, 1e-9))
@@ -1060,7 +1060,7 @@ class Run:
                     self.stopped = f"Stopped after {self.t:.2g} s, because working it out took more than {2 * self.limit:.0f} s."
                     return False
 
-    def _react(self, h: Hinge, t: float, dt: float):
+    def _react(self, h: Hinge, t: float, dt: float, R):
         rule, size = h.rule, .001 if h.slides else math.radians(1)
         v = rule.at(t, self.look)
         most = 1e6 if h.most is None else max(h.most, 1e-9)
@@ -1071,7 +1071,11 @@ class Run:
         elif rule.way == "speed":
             self.world.motor(h.index, h.direction, v * size, most)
         else:
-            self.world.motor(h.index, h.direction, math.copysign(1e4, v), min(abs(v), most))
+            push, rubs, fast = min(abs(v), most), h.rub(self.state, R), h.speed(self.state, R) * math.copysign(1, v)
+            if push > rubs or fast < 0:        # against the way it turns, both hold it back until it stops
+                self.world.motor(h.index, h.direction, math.copysign(1e4, v) if push > rubs else 0, push + rubs if fast < 0 else push - rubs)
+            else:
+                self.world.motor(h.index, h.direction, 0, rubs - push)
 
     def _sofar(self, begun) -> str:
         drops, n = self.asked["drops"], len(self.rows) + 1
