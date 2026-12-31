@@ -5,6 +5,7 @@ import json
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from contextlib import contextmanager
@@ -431,6 +432,26 @@ def test_what_the_bench_does_to_a_board_is_kept_with_its_unit():
         put, tried = (next(e for e in units.of(d.root, "SN1")["events"] if e["what"] == k) for k in ("programmed", "tested"))
         assert put["sha256"] == a["firmware"]["A1"]["sha256"] and tried["came"] == "passed" and not put["real"], (put, tried)
         assert tried["mark"] == next(r for r in a["rows"] if r["id"] == "code_test:talks")["mark"]
+
+
+def test_a_unit_can_be_read_while_it_is_written():
+    root = Path(tempfile.mkdtemp())
+    (root / units.FOLDER).mkdir()
+    unit, stop = {"serial": "SN1", "events": [{"what": "built", "note": "x" * 20000}]}, threading.Event()
+    units._put(root, unit)
+
+    def keep_writing():
+        while not stop.is_set():
+            units._put(root, unit)
+
+    writer = threading.Thread(target=keep_writing)
+    writer.start()
+    try:
+        for _ in range(3000):
+            assert units.of(root, "SN1") == unit
+    finally:
+        stop.set()
+        writer.join()
 
 
 def test_other_boards_than_the_uno_are_kept_with_their_unit_too():

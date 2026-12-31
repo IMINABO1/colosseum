@@ -23,12 +23,17 @@ def _file(root, serial: str) -> Path:
 
 
 def of(root, serial: str) -> dict:
-    try:
-        return json.loads(_file(root, serial).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise CommandError(f"there is no unit {serial}; there is {', '.join(every(root)) or 'none yet'}") from None
-    except (OSError, ValueError):
-        raise CommandError(f"what is known of unit {serial} can't be read") from None
+    f = _file(root, serial)
+    for _ in range(50):
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise CommandError(f"there is no unit {serial}; there is {', '.join(every(root)) or 'none yet'}") from None
+        except PermissionError:     # Windows locks it for a moment while it is being replaced
+            time.sleep(.02)
+        except (OSError, ValueError):
+            break
+    raise CommandError(f"what is known of unit {serial} can't be read")
 
 
 def every(root) -> list[str]:
