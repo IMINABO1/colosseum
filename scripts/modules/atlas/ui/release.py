@@ -298,7 +298,7 @@ class ATLAS_OT_release_verify(HasDesign, bpy.types.Operator):
 
     def execute(self, context):
         name = self.name
-        _run(f"Checking release {name}…", ["verify", str(release.folder(S.now.root) / name), "--again"], lambda code, out, wrong: S.say(f"{name}: {(out.strip() or wrong).splitlines()[0]}", bool(code)))
+        _run(f"Checking release {name}…", ["verify", str(release.folder(S.now.root) / name), "--again"], lambda code, out, wrong: S.say(f"{name}: {wrong.splitlines()[0] if not out.strip() else out.splitlines()[0] if code else ' '.join(out.split())}", bool(code)))
         return {"FINISHED"}
 
 

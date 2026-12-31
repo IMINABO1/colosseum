@@ -18,6 +18,7 @@ from ..doc import CommandError, Design, command, get
 from .board import Board, in_outline, put_parts
 from .circuit import Circuit, _kind_of, rotate
 from .footprints import footprint
+from .parts import UNREAL
 
 ROOM = 1.2              # mm that a screw head needs around its hole, as in rule P06
 AWAY = 1e6
@@ -30,6 +31,12 @@ OFF_BOARD = ("Module", "Source", "Load")
 def belongs(ckt) -> list[str]:
     """The parts that go on the board: those with a footprint that aren't kept off it."""
     return [r for r, dev in ckt.devices.items() if dev and not ckt.symbols[r].get("off_board") and dev.category not in OFF_BOARD and _shape(ckt, r)]
+
+
+def lacks_footprint(ckt, ref: str) -> bool:
+    """Whether a real part would go on the board if it had a footprint."""
+    dev = ckt.devices[ref]
+    return dev.type not in UNREAL and dev.category not in OFF_BOARD and not ckt.symbols[ref].get("off_board") and not _shape(ckt, ref)
 
 
 def _shape(ckt, ref):

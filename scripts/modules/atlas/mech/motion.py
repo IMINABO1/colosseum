@@ -962,7 +962,7 @@ class Run:
                 h.read(p, R)
             over = self._until(begun, last, quiet, slow)
             if not self.log or self.t - self.log[-1][0] >= .001 - 1e-9 or over or self.log[-1][1] != len(self.epochs) - 1:
-                self.log.append((self.t, len(self.epochs) - 1, p[:n].copy(), q[:n].copy(), v[:n].copy(), w[:n].copy(), [h.now for h in self.hinges], self.scene.now(self.state) if self.scene else None))
+                self.log.append((self.t, len(self.epochs) - 1, p[:n].copy(), q[:n].copy(), v[:n].copy(), w[:n].copy(), [h.now for h in self.hinges], self.scene.now(self.state) if self.scene else None, [h.speed(self.state, R) if h in self.live else 0.0 for h in self.hinges]))
             if over:
                 return True
             dt = usual
@@ -1162,7 +1162,7 @@ class Run:
             more, said, told = self.circuit.story()
             over, notes, powered = over + more, notes + said, {"signals": self.circuit.signals(), "sent": {s.ref: s.sent for s in self.circuit.servos}, **({"told": told} if told else {})}
         out = {"kind": "motion", "title": "how it moves", "seconds": float(ts[-1]), "drive": self.drive, "show": show, **self.asked, "x": {"log": False, "low": 0.0, "high": float(ts[-1]), "unit": "s"},
-               "traces": traces, "over": over, "notes": notes, "events": self.events, "hits": [[*two, round(first, 5), round(speed, 5), round(when, 5)] for two, (first, speed, when) in self.hits.items()], "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "joints": probe.joints(pick), "pieces": self.shapes, "cracks": self.cracks,
+               "traces": traces, "over": over, "notes": notes, "events": self.events, "hits": [[*two, round(first, 5), round(speed, 5), round(when, 5)] for two, (first, speed, when) in self.hits.items()], "at": [round(float(t), 5) for t in ts[pick]], "frames": frames, "joints": probe.joints(pick), "speeds": probe.speeds(pick), "asked_for": {h.id: [h.rule.way, h.rule.sent] for h in self.hinges if h.rule}, "pieces": self.shapes, "cracks": self.cracks,
                "floor": [*map(float, self.tilt[:, 2]), self.bottom * 1000] if self.around.floor else None, "drops_at": self.starts, "room": self.scene.film(self.log, pick) if self.scene else None, "follow": self._follow(probe, pick), "loose": probe.loose(), "captions": self._captions(), **self._bent_shapes(), **powered}
         if self.asked["drops"] > 1:
             out["table"] = [["Drop", "Lands on", "What happened"], *([str(i + 1), _landing(r["land"]), _what(r["events"]) or "nothing"] for i, r in enumerate(self.rows))]
@@ -1357,6 +1357,11 @@ class _Probe:
     def joints(self, pick: np.ndarray) -> dict:
         """Where each joint that moves is at each frame: its unit and values."""
         return {h.id: ["mm", (self.J[pick, k] * 1000).round(5).tolist()] if h.slides else ["°", np.degrees(self.J[pick, k]).round(5).tolist()] for k, h in enumerate(self.run.hinges)}
+
+    def speeds(self, pick: np.ndarray) -> dict:
+        """In mm or degrees a second."""
+        rows = np.array([self.run.log[i][8] for i in pick]).reshape(len(pick), len(self.run.hinges))
+        return {h.id: (rows[:, k] * 1000 if h.slides else np.degrees(rows[:, k])).round(4).tolist() for k, h in enumerate(self.run.hinges)}
 
     def loose(self) -> dict:
         """Member to when it came away from the heaviest part, and what it came away with: {id: [time, the largest thing in its lump]}."""
@@ -1697,7 +1702,7 @@ def rename(root, data: dict, old: str, new: str) -> dict:
 def save(root, data: dict, result: dict, ask: dict | None = None) -> int:
     """The frames, for playing in the 3D view, and what was asked for. The graphs are kept with the circuit's. Returns the number of the run."""
     _write(root, {"design": fingerprint(data), "ask": ask, **{k: result[k] for k in (*KEPT, *STORY) if k in result}})
-    spice._write(root, data, {k: v for k, v in result.items() if k not in (*KEPT, "joints")})
+    spice._write(root, data, {k: v for k, v in result.items() if k not in (*KEPT, "joints", "speeds", "asked_for")})
     return runs.keep(root, data, result, ask or {})
 
 

@@ -47,9 +47,9 @@ def _read(f: Path, default=None):
     return default if got is None else got
 
 
-def _write(f: Path, value):
+def _write(f: Path, value, patience: float = 1.0):
     f.parent.mkdir(parents=True, exist_ok=True)
-    jobs._write(f, value)
+    jobs._write(f, value, patience)
 
 
 def _me() -> dict:
@@ -353,6 +353,7 @@ class Heart:
     falls: list = field(default_factory=list)       # restarts nobody asked for, and crash reports: [when, words]
     due: bool = False           # whether the next start that an ESP32 tells of is one that was asked for
     state: dict = field(default_factory=dict)
+    untold: bool = False        # whether the state couldn't be written, because another program had its file open
     box: int = 0
     looked: float = 0.0
     remarks: list = field(default_factory=list)     # what there is to say about the upload
@@ -364,9 +365,17 @@ class Heart:
         self.folder = _folder(self.root)
         self.state = {**_me(), "state": "starting", "said": "", "wants": "", "record": 0, "ref": self.job.get("ref", ""), "port": self.job.get("port", ""), "begun": time.time()}
 
-    def show(self, **more):
+    def show(self, patience: float = 1.0, **more):
+        """Tell the window how it stands. A locked file is no reason to leave the board, so hear() tries that again. But stop() must know of an upload before it begins, and that it has ended."""
         self.state.update(more)
-        _write(self.folder / "now.json", self.state)
+        must = self.state["state"] in ("uploading", "ended")
+        try:
+            _write(self.folder / "now.json", self.state, 10.0 if must else patience)
+            self.untold = False
+        except CommandError:
+            if must:
+                raise
+            self.untold = True
 
     # the record
 
@@ -414,6 +423,8 @@ class Heart:
             self.note(words, at)
         if time.time() - self.looked > .05:
             self.looked = time.time()
+            if self.untold:
+                self.show(patience=0)
             self._mail()
 
     def _ended(self):
@@ -425,8 +436,9 @@ class Heart:
             del self.lines[:1000]
         if self.greets and self.greets[0] in last[1]:
             if self.met:
-                self.falls.append([last[0], f"restarted at {{}}: it printed {last[1][:60]!r} again, which it does only when it starts"])
-                self.note(f"The board restarted by itself: {last[1][:60]!r} is only printed when it starts", last[0], True)
+                greeting = last[1][last[1].index(self.greets[0]):][:60]      # it can crash in the middle of a line, and the greeting then ends that line
+                self.falls.append([last[0], f"restarted at {{}}: it printed {greeting!r} again, which it does only when it starts"])
+                self.note(f"The board restarted by itself: {greeting!r} is only printed when it starts", last[0], True)
                 self.zero = last[0]
             self.met = True
         if m := RESET.search(last[1]):

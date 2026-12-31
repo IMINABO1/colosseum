@@ -29,6 +29,7 @@ class Rule:
         if strange := used - called - {"t", "pi", *joints, *parts}:
             raise CommandError(f"{joint}: {', '.join(sorted(strange))} is no joint, component or t")
         self.next, self.value, self.before, self.kept, self.k = 0.0, None, None, {}, 0
+        self.sent = []      # from when on it asked for what
 
     def at(self, t: float, look) -> float:
         """What it asks for now. look: how it reads the assembly."""
@@ -42,6 +43,8 @@ class Rule:
         if isinstance(v, str) or not math.isfinite(v):
             raise CommandError(f"the formula of {self.joint} gives {v!r} at {t:.3g} s, not a number")
         self.value, self.next = float(v), t + self.every
+        if self.value != self.before:
+            self.sent.append([round(t, 5), float(f"{self.value:.9g}")])
         return self.value
 
     def _mine(self, first):

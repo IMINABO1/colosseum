@@ -12,6 +12,7 @@ import numpy as np
 from . import harness_route as hr
 from .doc import CommandError, Design, command, get, numbers, real
 from .elec.circuit import Circuit
+from .elec.parts import UNREAL
 from .mech.model import Model, _mat
 from .rules import WARNING, found, rule
 
@@ -20,7 +21,6 @@ SET = {"slack_percent": 5.0, "slack_mm": 5.0, "clearance_mm": .5, "bend": 3.0, "
 OD = {26: 1.3, 24: 1.4, 22: 1.6, 20: 1.8, 18: 2.0, 16: 2.4, 14: 2.7, 12: 3.2, 10: 4.0}
 GAUGE = 22              # when the design doesn't say
 DERATE = ((3, 1.0), (6, .8), (9, .7), (20, .5), (30, .45), (40, .4))     # NEC table 310.15(C)(1): more than three wires with current tied together
-UNREAL = ("SIGNAL", "CLOCK", "PATTERN", "ISOURCE", "VCVS", "VCCS", "CCVS", "CCCS", "TLINE")       # parts of a calculation that nobody wires up
 MOVING = ("revolute", "slider", "cylindrical")
 ENDS = {    # strip length in mm and what goes on the end; typical values, the person's own go first
     "terminal block": (6.0, "bare or ferrule"), "header": (2.5, "crimp socket, 2.54 mm"), "socket": (2.5, "jumper pin, 2.54 mm"), "hole": (3.0, "solder"), "pad": (2.0, "solder"), "part": (4.0, "solder")}

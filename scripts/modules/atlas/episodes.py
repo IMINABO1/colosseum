@@ -1,4 +1,6 @@
-"""Simulated movements as a LeRobot dataset, version 3.0: what the joints and things did and what the motors were told, frame by frame. For training a policy, or for reading in any program that knows the format."""
+"""Simulated movements as a LeRobot dataset, version 3.0: what the joints and things did and what the motors were told, frame by frame. For training a policy, or for reading in any program that knows the format.
+
+What is observed in a frame rests on nothing that came after it, because a robot can't know that either. The action of a frame is what the motors were told from then until the next one."""
 from __future__ import annotations
 
 import json
@@ -25,29 +27,30 @@ CHUNK = "chunk-000/file-000.parquet"
 
 
 class Commands:
-    """What a run told each motor."""
+    """What a run told each motor, from each frame to the next."""
 
     def __init__(self, read: runs.Reader):
         self.read, self.ask, self.data = read, read.facts["ask"], read.more["data"]
-        self.drive = self.ask.get("drive") or {}
+        self.drive, self.unled = self.ask.get("drive") or {}, {}
         self.wired = {j: (ref, wired.kind_of(read.ckt.devices.get(ref))) for j, ref, _ in wired.links(self.data) if j not in self.drive and wired.kind_of(read.ckt.devices.get(ref)) in ("MOTOR", "SERVO")} if self.ask.get("circuit", True) and read.more.get("signals") else {}
 
     def of(self, joint: str, slides: bool, times: np.ndarray) -> tuple[str, str, np.ndarray] | None:
-        """What it was told, in what, and at these times: a place in m or rad, or volts. None if nothing drives it."""
+        """What it was told, in what, and from each of these times on: a place to be in by the next one in m or rad, a speed, a torque or force, or volts. None if nothing drives it."""
         size, unit, plan = (.001 if slides else np.pi / 180), "m" if slides else "rad", self.drive.get(joint)
         if isinstance(plan, dict):
-            return f"{joint}.reached", unit, self.reached(joint, times) * size
+            way, sent = self.read.more["asked_for"][joint]
+            since, asked = np.array(sent, float).T
+            if way == "follow":
+                return f"{joint}.target", unit, asked[np.maximum(np.searchsorted(since, _next(times) - 1e-6) - 1, 0)] * size
+            return f"{joint}.{way}", {"speed": f"{unit}/s", "torque": "N m", "force": "N"}[way], _average(since, asked, times) * (size if way == "speed" else 1)
         if plan and plan != "loose":
-            return f"{joint}.target", unit, np.interp(times, *np.array(plan, float).T) * size
+            return f"{joint}.target", unit, np.interp(_next(times), *np.array(plan, float).T) * size
         ref, kind = self.wired.get(joint, (None, None))
         if kind == "MOTOR":
             return f"{joint}.volts", "V", self.volts(ref, times)
         if kind == "SERVO" and (goal := self.goal(ref, joint, times)) is not None:
             return f"{joint}.target", unit, goal * size
         return None
-
-    def reached(self, joint, times):
-        return np.interp(times, self.read.more["at"], self.read.more["joints"][joint][1])
 
     def volts(self, ref: str, times: np.ndarray) -> np.ndarray:
         """The volts on a motor, on average from each time to the next, because a driver switches them fast."""
@@ -61,13 +64,41 @@ class Commands:
         return np.where(took > 0, whole / np.maximum(took, 1e-15), q.y[-1])
 
     def goal(self, ref: str, joint: str, times: np.ndarray) -> np.ndarray | None:
-        """Where a servo's pulses send it, in degrees or mm. Where it is, while it gets none. None if it never got any."""
+        """Where a servo's pulses send it, in degrees or mm. Where it is, while it gets none, which is noted in unled. None if it never got any."""
         sent = (self.read.more.get("sent") or {}).get(ref) or []
         if all(goal is None for _, goal in sent):
             return None
         since, goals = np.array([t for t, _ in sent]), np.array([np.nan if g is None else g for _, g in sent])
         out = goals[np.maximum(np.searchsorted(since, times, "right") - 1, 0)]
-        return np.where(np.isnan(out), self.reached(joint, times), out)
+        if n := int(np.isnan(out).sum()):
+            self.unled[joint] = n
+        return np.where(np.isnan(out), _felt(self.read, joint, times)[0], out)
+
+
+def _next(times: np.ndarray) -> np.ndarray:
+    return np.append(times[1:], 2 * times[-1] - times[-2])
+
+
+def _average(since: np.ndarray, asked: np.ndarray, times: np.ndarray) -> np.ndarray:
+    """What was asked for on average from each time to the next, where each value holds until another one comes."""
+    ends = np.append(times, _next(times)[-1])
+    sums = np.concatenate([[0], np.cumsum(np.diff(since) * asked[:-1])])
+    i = np.maximum(np.searchsorted(since, ends + 1e-6) - 1, 0)
+    return np.diff(sums[i] + (ends - since[i]) * asked[i]) / np.diff(ends)
+
+
+# ---- what can be known at a moment
+
+def _last(at: np.ndarray, times: np.ndarray) -> np.ndarray:
+    """The last moment that was kept, up to each time."""
+    return np.maximum(np.searchsorted(at, times + 1e-6, "right") - 1, 0)
+
+
+def _felt(read: runs.Reader, joint: str, times: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Where a joint is and how fast it goes, in degrees or mm: from the last moment that was kept, going on at the speed it had."""
+    at, y, v = (np.array(x, float) for x in (read.more["at"], read.more["joints"][joint][1], read.more["speeds"][joint]))
+    i = _last(at, times)
+    return y[i] + v[i] * np.maximum(times - at[i], 0), v[i]
 
 
 # ---- one run
@@ -79,18 +110,21 @@ def _base(read: runs.Reader) -> str | None:
 
 
 def _placed(R: np.ndarray, p: np.ndarray, at: np.ndarray, times: np.ndarray) -> np.ndarray:
-    """Places over time as x y z in m and a quaternion w x y z, at other times."""
-    from scipy.spatial.transform import Rotation, Slerp
-    q = np.roll(Slerp(at, Rotation.from_matrix(R))(times).as_quat(), 1, axis=1)
+    """Places over time as x y z in m and a quaternion w x y z, at other times: from the last moment that was kept, going on as it went since the one before."""
+    from scipy.spatial.transform import Rotation
+    turn, i = Rotation.from_matrix(R), _last(at, times)
+    was = np.maximum(i - 1, 0)
+    on = (np.maximum(times - at[i], 0) / np.where(i > was, at[i] - at[was], 1))[:, None]
+    q = np.roll((turn[i] * Rotation.from_rotvec(on * (turn[was].inv() * turn[i]).as_rotvec())).as_quat(), 1, axis=1)
     q *= np.where(np.cumsum(np.concatenate([[q[0, 0] < 0], (q[1:] * q[:-1]).sum(1) < 0])) % 2, -1, 1)[:, None]
-    return np.column_stack([np.array([np.interp(times, at, p[:, k]) for k in range(3)]).T, q])
+    return np.column_stack([p[i] + on * (p[i] - p[was]), q])
 
 
-def movement(root, read: runs.Reader, tell) -> runs.Reader:
-    """The run, or the same again if it was kept before Atlas wrote down when things break and where servos are sent."""
+def movement(root, read: runs.Reader, tell, needs=("events",)) -> runs.Reader:
+    """The run, or the same again if it was kept before Atlas wrote down what it needs, such as when things break and where servos are sent."""
     if read.kind != "motion":
         raise CommandError(f"run {read.facts['run']} is {runs.called(read.facts)}, not a movement")
-    if "events" in read.more:
+    if all(k in read.more for k in needs):
         return read
     data, ask, so = read.more["data"], {k: v for k, v in read.facts["ask"].items() if v is not None}, f"Run {read.facts['run']} is from an older version of Colosseum, so it is simulated again"
     tell(so)
@@ -102,17 +136,18 @@ def episode(read: runs.Reader, fps: int) -> dict:
     """A run as rows for each frame: {feature: (names, values)}, how long it is, and what to know about it."""
     if (read.facts["ask"].get("drops") or 1) > 1:
         raise CommandError(f"run {read.facts['run']} is a series of drops, which nothing drives")
+    if "speeds" not in read.more:
+        raise CommandError(f"run {read.facts['run']} is from an older version of Colosseum, which didn't write down how fast the joints went. Simulate it again")
     more, at = read.more, np.array(read.more["at"], float)
     broke = min((e["t"] for e in more.get("events") or []), default=np.inf)
     times = np.arange(int(min(at[-1], broke) * fps + 1e-6) + 1) / fps
     if len(times) < 3:
         raise CommandError(f"run {read.facts['run']} is only {len(times)} frames long before " + ("something gives way" if broke < at[-1] else "it ends"))
-    joints = {k: (unit == "mm", np.array(y, float)) for k, (unit, y) in more["joints"].items()}
-    size = lambda slides: .001 if slides else np.pi / 180
-    where = {j: np.interp(times, at, y) * size(slides) for j, (slides, y) in joints.items()}
-    state = [(f"{j}.pos", y) for j, y in where.items()] + [(f"{j}.vel", np.gradient(y, times)) for j, y in where.items()]
+    joints = {k: unit == "mm" for k, (unit, _) in more["joints"].items()}
+    felt = {j: [x * (.001 if slides else np.pi / 180) for x in _felt(read, j, times)] for j, slides in joints.items()}
+    state = [(f"{j}.{what}", y[k]) for k, what in enumerate(("pos", "vel")) for j, y in felt.items()]
     told = Commands(read)
-    action = [x for j, (slides, _) in joints.items() if (x := told.of(j, slides, times))]
+    action = [x for j, slides in joints.items() if (x := told.of(j, slides, times))]
     if not action:
         raise CommandError(f"nothing drives a joint in run {read.facts['run']}, so there is no action to learn from")
     world, room = np.eye(4), more.get("room")
@@ -133,7 +168,7 @@ def episode(read: runs.Reader, fps: int) -> dict:
             T[:, :3, 3] += T[:, :3, :3] @ scan.loose(k).centre * 1000
             seen += zip([f"{k}.{x}" for x in ("x", "y", "z", "qw", "qx", "qy", "qz")], _placed(T[:, :3, :3], T[:, :3, 3] / 1000, at, times).T)
     out = {"observation.state": state, "action": [(name, y) for name, _, y in action]} | ({"observation.environment_state": seen} if seen else {})
-    return {"rows": {k: ([n for n, _ in v], np.array([y for _, y in v], np.float32).T) for k, v in out.items()}, "frames": len(times), "units": {name: unit for name, unit, _ in action}, "broke": float(broke) if broke < at[-1] else None}
+    return {"rows": {k: ([n for n, _ in v], np.array([y for _, y in v], np.float32).T) for k, v in out.items()}, "frames": len(times), "units": {name: unit for name, unit, _ in action}, "broke": float(broke) if broke < at[-1] else None, "unled": told.unled}
 
 
 # ---- all of them
@@ -161,19 +196,19 @@ def save(root, design, name: str = "", runs_: list[int] = (), tries: int = 0, ta
         if got and any(e["rows"].get(k, [None])[0] != v[0] for k, v in got[0]["rows"].items()):
             raise CommandError(f"run {n} has other joints, motors or things than run {about[0]['run']}, and a dataset needs the same in every episode")
         got.append(e)
-        about.append({"run": n, "design": read.facts["tree"], "movement": runs.called(read.facts), **extra, **({"cut_at_s": round(e["broke"], 4)} if e["broke"] else {})})
+        about.append({"run": n, "design": read.facts["tree"], "movement": runs.called(read.facts), **extra, **({"cut_at_s": round(e["broke"], 4)} if e["broke"] else {}), **({"no_command_frames": e["unled"]} if e["unled"] else {})})
     if not got:
         raise CommandError("there is no run to save" + (f": {skipped[0]}" if skipped else ""))
     task = task.strip() or about[0]["movement"]
     info = _write(folder, got, about, task, fps, design.data)
     return {"folder": str(folder), "episodes": len(got), "frames": info["total_frames"], "fps": fps, "task": task, "features": {k: v["names"] for k, v in info["features"].items() if v["names"]}, "units": got[0]["units"],
-            "success": sum(a["works"] for a in about) if all("works" in a for a in about) else None, "cut": [a["run"] for a in about if "cut_at_s" in a], "skipped": skipped}
+            "success": sum(a["works"] for a in about) if all("works" in a for a in about) else None, "cut": [a["run"] for a in about if "cut_at_s" in a], "unled": sorted({j for e in got for j in e["unled"]}), "skipped": skipped}
 
 
 def _sources(root, runs_, tries: int, skipped: list[str], tell):
     if not tries:
         for n in dict.fromkeys(runs_ or [0]):
-            read = movement(root, runs.reader(root, int(n)), tell)
+            read = movement(root, runs.reader(root, int(n)), tell, ("events", "speeds"))
             yield read.facts["run"], read, {}
         return
     sets = trials.every(root)
@@ -189,6 +224,8 @@ def _sources(root, runs_, tries: int, skipped: list[str], tell):
             skipped.append(f"try {x['n']} couldn't be worked out: {x['refused']}")
             continue
         made = not trials._film(r["folder"], x["n"]).is_dir()
+        if not made and "speeds" not in runs.Reader(trials._film(r["folder"], x["n"]), 1).more:
+            trials.one(r["folder"], x["n"], keep=True)
         where = trials.film(r, x["n"], make=True)
         yield x["n"], runs.Reader(where, 1), {"works": x["ok"], "values": x["values"], **({} if x["ok"] else {"wrong": x["wrong"][0][1]})}
         if made:
@@ -234,7 +271,9 @@ def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int
     text = lambda name, value: (folder / "meta" / name).write_text(json.dumps(value, indent=1), encoding="utf-8")
     text("info.json", info)
     text("stats.json", {k: _stats(v) for k, (_, v) in columns.items()})
-    text(MARK, {"about": "Simulated by Colosseum, not measured on a real robot.", "units": "pos in rad or m, vel in rad/s or m/s, x y z in m, quaternions w x y z. " + "; ".join(f"{k} in {u}" for k, u in got[0]["units"].items()),
+    text(MARK, {"about": "Simulated by Colosseum, not measured on a real robot.", "observations": "Each frame rests only on what had happened by then. A speed is the simulation's own at the last moment that the run kept.",
+                "actions": "What the motors were told from each frame to the next. target: the place to be in by the next frame, except of a servo, where it is what its pulses said at the frame. speed, torque, force and volts: the average until the next frame. no_command_frames counts the frames in which a servo got no pulses; there its target is where it was.",
+                "units": "pos in rad or m, vel in rad/s or m/s, x y z in m, quaternions w x y z. " + "; ".join(f"{k} in {u}" for k, u in got[0]["units"].items()),
                 "places": "In the scanned room's axes. A part's x y z is its origin's, and a thing's is the middle of its weight. A thing's quaternion is how it has turned since the scan." if data.get("room") else "In the design's axes.", "guesses": _guesses(data), "episodes": about})
     return info
 
@@ -249,8 +288,10 @@ def words(r: dict) -> list[str]:
     seen = f.get("observation.environment_state", [])
     out = [f"{r['episodes']} episode{'s' * (r['episodes'] != 1)}, {r['frames']} frames at {r['fps']} a second, in {r['folder']}. The task is \"{r['task']}\".",
            f"The robot feels {_list(f['observation.state'])}.", *([f"It is also told {_list(seen)}."] if seen else []), f"Its actions are {in_words([f'{k} in {u}' for k, u in r['units'].items()])}."]
-    if any(k.endswith(".reached") for k in r["units"]):
-        out.append("A joint that a formula moves has the place it reached as its action, because the formula itself has none.")
+    if any(k.endswith(".target") for k in r["units"]):
+        out.append("A target is where a joint was told to be by the next frame, or what a servo's pulses said.")
+    if r["unled"]:
+        out.append(f"{in_words(r['unled'])} got no pulses in some frames. There the target is where it was, which is no command: meta/atlas.json counts those frames.")
     if r["success"] is not None:
         out.append(f"{r['success']} of them did what they should.")
     if r["cut"]:

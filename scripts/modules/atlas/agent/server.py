@@ -827,7 +827,7 @@ def atlas_second_opinion(run: int = 0, python: str = "") -> str:
 
 @tool
 def atlas_dataset(name: str = "", runs: list[int] = [], tries: int = 0, task: str = "", fps: int = 30) -> str:
-    """Save simulated movements as a LeRobot dataset (v3.0), in export/dataset_NAME: for every moment where the joints are and how fast, where the robot and loose things are, and what was asked of the motors. There are no camera pictures in it, so it suits policies that work from positions. It is simulated, not measured, and says so.
+    """Save simulated movements as a LeRobot dataset (v3.0), in export/dataset_NAME: for every moment where the joints are and how fast, where the robot and loose things are, and what the motors were told until the next one. There are no camera pictures in it, so it suits policies that work from positions. It is simulated, not measured, and says so.
     runs: kept movements from atlas_runs, an episode each; empty takes the last. tries: instead, so many runs of the last atlas_trials set, each with other values and marked with whether it worked. That simulates most of them again, so use atlas_start for many.
     task: what the robot does, in a few words. fps: moments a second."""
     with _working("the dataset"):
@@ -1421,7 +1421,7 @@ def atlas_release(do: str = "review", name: str = "", why: str = "", other: str 
         return "\n".join(release.compared(ROOT, name, other))
     if do == "verify":
         to = release.pick(ROOT, name)
-        return "\n".join(release.verify(to) or release.judged_again(to)) or "Every file is as it was released, and every check comes out the same."
+        return "\n".join([*(release.verify(to) or release.judged_again(to) or ["Every file is as it was released, and every check comes out the same."]), *release.ran_out(to)])
     if do == "units":
         return "\n".join(line for s in ([name] if name else units.every(ROOT)) for line in units.in_words(units.standing(ROOT, s))) or "No unit is written down yet."
     raise CommandError("do is review, make, list, compare, verify or units")

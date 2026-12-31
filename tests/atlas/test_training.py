@@ -505,9 +505,9 @@ def test_a_dataset_has_what_was_done_and_what_came_of_it():
         r = episodes.save(t, d, "two", [a, b], task="Turn", fps=20)
         assert (r["episodes"], r["frames"], r["units"]) == (2, 21 + 11, {"l.target": "rad", "r.target": "rad"}), r
         e = episodes.episode(runs.reader(t, a), 20)["rows"]
-        assert np.allclose(e["action"][1][:, 0], -2 * math.pi * np.arange(21) / 20, atol=1e-5)
+        assert np.allclose(e["action"][1][:, 0], -2 * math.pi * np.minimum(np.arange(1, 22), 20) / 20, atol=1e-5)      # where to be by the next frame
         names, state = e["observation.state"]
-        assert names == ["l.pos", "r.pos", "l.vel", "r.vel"] and np.abs(state[2:, 0] - e["action"][1][2:, 0]).max() < .02 and np.abs(state[4:-1, 3] - math.pi).max() < .1
+        assert names == ["l.pos", "r.pos", "l.vel", "r.vel"] and np.abs(state[2:, 0] - e["action"][1][1:-1, 0]).max() < .02 and np.abs(state[4:-1, 3] - math.pi).max() < .1
         names, seen = e["observation.environment_state"]
         assert names[:3] == ["chassis.x", "chassis.y", "chassis.z"] and names[7] == f"{crate}.x"
         assert np.abs(seen[0, 7:10] - Room.of(d.data).loose(crate).centre).max() < 1e-3 and np.abs(np.linalg.norm(seen[:, 3:7], axis=1) - 1).max() < 1e-5
@@ -527,7 +527,7 @@ from datasets import Dataset
 at = job["at"]; t = pd.read_parquet(at + "/meta/tasks.parquet"); e = Dataset.from_parquet(at + "/meta/episodes/chunk-000/file-000.parquet", cache_dir=job["tmp"]); x = pq.read_table(at + "/data/chunk-000/file-000.parquet").to_pydict()
 out = {"task": [str(t.index[0]), t.index.name, int(t.iloc[0].task_index)], "episodes": [e["dataset_from_index"][:], e["dataset_to_index"][:], e["tasks"][:]], "last": [i for i, y in enumerate(x["next.done"]) if y], "time": x["timestamp"][20:23], "columns": sorted(x), "mean": e["stats/action/mean"][:]}""", at=r["folder"], tmp=t)
             assert got["task"] == ["Turn", "task", 0] and got["episodes"] == [[0, 21], [21, 32], [["Turn"], ["Turn"]]] and got["last"] == [20, 31] and got["time"][0] == 1.0 and got["time"][1] == 0.0, got
-            near(got["mean"][0][0], -math.pi, 1e-5)
+            near(got["mean"][0][0], -2 * math.pi * 11.5 / 21, 1e-5)
 
 
 def test_a_dataset_of_tries_says_which_worked():
@@ -559,6 +559,90 @@ def test_volts_and_pulses_are_actions():
         assert e["units"] == {"l.volts": "V", "r.volts": "V"} and 5 < e["rows"]["action"][1][-3, 0] < 6.6, e["rows"]["action"][1][:, 0]
         kept(stand((2100, 1000)), t, .2)
         refused("nothing drives a joint", episodes.episode, runs.reader(t), 30)
+
+
+def formula(t, target, seconds=.6, **k):
+    """An arm that a formula moves, in frames of 1/20 s."""
+    d = design(*arm(torque_nm=.3), around(medium="vacuum", floor=False), **k)
+    _, n = kept(d, t, seconds, release=False, drive={"lift": target if isinstance(target, dict) else {"follow": target}})
+    return episodes.episode(runs.reader(t, n), 20)
+
+
+def test_what_is_seen_does_not_depend_on_what_comes_later():
+    """Two movements that are told the same until 0.3 s look the same until then, whatever they are told after it."""
+    same = "20 * sin(360 * t)"
+    with tempfile.TemporaryDirectory() as t:
+        a, b = (formula(t, f"{same} + ({x}) * (t >= 0.3) * (t - 0.3)")["rows"] for x in ("400", "-400"))
+        seen, other = a["observation.state"][1], b["observation.state"][1]
+        assert np.array_equal(seen[:7], other[:7]) and not np.allclose(seen[8:], other[8:], atol=.01)
+        assert np.array_equal(a["action"][1][:5], b["action"][1][:5]) and not np.allclose(a["action"][1][6:], b["action"][1][6:], atol=.01)
+        whole, half = formula(t, same, .6)["rows"]["observation.state"][1], formula(t, same, .3)["rows"]["observation.state"][1]
+        assert np.allclose(whole[:7], half, atol=1e-5), "where a run ends is later too"
+
+
+def test_places_are_worked_out_from_the_past_only():
+    at, times = np.arange(11) / 10, np.arange(5) * .23
+    p = np.column_stack([at * 2, np.zeros(11), np.where(at > .65, 9.0, 0)])
+    R = np.array([motion._turn(np.array([0, 0, math.sin(a / 2), math.cos(a / 2)])) for a in at * .5])
+    got = episodes._placed(R, p, at, times)
+    assert np.allclose(got[1:, 0], times[1:] * 2) and np.allclose(got[1:, 6], np.sin(times[1:] * .25), atol=1e-9) and got[2, 2] == 0, "it goes on as it went"
+    for k, now in enumerate(times):
+        cut = int(np.searchsorted(at, now + 1e-9, "right"))
+        assert np.allclose(episodes._placed(R[:cut], p[:cut], at[:cut], times[:k + 1])[-1], got[k]), now
+
+
+def test_a_formula_is_told_apart_from_what_the_joint_did():
+    with tempfile.TemporaryDirectory() as t:
+        e = formula(t, "20 * sin(360 * t)")
+        (names, state), (told, action) = e["rows"]["observation.state"], e["rows"]["action"]
+        frames = np.arange(len(state)) / 20
+        want = np.radians(20 * np.sin(2 * np.pi * np.minimum(frames + .05, .6)))
+        assert told == ["lift.target"] and e["units"] == {"lift.target": "rad"} and np.abs(action[:, 0] - want).max() < np.radians(20) * 2 * np.pi * .006, "the formula is worked out every 5 ms"
+        assert np.abs(action[:, 0] - state[:, names.index("lift.pos")]).max() > .05
+        still = design(*arm(torque_nm=1e-6), around(medium="vacuum", floor=False))
+        _, n = kept(still, t, .4, release=False, drive={"lift": {"follow": "20 * sin(360 * t)"}})
+        weak = episodes.episode(runs.reader(t, n), 20)["rows"]["action"][1]
+        assert np.allclose(weak[:7], action[:7], atol=1e-5), "a motor too weak to follow was told the same"
+
+
+def test_speeds_and_torques_of_a_formula_are_averages_until_the_next_frame():
+    with tempfile.TemporaryDirectory() as t:
+        e = formula(t, {"speed": "100 * t"}, .4)
+        names, y = e["rows"]["action"]
+        assert names == ["lift.speed"] and e["units"] == {"lift.speed": "rad/s"} and np.abs(y[:-1, 0] - np.radians(100 * (np.arange(len(y) - 1) / 20 + .025))).max() < np.radians(100 * .006), y[:, 0]
+        e = formula(t, {"torque": "0.01 * (t >= 0.125)"}, .4)
+        names, y = e["rows"]["action"]
+        assert names == ["lift.torque"] and e["units"] == {"lift.torque": "N m"} and y[1, 0] == 0 and abs(y[2, 0] - .005) < .0011 and np.allclose(y[3:, 0], .01), y[:, 0]
+
+
+def test_a_run_without_speeds_is_simulated_again_for_a_dataset():
+    d = design(*arm(friction=.001), around(medium="vacuum", floor=False))
+    with tempfile.TemporaryDirectory() as t:
+        d.root = Path(t)
+        _, n = kept(d, t, .3, release=False, drive={"lift": [[0, 0], [.3, 20]]})
+        old, read = runs.reader(t, n), runs.reader
+        del old.more["speeds"]
+        refused("Simulate it again", episodes.episode, old, 20)
+        runs.reader = lambda root, k=0: old if k in (0, n) else read(root, k)
+        try:
+            r = episodes.save(t, d, "again", [n], fps=20)
+        finally:
+            runs.reader = read
+        assert r["episodes"] == 1 and json.loads((Path(r["folder"]) / "meta" / "atlas.json").read_text(encoding="utf-8"))["episodes"][0]["run"] == n + 1
+
+
+def test_frames_without_pulses_are_counted_and_no_commands():
+    with tempfile.TemporaryDirectory() as t:
+        d = servo()
+        d.root = Path(t)
+        _, n = kept(d, t, .8, release=False)
+        read = runs.reader(t, n)
+        first = next(at for at, goal in read.more["sent"]["M1"] if goal is not None)
+        silent = int(np.sum(np.arange(17) / 20 < first - 1e-9))
+        assert episodes.episode(read, 20)["unled"] == ({"lift": silent} if silent else {})
+        read.more["sent"]["M1"] = [x for x in read.more["sent"]["M1"] if x[0] < .6] + [[.6, None]]
+        e = episodes.episode(read, 20)
+        assert e["unled"] == {"lift": silent + 5}, (e["unled"], silent)
 
 
 def test_a_job_says_how_far_it_is():

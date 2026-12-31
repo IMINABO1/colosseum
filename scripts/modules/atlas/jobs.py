@@ -19,13 +19,17 @@ def _folder(root) -> Path:
     return Path(root) / ".atlas" / "jobs"
 
 
-def _write(f: Path, value: dict):
+def _write(f: Path, value: dict, patience: float = 1.0):
+    """Put it in place at once. Windows refuses while another program has the file open, so this tries for that many seconds."""
     tmp = f.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(value, ensure_ascii=False, default=str), encoding="utf-8")
-    for _ in range(50):
+    end = time.monotonic() + patience
+    while True:
         try:
             return os.replace(tmp, f)
         except PermissionError:
+            if time.monotonic() >= end:
+                break
             time.sleep(.02)
     raise CommandError(f"{f.name} is locked by another program")
 

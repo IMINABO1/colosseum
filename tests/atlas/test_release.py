@@ -147,6 +147,77 @@ def test_an_accepted_problem_says_who_and_when_and_can_run_out():
         assert not got["ready"] and [r["state"] for r in got["rows"] if "accepted" in r] == ["stale"], got["rows"]
 
 
+def test_a_release_with_something_accepted_for_a_while_comes_out_the_same_later():
+    """It was in order on the day it was made. What ran out since is told apart from that."""
+    with design(rc()) as d:
+        with_goal(d)
+        d.apply({"do": "set_props", "ref": "C1", "props": {"volts_max": 3}})
+        release.refresh(d)
+        d.apply([{"do": "waive", "finding": check(d, ["elec"]).errors[0].key, "reason": "a test fixture"}, {"do": "set_release_needs", "accepted_days": 30}], "Ben")
+        to = made(d)
+        assert release.verify(to) == [] and release.judged_again(to) == [] and release.ran_out(to) == []
+        now = time.time
+        try:
+            time.time = lambda: now() + 31 * 86400
+            assert release.verify(to) == [] and release.judged_again(to) == []
+            told, = release.ran_out(to)
+            assert "for 30 days" in told and "accepted again" in told, told
+            assert "open" in refused(lambda: made(d, "B")), "a new release needs it accepted again"
+        finally:
+            time.time = now
+
+        about = release.about
+        def undated(had):
+            a = json.loads(json.dumps(about(had)))
+            for r in a["rows"]:
+                r.get("accepted", {}).pop("when", None)
+            return a
+        def otherwise(had):
+            a = json.loads(json.dumps(about(had)))
+            for r in a["rows"]:
+                if "accepted" in r:
+                    r["accepted"]["reason"] = "something else"
+            return a
+        try:
+            for release.about in (undated, otherwise):
+                assert release.judged_again(to), "what nobody can date or finds in the design doesn't count"
+        finally:
+            release.about = about
+
+
+def test_a_part_that_is_not_on_the_board_stops_a_release_until_it_is_accepted():
+    ends = [sym("TERMINAL_2", "J1"), sym("TERMINAL_2", "J2"), wire("J1.1", "J2.1"), wire("J1.2", "J2.2")]
+    left = lambda d: [r for r in release.review(release.frozen(d))["rows"] if r["id"].startswith("P07")]
+    with design(build(*ends)) as d:
+        assert not left(d), "there is no board to make"
+        d.apply([{"do": "set_board", "size": [50, 32]}, {"do": "place_part", "ref": "J1", "at": [15, 8]}, {"do": "place_part", "ref": "J2", "at": [15, 24]}, {"do": "autoroute"}])
+        assert release.review(release.frozen(d))["ready"] and not left(d)
+        d.apply({"do": "unplace_part", "ref": "J2"})
+        row, = left(d)
+        assert row["state"] == "fail" and "J2 isn't placed" in row["said"] and release.by_hand(row), row
+        assert check(d, ["board"]).ok, "while it is being laid out that is only a warning"
+        assert "open" in refused(lambda: made(d)) and not list(Path(d.root).rglob("board-F_Cu.gtl"))
+        d.apply({"do": "waive", "finding": row["finding"], "reason": "soldered to the wires by hand"}, "Ben")
+        assert left(d)[0]["state"] == "waived" and release.review(release.frozen(d))["ready"]
+        to = made(d)
+        assert release.verify(to) == [] and release.judged_again(to) == []
+        d.apply([sym("R", "R1", ohms=100), wire("R1.1", "J2.1"), wire("R1.2", "J2.2")])
+        assert {r["said"].split()[0]: r["state"] for r in left(d)}.get("R1") == "fail", "accepting one part doesn't accept another"
+
+
+def test_a_part_without_a_footprint_can_not_be_forgotten_either():
+    odd = {"do": "define_device", "type": "ODD", "title": "Odd chip", "pins": [{"name": "A", "num": "1", "type": "input"}, {"name": "G", "num": "2", "type": "ground"}]}
+    with design(build(sym("TERMINAL_2", "J1"), odd, sym("ODD", "U1"), wire("U1.A", "J1.1"), wire("U1.G", "J1.2"), {"do": "set_board", "size": [50, 32]}, {"do": "place_part", "ref": "J1", "at": [15, 8]})) as d:
+        f, = [f for f in check(d, ["board"]).findings if f.rule == "P07"]
+        assert "U1 has no footprint" in f.message and "footprint" in f.fix, f
+        d.apply({"do": "waive", "finding": f.key, "reason": "on a board of its own"})
+        waived = lambda: [f.waived for f in check(d, ["board"]).findings if f.rule == "P07"]
+        assert waived() == ["on a board of its own"]
+        d.apply(wire("U1.A", "U1.G"))
+        now, = waived()
+        assert not now, "it is wired otherwise now"
+
+
 def test_an_accepted_problem_holds_only_while_it_is_no_worse():
     with design(rc()) as d:
         with_goal(d)
