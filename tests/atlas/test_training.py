@@ -42,6 +42,11 @@ def python(which):
     return found
 
 
+def needs_mujoco(fn):
+    fn.skip = not os.environ.get("ATLAS_MUJOCO_PYTHON")
+    return fn
+
+
 def ask(which, code, **job):
     """Run a program in another Python. It has `job`, and answers by setting `out`."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")} | {"HF_HUB_OFFLINE": "1"}
@@ -222,6 +227,7 @@ out = {"friction": {name(mujoco.mjtObj.mjOBJ_GEOM, i): float(m.geom_friction[i, 
   "gravity": m.opt.gravity.tolist(), "at": {name(1, i): [d.xpos[i].tolist(), d.xmat[i].tolist()] for i in range(1, m.nbody)}, "blocked": w.blocked(d)}"""
 
 
+@needs_mujoco
 def test_varying_a_value_is_the_same_as_designing_with_it():
     """Each value set in the finished files, against files made of a design that has it."""
     if not python("MUJOCO"):
@@ -293,6 +299,7 @@ def checked(d, seconds, **k):
         return second.check(t)
 
 
+@needs_mujoco
 def test_a_slide_stops_in_mujoco_where_friction_says():
     """v²/2µg, and Atlas within 1 % of it."""
     if not python("MUJOCO"):
@@ -306,6 +313,7 @@ def test_a_slide_stops_in_mujoco_where_friction_says():
     assert g["end"] < .01 * g["went"] and second.headline(r).startswith("block ends")
 
 
+@needs_mujoco
 def test_a_block_stops_at_the_wall_in_mujoco():
     if not python("MUJOCO"):
         return
@@ -320,6 +328,7 @@ def test_a_block_stops_at_the_wall_in_mujoco():
     assert any("bounces isn't in the MuJoCo file" in n for n in second.words(r))
 
 
+@needs_mujoco
 def test_wheels_roll_as_far_as_they_turn():
     """Two turns at one a second with wheels of 60 mm, on a floor that hardly lets them slip: 2 pi r for each, less what they slip while they start."""
     if not python("MUJOCO"):
@@ -332,6 +341,7 @@ def test_wheels_roll_as_far_as_they_turn():
     assert gap(r, "l")["end"] < .01
 
 
+@needs_mujoco
 def test_a_grip_that_holds_is_found_to_be_the_reason():
     """A push between the grip while sliding and the one at rest: Atlas holds it, and MuJoCo, which has only the first, lets it go."""
     if not python("MUJOCO"):
@@ -345,6 +355,7 @@ def test_a_grip_that_holds_is_found_to_be_the_reason():
     assert any("until they slip" in w and "apart instead of" in w for w in second.words(r)), second.words(r)
 
 
+@needs_mujoco
 def test_a_circuit_drives_the_wheels_in_mujoco_too():
     """The motors get the volts that the Arduino let through in Atlas."""
     if not python("MUJOCO"):
@@ -361,6 +372,7 @@ def servo(**k):
                   code={"A1": SWEEP}, lift={"M1": {"at_1ms": 0, "at_2ms": 90, **k}})
 
 
+@needs_mujoco
 def test_a_servo_follows_its_pulses_in_mujoco_too():
     if not python("MUJOCO"):
         return
@@ -369,6 +381,7 @@ def test_a_servo_follows_its_pulses_in_mujoco_too():
     assert g["net"] > 43 and g["end"] < .5, g
 
 
+@needs_mujoco
 def test_a_servo_with_play_keeps_still_in_mujoco():
     """It holds its arm up at one end of the play, as in Atlas, and nothing shakes."""
     if not python("MUJOCO"):
@@ -378,6 +391,7 @@ def test_a_servo_with_play_keeps_still_in_mujoco():
     assert g["net"] > 40 and g["end"] < .6 and not r["warnings"], g
 
 
+@needs_mujoco
 def test_a_plan_a_formula_and_what_cant_be_done_again():
     if not python("MUJOCO"):
         return
@@ -413,6 +427,7 @@ def test_a_run_from_an_older_atlas_is_simulated_again():
         assert r["run"] == n + 2 and any(f"kept as run {n + 2}" in x for x in second.words(r)) and gap(r, "lift")["end"] < .2, r["notes"]
 
 
+@needs_mujoco
 def test_what_mujoco_lacks_is_said_with_its_opinion():
     if not python("MUJOCO"):
         return
@@ -422,6 +437,7 @@ def test_what_mujoco_lacks_is_said_with_its_opinion():
     assert any("Magnets" in x for x in second.words(r)) and any("one grip for each pair" in x for x in second.words(r))
 
 
+@needs_mujoco
 def test_mujoco_going_wrong_stops_the_rest():
     if not python("MUJOCO"):
         return
@@ -447,6 +463,7 @@ for way in (1, -1):
     out[way] = float(np.degrees(d.qpos[m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, job["pushed"])]]))"""
 
 
+@needs_mujoco
 def test_play_is_as_wide_in_mujoco():
     """With one side held, the other goes from one end of the play to the other: between teeth, and between a servo and its arm."""
     if not python("MUJOCO"):
@@ -573,6 +590,7 @@ def test_a_job_says_how_far_it_is():
         assert "(In MuJoCo, 12% done)" in seen[0] and after["state"] == "done" and "doing" not in after, (seen, after)
 
 
+@needs_mujoco
 def test_a_motor_that_lifts_a_load_pulls_with_all_it_has_in_mujoco_too():
     """An arm that needs 4/5 of its motor's torque keeps up with its plan in both, and one that needs 1.2 times as much sinks in both."""
     if not python("MUJOCO"):
@@ -584,6 +602,7 @@ def test_a_motor_that_lifts_a_load_pulls_with_all_it_has_in_mujoco_too():
         assert g["end"] < 1 and (abs(g["net_there"] + 30) < .5 if goes else g["net_there"] > 5), (share, g)
 
 
+@needs_mujoco
 def test_two_motors_on_one_hinge_pull_together_in_mujoco_too():
     """As between two tiles that each hook into the other: one joint closes a loop, and neither motor can lift it alone. It comes back down, so only the way there tells."""
     if not python("MUJOCO"):

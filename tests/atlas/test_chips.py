@@ -177,6 +177,9 @@ def test_the_assistant_can_make_one():
     assert "Failed: " in text and "not 6" in text, text
 
 
+test_chip_runs_in_a_circuit.skip = spice.ngspice() is None
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

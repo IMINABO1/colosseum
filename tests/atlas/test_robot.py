@@ -24,6 +24,11 @@ from atlas.mech.wired import motor
 VOID = around(place="space", medium="vacuum", floor=False)
 
 
+def needs_mujoco(fn):
+    fn.skip = not os.environ.get("ATLAS_MUJOCO_PYTHON")
+    return fn
+
+
 def refused(words, fn, *a, **k):
     try:
         fn(*a, **k)
@@ -701,6 +706,7 @@ def mujoco_has(d, **k):
     return home, r, Path(home.name) / r.name
 
 
+@needs_mujoco
 def test_mujoco_puts_them_there_too():
     if not os.environ.get("ATLAS_MUJOCO_PYTHON"):
         print("     (no Python with MuJoCo was named)")
@@ -725,6 +731,7 @@ def test_mujoco_puts_them_there_too():
     home.cleanup()
 
 
+@needs_mujoco
 def test_mujoco_runs_the_loop_and_keeps_it_closed():
     if not os.environ.get("ATLAS_MUJOCO_PYTHON"):
         return
@@ -745,6 +752,7 @@ def test_mujoco_runs_the_loop_and_keeps_it_closed():
         home.cleanup()
 
 
+@needs_mujoco
 def test_mujoco_turns_the_motor_as_its_numbers_say():
     """In space, the wheel against the body: it ends at 200 rpm, the way that reverse says, and the servo gets to where it is told."""
     if not os.environ.get("ATLAS_MUJOCO_PYTHON"):
@@ -763,6 +771,7 @@ def test_mujoco_turns_the_motor_as_its_numbers_say():
     home.cleanup()
 
 
+@needs_mujoco
 def test_mujoco_sensors_feel_the_floor():
     """The rover drops onto a steel floor and rests: its chip feels 1 g upwards, and its bumper touches with its weight."""
     if not os.environ.get("ATLAS_MUJOCO_PYTHON"):
@@ -775,6 +784,7 @@ def test_mujoco_sensors_feel_the_floor():
     home.cleanup()
 
 
+@needs_mujoco
 def test_mujoco_gears_turn_together():
     if not os.environ.get("ATLAS_MUJOCO_PYTHON"):
         return

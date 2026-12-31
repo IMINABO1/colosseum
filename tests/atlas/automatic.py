@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=Path(__file__).parent, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8").stdout.strip() or Path(__file__).resolve().parents[2] / ".git").parent
 KEPT = ROOT / "build" / "automatic-tests"
 TASK = "Colosseum tests"
-TAKES = ("scripts/modules/atlas", "tests/atlas", "intern/atlas_mcu", "doc/closed-loop-robot", "ATLAS.md", "atlas_deps")
+TAKES = ("scripts/modules/atlas", "tests/atlas", "intern/atlas_mcu", "build_files/utils", "doc/closed-loop-robot", "ATLAS.md", "atlas_deps")
 AWAY = 600              # s without a key or the mouse before nobody counts as here
 SPARE = 5e9             # bytes that have to be free
 MOST = 30               # results that are kept
