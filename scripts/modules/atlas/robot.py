@@ -650,6 +650,10 @@ class Meshes:
         part = self.r.model.components[c].part
         return [f"{self.names[part]}-hit{k + 1}.stl" for k in range(len(self.pieces[part]))]
 
+    def corners(self) -> dict[str, int]:
+        """At most how many corners each convex piece has."""
+        return {file: len(points) for link in self.r.links for c in link.members for file, points in zip(self.solid(c), self.pieces[self.r.model.components[c].part])}
+
     def write(self, folder: Path) -> list[Path]:
         folder.mkdir(parents=True, exist_ok=True)
         out, done = [], set()
@@ -1061,8 +1065,10 @@ def mjcf(r: Robot, meshes: Meshes, where: str = "../meshes", place=None) -> str:
         _el(_el(default, "default", class_=name), "geom", type="mesh", **more)
     asset, world = _el(top, "asset"), _el(top, "worldbody")
     files = {f for k in r.links for c in k.members for f in (meshes.visual(c), *meshes.solid(c))}
+    corners = meshes.corners()
     for f in sorted(files):
-        _el(asset, "mesh", name=f.removesuffix(".stl"), file=f)
+        # Newton leaves a hull 64 corners unless it is told more. A round skid that lost some on one side pulled the rover of doc/robot-learning 60 mm aside in a metre.
+        _el(asset, "mesh", name=f.removesuffix(".stl"), file=f, maxhullvert=n if (n := corners.get(f, 0)) > 64 else None)
     _el(world, "light", pos="0 0 3", dir="0 0 -1", directional="true")
     if around.floor and place is None:
         _el(world, "geom", name="floor", type="plane", size="0 0 0.05", quat=_quat(_tilt(around.floor_tilt)), friction=[around.grip(around.floor_material, around.floor_material), .005, .0001], rgba="0.55 0.5 0.45 1")
@@ -1421,7 +1427,8 @@ def _training(r: Robot, place) -> str:
     return f"""In the scanned room {place.room.spec['file']}:
 
 - MuJoCo: open `mjcf/{r.name}_in_room.xml`. The robot starts where it stands in the design.
-- Isaac Sim and Isaac Lab: load `isaac/room.usda`, import `urdf/{r.name}.urdf` with {'a fixed' if r.held else 'a moving'} base, and put the robot at {_n(p)} m, turned by the quaternion {_n(q)} (w x y z). The room is in the same axes. Set gravity to {_n(place.around.gravity)} m/s². {place.isaac_note()} `isaac` in `train/ranges.json` has the same ranges as events for Isaac Lab. This hasn't been opened in Isaac.
+- Isaac Sim and Isaac Lab: load `isaac/room.usda`, import `urdf/{r.name}.urdf` with {'a fixed' if r.held else 'a moving'} base, and put the robot at {_n(p)} m, turned by the quaternion {_n(q)} (w x y z). The room is in the same axes. Set gravity to {_n(place.around.gravity)} m/s². {place.isaac_note()} `isaac` in `train/ranges.json` has the same ranges as events for Isaac Lab. This robot hasn't been opened in Isaac.
+- Isaac Lab on Newton: import `mjcf/{r.name}.xml` instead, which has the grip, the floor and the motors' friction and rotors, and leave the room's own floor out. Newton doesn't multiply grips.
 
 {vary}
 """

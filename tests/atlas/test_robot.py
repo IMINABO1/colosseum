@@ -647,6 +647,17 @@ def test_meshes_are_closed_in_metres_and_the_pieces_fill_the_part():
             assert (np.einsum("fi,pi->fp", face, h.reshape(-1, 3)) - np.einsum("fi,fi->f", face, h[:, 0])[:, None]).max() < 1e-7
 
 
+def test_a_round_piece_may_keep_all_its_corners():
+    d = make(part("skid", {"type": "box", "size": [40, 30, 3]}, {"type": "cylinder", "d": 24, "h": 11, "at": [0, 0, -11]}), put("skid", ground=True))
+    with tempfile.TemporaryDirectory() as home:
+        robot.export(d, Path(home), name="round")
+        own, said = Path(home) / "round", {}
+        for m in ET.parse(own / "mjcf" / "round.xml").iter("mesh"):
+            said[m.get("file")] = (len(np.unique(read_stl(own / "meshes" / m.get("file"))[0].reshape(-1, 3), axis=0)), m.get("maxhullvert"))
+        many = {k: most for k, (n, most) in said.items() if "-hit" in k and n > 64}
+        assert many and len(many) < len(said) - 1 and all(int(most or 0) >= said[k][0] for k, most in many.items()) and {k for k, (_, most) in said.items() if most} == set(many), said
+
+
 # ---- in MuJoCo itself
 
 ASK = r'''

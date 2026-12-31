@@ -162,7 +162,7 @@ class Place:
 
     def isaac_note(self) -> str:
         parts = "; ".join(f"/Room/Robot/{name} to {_few(on)}" for name, (_, on) in self.isaac_grips()[1].items())
-        return f"Isaac doesn't take grip from a URDF, so bind these physics materials to the robot's parts there: {parts}. Isaac multiplies them with the room's, which gives each two surfaces the grip they have in Colosseum."
+        return f"Isaac doesn't take grip from a URDF, so bind these physics materials to the robot's parts there: {parts}. PhysX multiplies them with the room's, which gives each two surfaces the grip they have in Colosseum."
 
     def notes(self) -> list[str]:
         """What the room loses on the way, and what in it was guessed."""
