@@ -22,7 +22,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from atlas.doc import PAUSED, CommandError, Design, describe_commands, get
 from atlas.elec import analyses, arrange, board, boards, circuit, kits, packages, place, programs, spice, support  # noqa: F401
 from atlas.elec.library import DEVICES, device, props_of
-from atlas.mech import commands  # noqa: F401
+from atlas.mech import commands, contacts  # noqa: F401
 from atlas.rules import RULES, Context, check
 
 ROOT = Path(os.environ.get("ATLAS_PROJECT", "."))      # the design's own folder; here() is where the work goes, which can be a scratch copy
@@ -69,7 +69,7 @@ Models of things from films, games and shows are fine: people build them for fun
 What the person sees: each message ends with the tab they're on, what they've selected and what's hidden. "This", "it" and "those" mean the selection, so act on it and name what you acted on. If it says nothing is selected and you can't tell what they mean, ask. atlas_screen reads it again. When they want parts out of the way, use atlas_show, and when they ask to see, find or zoom to something, use atlas_look: it takes them there, down to one resistor on the board, so never describe where to look or tell them to open a tab. atlas_show changes what they see and nothing in the design. They bring parts back with the Show hidden button or Alt H. Speak of what they can click, never of your tools or their arguments. Every picture you render appears in their chat, so don't link to it.
 
 Rules you can't talk your way round: no two solids share space, every part is held, screws match their threads, holes line up, supplies are inside each device's limits, nothing is shorted.
-Only waive a finding if the person says so. Say plainly what you changed and what is still wrong."""
+Only waive a finding if the person says so. Use add_contact only for parts whose job is to touch, such as a latch, a foot or a stop, with stop only if they meet by moving, and tell the person which you said that about. Say plainly what you changed and what is still wrong."""
 
 mcp = MCPServer("atlas", instructions=GUIDE)
 
@@ -305,7 +305,7 @@ def atlas_check(domain: str = "") -> str:
     d = design()
     r, offers = check(d, (domain,) if domain else None), reuse.offer_words(d)
     idle = [k for k, n in r.ran.items() if not n]
-    return _j({**r.as_dict(), **{k: [a.as_dict() for a in alerts.gather(fs, d.data)] for k, fs in (("errors", r.errors), ("warnings", r.warnings))}, "summary": f"{len(r.errors)} errors, {len(r.warnings)} warnings" + (f"; no rules ran for {', '.join(idle)}, because they are all off" if idle else ""), **({"remembered": offers} if offers else {})})
+    return _j({**r.as_dict(), **{k: [a.as_dict() for a in alerts.gather(fs, d.data)] for k, fs in (("errors", r.errors), ("warnings", r.warnings))}, "summary": f"{len(r.errors)} errors, {len(r.warnings)} warnings" + (f"; no rules ran for {', '.join(idle)}, because they are all off" if idle else ""), **({"meant_contacts": said} if (said := contacts.in_words(d.data, r.met)) and "mech" in r.ran else {}), **({"remembered": offers} if offers else {})})
 
 
 @tool

@@ -13,6 +13,8 @@ from .rules import ERROR, Finding, _where_key, stem
 LOOK_BACK = 12          # changes to try when several were made between two checks
 RUNS_INTO = {"M01": ("{hub} runs into {others}", "{pair} are in the same space in {n} places"),
              "M05": ("{hub} and {others} hit each other as things move", "{pair} hit each other as things move, in {n} places")}
+PRESS = "touch already, and press on each other as things move"
+TOUCHING = f"{{hub}} and {{others}} {PRESS}", f"{{pair}} {PRESS}, in {{n}} places"
 
 
 @dataclass
@@ -60,9 +62,9 @@ def gather(findings: list[Finding], data: dict) -> list[Alert]:
     group = {c: name for name, ids in data["assembly"].get("groups", {}).items() for c in ids}
     for f in findings:
         if not f.waived:
-            piles.setdefault((f.rule, f.title, f.severity, f.since.get("rev", 0)), []).append(f)
+            piles.setdefault((f.rule, f.title, f.severity, f.since.get("rev", 0), f.touching), []).append(f)
     out = []
-    for (rule, title, _, _), fs in piles.items():
+    for (rule, title, *_), fs in piles.items():
         named, bare = [f for f in fs if 0 < len(f.where.get("parts", ())) <= 2], [f for f in fs if not 0 < len(f.where.get("parts", ())) <= 2]
         kind = lambda f: tuple(sorted({comps.get(p, {}).get("part", p) for p in f.where["parts"]}))
         while named:
@@ -78,7 +80,7 @@ def gather(findings: list[Finding], data: dict) -> list[Alert]:
         many = len(bare) > 2 and all(_where_key(f.where) for f in bare)
         if many:
             out.append(_alert(rule, title, bare))
-        out += [Alert(stem(f.key), [f], f.title) for f in named + (bare if not many else [])]
+        out += [Alert(stem(f.key), [f], f"{' and '.join(f.where['parts'])} {PRESS}" if f.touching else f.title) for f in named + (bare if not many else [])]
     order = {id(f): i for i, f in enumerate(findings)}
     return sorted(out, key=lambda a: (a.worst.severity != ERROR, -a.since.get("rev", 0), min(order[id(f)] for f in a.findings)))
 
@@ -94,20 +96,21 @@ def _together(others: list[str], group: dict[str, str]) -> str:
 def _alert(rule, title, fs, hub="", pair=(), group={}) -> Alert:
     fs = sorted(fs, key=lambda f: -(f.measured or 0) if rule == "M01" else 0)
     others = list(dict.fromkeys(p for f in fs for p in f.where.get("parts", ()) if p != hub))
+    runs_into = TOUCHING if fs[0].touching else RUNS_INTO.get(rule)
     if hub:
         n = len(others) or len(fs)
-        text = RUNS_INTO.get(rule, ("",))[0] if others else ""
+        text = runs_into[0] if runs_into and others else ""
         head = (text or (title + ": {hub} with {n} other parts" if others else title + ": {hub}, in {n} places")).format(hub=hub, n=n, others=_together(others, group))
         if n == 1:
-            head = f"{title}: {hub} and {others[0]}" if others else f"{title}: {hub}"
+            head = f"{hub} and {others[0]} {PRESS}" if fs[0].touching else f"{title}: {hub} and {others[0]}" if others else f"{title}: {hub}"
     elif pair:
-        text = RUNS_INTO[rule][1] if rule in RUNS_INTO and len(pair) == 2 else title + ": {pair}, in {n} places"
+        text = runs_into[1] if runs_into and len(pair) == 2 else title + ": {pair}, in {n} places"
         head = text.format(pair=" and ".join(pair), n=len(fs))
     else:
         head = f"{title}, in {len(fs)} places"
         others = list(dict.fromkeys(_where_key(f.where) for f in fs))
     since = fs[0].since.get("rev", 0)
-    return Alert(f"{rule}:{title}:{hub or '+'.join(pair)}*{since}", fs, head, hub, others)
+    return Alert(f"{rule}:{title}:{hub or '+'.join(pair)}{'~' * fs[0].touching}*{since}", fs, head, hub, others)
 
 
 # ---- which change brought it

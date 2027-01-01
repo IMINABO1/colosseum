@@ -8,6 +8,7 @@ from test_motion import around, make, near, part, put, run  # noqa: E402
 from atlas.doc import CommandError  # noqa: E402
 from atlas.mech import rules  # noqa: E402
 from atlas.mech.model import Model  # noqa: E402
+from atlas.rules import Context  # noqa: E402
 
 NOTHING = around(gravity=0, medium="vacuum", floor=False)
 
@@ -107,15 +108,11 @@ def test_the_check_moves_them_together():
              {"do": "add_joint", "a": "small.teeth.top", "b": "arm_a.c", "type": "rigid"}, {"do": "add_joint", "a": "big.teeth.top", "b": "arm_b.c", "type": "rigid"}, {"do": "gear_joints", "a": "ja", "b": "jb"})
 
     def found():
-        m = Model.of(d)
-
-        class All:
-            model, data = m, d.data
-        return [f.measured if hasattr(f, "measured") else f for f in getattr(rules.sweep, "fn", rules.sweep)(All)]
+        return [f.measured for f in rules.sweep(Context(d))]
     hits = found()
     assert len(hits) == 1, hits
     lean = next(a / 100 for a in range(9000) if 37 * math.sin(math.radians(a / 100)) + 3 * math.cos(math.radians(a / 100)) > 15)
-    assert abs(abs(hits[0] if isinstance(hits[0], float) else hits[0]["measured"]) - lean) < 1.5, (hits, lean)
+    assert abs(abs(hits[0]) - lean) < 1.5, (hits, lean)
     d._one({"do": "set_joint", "id": "jb", "changes": {"limits": [-15, 15]}}, 0)
     assert not found()
 

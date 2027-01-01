@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import code_tests, goals, outside, runs, toolchain
 from .doc import FILE, SOLIDS, CommandError, Design, OldVersion, command
+from .mech import contacts
 from .rules import DOMAINS, END, ERROR, OFF, UNBUILT, UNSEEN, WARNING, _covers, all_rules, check, stem
 from .versions import Versions, _text, _write
 
@@ -170,6 +171,7 @@ def review(design: Design, since: dict | None = None, made: dict | None = None) 
     limits = [{"rule": id, "title": rules[id].title, "limit": k, "was": rules[id].limits.get(k), "now": x} for id, kept in data["rules"]["limits"].items() if id in rules for k, x in kept.items() if rules[id].limits.get(k) != x]
     aims = sum(r["id"].partition(":")[0] in ("goal", "code_test", "assert") for r in rows)
     remarks = [] if aims else ["Nothing in the design says what it has to do: it has no goals, code tests or rules of its own. So this only shows that nothing known is wrong with it."]
+    remarks += contacts.in_words(data, report.met)
     return {"version": v.number if v else 0, "ready": bool(rows) and all(r["state"] in GOOD for r in rows), "rows": rows, "warnings": warnings, "off": off, "limits": limits, "remarks": remarks, "needs": want}
 
 

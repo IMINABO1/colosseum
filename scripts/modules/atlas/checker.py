@@ -39,7 +39,7 @@ class Checker:
             if "apart" in told:
                 apart(told["apart"])
             else:
-                return Report([Finding(**f) for f in told["findings"]], told["device_state"], told["ran"])
+                return Report([Finding(**f) for f in told["findings"]], told["device_state"], told["ran"], told["met"])
         raise ValueError("the checks stopped by themselves")
 
     def stop(self):

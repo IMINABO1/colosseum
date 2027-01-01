@@ -14,6 +14,7 @@ from .. import alerts, view
 from ..doc import CommandError
 from ..elec import packages, programs
 from ..elec.library import fmt, parse_value
+from ..mech import contacts
 from ..mech import motion as mechanics
 from ..mech.commands import _members
 from ..pad import COLORS
@@ -470,6 +471,9 @@ def list_checks(la, context, wide=None):
         if dated and not a.since and (i == 0 or S.alerts[i - 1].since or S.alerts[i - 1].worst.severity != a.worst.severity):
             la.label(text=f"Older {'problems' if a.worst.severity == 'error' else 'warnings'}")
         _alert(la.box(), context, a, shown and shown[0] is a, wide)
+    if not S.stale:
+        for said in contacts.in_words(S.data, r.met):
+            paragraphs(la, context, said, "LINKED", 3, wide)
     waived = [f for f in r.findings if f.waived]
     if waived:
         la.label(text=f"{len(waived)} accepted by you")
@@ -484,6 +488,8 @@ def _alert(b, context, a, shown, wide):
     paragraphs(say, context, a.head, ICONS.get(f.severity, "INFO"), 11, wide)
     top.operator("atlas.show_finding", text="", icon="VIEWZOOM", depress=bool(shown)).key = a.key
     top.operator("atlas.accept", text="", icon="CHECKBOX_DEHLT").key = a.key
+    if f.touching:
+        b.operator("atlas.meant_to_touch", icon="LINKED").key = a.key
     if a.since:
         paragraphs(b, context, alerts.in_words(a.since) + ".", "TIME", 3, wide)
         if a.since.get("note") and a.since["rev"] in S.steps:
@@ -955,6 +961,37 @@ class ATLAS_OT_accept(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ATLAS_OT_meant_to_touch(bpy.types.Operator):
+    """Say that these are meant to touch, such as a hook and its catch. They may then meet as things move, and what is hit behind them is still found"""
+    bl_idname, bl_label = "atlas.meant_to_touch", "They are meant to touch"
+    key: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    why: StringProperty(name="What for", options={"SKIP_SAVE"})
+
+    def said(self) -> list[dict]:
+        return contacts.to_say(S.data, self.pairs, self.why)
+
+    def look(self):
+        a, _ = _found(self.key)
+        self.pairs = [f.where["parts"] for f in a.findings] if a else []
+
+    def invoke(self, context, event):
+        self.look()         # now, because the list is made anew when the checks run while this is open
+        return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def draw(self, context):
+        la = self.layout
+        for c in self.said()[:8]:
+            la.label(text=f"Every {c['a']} and every {c['b']}" if c.get("parts") else f"{c['a']} and {c['b']}", icon="DOT")
+        la.prop(self, "why")
+
+    def execute(self, context):
+        if not hasattr(self, "pairs"):
+            self.look()
+        if self.why.strip() and (said := self.said()):
+            S.do(*said, note="say what is meant to touch")
+        return {"FINISHED"}
+
+
 class ATLAS_OT_open(bpy.types.Operator):
     """Open a design folder"""
     bl_idname, bl_label = "atlas.open", "Open design"
@@ -1374,7 +1411,7 @@ _old_node_header = None
 _hidden: list = []
 _saved: list = []
 CLASSES = [AtlasField, AtlasSettings, ATLAS_OT_select_tag, ATLAS_OT_feature, ATLAS_OT_delete_feature, ATLAS_OT_add_dim, ATLAS_OT_to_board, ATLAS_OT_new_board, ATLAS_OT_simulate, ATLAS_OT_show_finding, ATLAS_OT_open_alert, ATLAS_OT_undo_since, ATLAS_OT_explode, ATLAS_OT_open_checks, ATLAS_OT_close_checks,
-           ATLAS_OT_accept, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_part, ATLAS_MT_face]
+           ATLAS_OT_accept, ATLAS_OT_meant_to_touch, ATLAS_OT_open, ATLAS_OT_import_design, ATLAS_OT_dismiss_notes, ATLAS_OT_new, ATLAS_OT_export, ATLAS_OT_example, ATLAS_MT_examples, ATLAS_MT_file, ATLAS_MT_edit, ATLAS_MT_add, ATLAS_MT_part, ATLAS_MT_face]
 PANELS = [*_pair(SelectionPanel, "selected"), *_pair(DimsPanel, "dims"), _pair(PartsPanel, "assembly")[0], *_pair(ChecksPanel, "checks"), *_pair(ReleasePanel, "releases"), *_pair(ChangesPanel, "changes"), *_pair(HistoryPanel, "history"), ATLAS_PT_problems]
 
 

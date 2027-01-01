@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ..rules import WARNING, found, rule
-from . import gdt, stack  # noqa: F401
+from . import contacts, gdt, stack  # noqa: F401
 from .model import MATERIALS, _aabb, _mat, _once, _touch, known, material, material_name, seen_from
 from .part import THREADS
 
@@ -185,10 +185,13 @@ def mobility(ctx):
 SHORT = 1.5         # mm to stay before a collision, which is found up to half a mm too late, so that about 1 is left
 
 
-@rule("M05", "Hits something as it moves", "mech")
+@rule("M05", "Hits something as it moves", "mech", touch_mm=0.5, press_mm=2.0)
 def sweep(ctx):
-    """Moves each joint through its limits, or as far as it can go if it has none, and looks for collisions."""
-    m = ctx.model
+    """Moves each joint through its limits, or as far as it can go if it has none, and looks for collisions. Parts that are meant to touch may meet, and what lies behind them is still looked for.
+    Parts touch already if they are within touch_mm of each other as they stand, and hit before they moved by press_mm."""
+    m, meant = ctx.model, contacts.Meant(ctx.data)
+    for id in meant.lost:
+        yield found(f"The contact {id} is between things that aren't in the assembly any more.", "Take it away with remove_contact, or say it again for what is there now.", severity=WARNING, title="Meant contact of nothing", features=[id])
     rest = {frozenset((o["a"], o["b"])) for o in m.overlaps(exact=False)}
     still = _Still(m)
     for j in m.joints.values():
@@ -204,20 +207,27 @@ def sweep(ctx):
         if j.id in m.meshes:        # it goes round with the joint it follows
             continue
         lim = _limits(m, j)
-        hits = _collisions(m, j, carried, rest, lim, still)
+        hits, met = _collisions(m, j, carried, rest, lim, still, meant, (ctx.limit("M05", "touch_mm"), ctx.limit("M05", "press_mm")))
+        for id in met:
+            ctx.met[id] = ctx.met.get(id, 0) + 1
         if not hits:
             continue
         ends = sorted(hits)
         hits.sort(key=lambda h: abs(h[0] - j.value))
         if not lim and hits[0][1:3] == hits[-1][1:3]:     # it goes all the way round to the same thing
             del hits[1:]
-        for v, a, b, short, per_mm in hits:        # each way by itself, so that accepting one never hides the other
+        for v, a, b, short, _, touching in hits:        # each way by itself, so that accepting one never hides the other
             low, high = (math.ceil(ends[0][3] * 10 - 1e-6) / 10, math.floor(ends[-1][3] * 10 + 1e-6) / 10) if len(ends) > 1 else 2 * [(math.ceil(short * 10 - 1e-6) if v < j.value else math.floor(short * 10 + 1e-6)) / 10]
             room = f"between {low:g} and {high:g}{unit}" if len(ends) > 1 else f"{'above' if v < j.value else 'below'} {low:g}{unit}"
             left = min(abs(h[0] - h[3]) / h[4] for h in ends)
-            yield found(f"{a} hits {b} when {j.id} reaches {v:.1f}{unit}." + ("" if lim else " The joint has no limits, so nothing stops it."),
-                        f"Keep {j.id} {room}, {'about' if left > SHORT - .01 else 'less than'} 1 mm short of where they touch, or clear the space.",
-                        measured=round(v, 1), unit=unit.strip(), joints=[j.id], parts=[a, b])
+            keep = f"Keep {j.id} {room}, {'about' if left > SHORT - .01 else 'less than'} 1 mm short of where they touch, or clear the space."
+            gap = still.between(a, b)[1] if touching else 0
+            if touching:
+                keep = "If they are meant to touch there, say so with add_contact. If not, " + ("give them more room." if len(ends) > 1 and low >= high else keep[0].lower() + keep[1:])
+            f = found(f"{a} hits {b} when {j.id} reaches {v:.1f}{unit}." + (f" They are only {gap:.1f} mm apart as they stand." if touching and gap >= .05 else " They touch already as they stand." if touching else "") + ("" if lim else " The joint has no limits, so nothing stops it."),
+                      keep, measured=round(v, 1), unit=unit.strip(), joints=[j.id], parts=[a, b])
+            f.touching = touching
+            yield f
 
 
 class _Still:
@@ -262,8 +272,9 @@ def _distance(a, box_a, b, box_b) -> float:
     return 20.0
 
 
-def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str, float, float]]:
-    """The first collision each way from where the joint is now: (joint value, moving part, what it hits, a joint value a little before that, and how far the joint goes for each mm of the part).
+def _collisions(m, j, carried, rest, lim, still, meant, touch) -> tuple[list[tuple[float, str, str, float, float, bool]], list[str]]:
+    """The first collision each way from where the joint is now: (joint value, moving part, what it hits, a joint value a little before that, and how far the joint goes for each mm of the part, whether they touch already). And the contacts that are met on the way, once for each way.
+    touch: how near parts are that touch already, and how far they move at most until they hit.
 
     Two parts a distance g apart can't meet before one of them has moved g, so each step can be that long and nothing
     thin is jumped over. Parts already in contact are followed in steps of half a millimetre."""
@@ -282,13 +293,13 @@ def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str, 
     start = min(max(j.value, lim[0]), lim[1]) if lim else j.value
     one = np.vstack([place(j.value + 1), [0, 0, 0, 1]])       # tells the way it moves
     ways: dict = {}
-    out = []
+    out, met = [], []
     for way in (1, -1):
-        best = None
+        best, done = None, set()
         stop = lim[way > 0] if lim and math.isfinite(lim[way > 0]) else None
         pairs = ((a, b) for a in carried for b in train.others[a]) if train else swept.near(carried, turn, way, start == j.value, None if stop is None else (stop - start) * way)
         for a, b in pairs:
-            if frozenset((a, b)) in rest:
+            if frozenset((a, b)) in rest or (contact := meant(a, b)) in done:
                 continue
             if train:
                 per_mm, end = train.per_mm(a, b), start + way * train.span(a, b)
@@ -303,7 +314,7 @@ def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str, 
                     end = start + way * max(0.0, (its_high - low) if way > 0 else (high - its_low))
             if stop is not None:
                 end = stop
-            if best:
+            if best and not contact:
                 end = max(end, best[0]) if way < 0 else min(end, best[0])
             if train:
                 v = _first_touch(still, a, b, at, j.value, start, end, way, per_mm, b in carried)
@@ -313,12 +324,18 @@ def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str, 
                 key = "swing", still.serial[a], still.serial[b], turn, seen_from(still.at[a], still.at[b]), ways[a], round(start - j.value, 6), round(end - j.value, 6)
                 v = known(key, lambda: None if (x := _first_touch(still, a, b, at, j.value, start, end, way, per_mm)) is None else x - j.value)
                 v = None if v is None else v + j.value
-            if v is not None:
-                best = (v, a, b, per_mm)
+            if v is None:
+                continue
+            touching = abs(v - j.value) <= touch[1] * per_mm and still.between(a, b)[1] <= touch[0]
+            if contact and (touching or contact in meant.stops):
+                done.add(contact)
+            elif best is None or abs(v - start) <= abs(best[0] - start):
+                best = (v, a, b, per_mm, touching)
+        met += done
         if best and best[0] not in [h[0] for h in out]:
-            v, a, b, per_mm = best
-            out.append((v, a, b, v - way * min(SHORT * per_mm, abs(v - start)), per_mm))
-    return out
+            v, a, b, per_mm, touching = best
+            out.append((v, a, b, v - way * min(SHORT * per_mm, abs(v - start)), per_mm, touching))
+    return out, met
 
 
 class _Swept:

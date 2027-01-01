@@ -35,10 +35,11 @@ class Finding:
     waived: str = ""
     since: dict = field(default_factory=dict)       # the change it came with; see alerts.date
     bound: str = ""         # what accepting it holds for, when that is more than the number measured and its limit
+    touching: bool = False      # the parts are against each other already as they stand, so that they may be meant to touch
     accepted_before: str = ""       # why it was accepted once, if that doesn't hold for it as it is now
 
     def as_dict(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if v not in (None, "", {}, []) and k != "bound"}
+        return {k: v for k, v in asdict(self).items() if v not in (None, "", {}, []) and v is not False and k != "bound"}
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,7 @@ class Context:
         self.design = design
         self.data = design.data
         self.device_state: dict[str, dict] = {}
+        self.met: dict[str, int] = {}       # the contacts that are meant, and in how many places parts meet there as they move
 
     @cached_property
     def params(self):
@@ -117,6 +119,7 @@ class Report:
     findings: list[Finding]
     device_state: dict
     ran: dict[str, int]
+    met: dict[str, int] = field(default_factory=dict)
 
     @property
     def errors(self):
@@ -254,7 +257,7 @@ def check(design, domains: Iterable[str] | None = None, ctx: Context | None = No
         from . import code_tests
         findings += code_tests.findings(design.root, design.data, ctx.ckt)
     findings.sort(key=lambda f: (bool(f.waived), f.severity != ERROR, f.rule))
-    return Report(findings, ctx.device_state, ran)
+    return Report(findings, ctx.device_state, ran, ctx.met)
 
 
 def _run(r, ctx) -> list[Finding]:

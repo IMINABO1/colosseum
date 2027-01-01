@@ -356,6 +356,7 @@ class State:
             if rev == self.version:
                 self.report.findings = sorted(self.report.findings + rep.findings, key=lambda f: (bool(f.waived), f.severity != "error", f.rule))
                 self.report.ran.update(rep.ran)
+                self.report.met = rep.met
                 self.stale = False
                 self._weigh()
                 self._tell_new()

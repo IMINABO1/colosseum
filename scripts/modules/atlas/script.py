@@ -837,11 +837,11 @@ class _Check:
         from .doc import add_assert, set_rule
         from .elec.circuit import place_module
         from .harness import Harness, set_harness
-        from .mech import loads, stack, surroundings
+        from .mech import contacts, loads, stack, surroundings
         from .trials import set_range
         d = self.d
         rules, now, old = d.data["rules"], d.data["surroundings"], self.old["surroundings"]
-        known = ("severity", "waive", "asserts", "limits", "tolerances", "fits", "load_cases", "goals", "tests", "ranges")
+        known = ("severity", "waive", "asserts", "limits", "tolerances", "fits", "contacts", "load_cases", "goals", "tests", "ranges")
         if extra := [k for k in rules if k not in known and k not in self.old["rules"]]:
             raise _At(("rules", extra[0]), f"rules has no {extra[0]}; it has {', '.join(known)}")
         for k in self.changed("rules", "asserts"):
@@ -857,6 +857,8 @@ class _Check:
             self.replay(("rules", "tolerances"), k, stack.set_tolerance, k, *numbers(rules["tolerances"][k], 2, k))
         for k in self.changed("rules", "fits"):
             self.replay(("rules", "fits"), k, stack.add_fit, k, **rules["fits"][k])
+        for k in self.changed("rules", "contacts"):
+            self.replay(("rules", "contacts"), k, contacts.add_contact, k, **rules["contacts"][k])
         for k in self.changed("rules", loads.CASES):
             self.replay(("rules", loads.CASES), k, loads.add_load_case, k, **rules[loads.CASES][k])
         for k in self.changed("rules", "goals"):
@@ -913,6 +915,7 @@ LINES = {
     "Screw": ("joints", 'fastener("screw_1.seat", through=["lid.h.1"], into="base.post.1")'), "Group": ("groups", 'set("Left arm", ["arm", "hand"])'),
     "Symbol": ("symbols", 'R1 = symbol("R", at=[0, 0], props={"ohms": 1000})'), "Wire": ("wires", 'wire("R1.1", "R2.1")'), "Net label": ("labels", 'label("GND", at=[0, 0])'),
     "Tolerance": ("rules.tolerances", 'set("=wall", [0.2, 0.2])'), "Fit": ("rules.fits", 'lid_clears = item(a="base.rim", b="lid.under", least=0.1)'),
+    "Meant contact": ("rules.contacts", 'latch = item(a="hook", b="catch", why="the hook holds the lid")'),
     "Code test": ("rules.tests", 'button = item(test="""\nSW1 = closed\nwait 50 ms\ncheck A1.D9 = high\n""")'),
     "Own rule": ("rules.asserts", 'light = expect("mass(\'*\') < 500", why="to be carried")'),
     "Load case": ("rules.load_cases", 'push = item(on=["lid"], supports=[{"at": "lid.under", "hold": "all"}], loads=[{"on": "lid.>Z", "force": [0, 0, -10]}], needs={"safety": 2}, kind="steady")')}
