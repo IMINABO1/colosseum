@@ -28,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SPARE = 2e9             # bytes that have to stay free
 AVR = "1.8.8"
+TAR = Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/tar.exe")
 
 
 class Failed(Exception):
@@ -50,9 +51,20 @@ def call(args, **k) -> str:
     return p.stdout
 
 
+def cmake() -> str | None:
+    return next((str(f) for at in ("atlas_deps/headless/cmake/data/bin", "build_tools_venv/Lib/site-packages/cmake/data/bin") if (f := HERE.parent / at / "cmake.exe").is_file()), None) or shutil.which("cmake")
+
+
 def unpack(packed: Path, to: Path, parts: list[str]):
-    """With the tar that Windows brings, which also opens .7z."""
-    p = subprocess.run([str(Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/tar.exe")), "-xf", str(packed), "-C", str(to), *parts], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    """With the tar that Windows brings, which also opens .7z. The one of Windows 10 and Server 2022 can't read how ngspice is packed; CMake can."""
+    p = subprocess.run([str(TAR), "-xf", str(packed), "-C", str(to), *parts], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    if "LZMA codec is unsupported" in p.stdout:
+        if (other := cmake()) is None:
+            raise Failed("the tar of this Windows can't open it. Install CMake (https://cmake.org/download/) and try again")
+        call([other, "-E", "tar", "xf", packed, "--", *parts], cwd=to)
+        if gone := [x for x in parts if not (to / x).exists()]:
+            raise Failed(f"{', '.join(gone)}: not found in it")
+        return
     # It ends with 1 over any name in the archive that it can't read, also in a part nobody asked for: some of ngspice's examples have one.
     wrong = [line for line in p.stdout.splitlines() if "empty or unreadable filename" not in line and "Error exit delayed" not in line]
     if p.returncode and (wrong or p.returncode != 1):
@@ -191,15 +203,15 @@ class Engines:
         return "older than their source" if max(f.stat().st_mtime for f in from_) > min(f.stat().st_mtime for f in made) else ""
 
     def get(self):
-        cmake = next((str(f) for f in HERE.glob("headless/cmake/data/bin/cmake.exe")), None) or shutil.which("cmake")
-        if cmake is None:
+        tool = cmake()
+        if tool is None:
             raise Failed("CMake is missing, which comes with the Python packages")
         at = self.root / "build" / "headless"
         try:
-            call([cmake, "-S", self.root / "build_files" / "colosseum_headless", "-B", at])
+            call([tool, "-S", self.root / "build_files" / "colosseum_headless", "-B", at])
         except Failed as e:
             raise Failed(f"{e}\nIf there is no C++ compiler yet, install the Build Tools for Visual Studio with \"Desktop development with C++\": https://visualstudio.microsoft.com/downloads/") from None
-        call([cmake, "--build", at, "--config", "Release", "--parallel", str(os.cpu_count() or 4)])
+        call([tool, "--build", at, "--config", "Release", "--parallel", str(os.cpu_count() or 4)])
         for f in ENGINES:       # one that came out the same isn't written again
             os.utime(self.root / "build" / "lib" / f)
 

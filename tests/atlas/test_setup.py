@@ -113,6 +113,31 @@ def test_an_archive_is_only_taken_with_the_right_file_in_it():
         assert "couldn't be downloaded" in quietly([gone], True, False)[1]
 
 
+def test_cmake_opens_what_the_tar_of_an_older_windows_cannot():
+    with place() as base:
+        inside = base / "make" / "Top" / "bin"
+        inside.mkdir(parents=True)
+        (inside / "tool.exe").write_bytes(b"the real one")
+        (base / "make" / "Top" / "one.txt").write_bytes(b"not wanted")
+        subprocess.run([setup.TAR, "--format", "7zip", "-cf", str(base / "a.7z"), "-C", str(base / "make"), "Top"], check=True)
+        older, real = base / "tar.cmd", setup.TAR
+        older.write_text("@echo tar.exe: LZMA codec is unsupported\n@exit /b 1\n")
+        setup.TAR = older
+        try:
+            (base / "open").mkdir()
+            setup.unpack(base / "a.7z", base / "open", ["Top/bin"])
+            assert [f.name for f in (base / "open" / "Top").iterdir()] == ["bin"] and (base / "open" / "Top" / "bin" / "tool.exe").read_bytes() == b"the real one"
+            try:
+                setup.unpack(base / "a.7z", base / "open", ["Top/none"])
+                assert False, "a part that isn't in it was not missed"
+            except setup.Failed as e:
+                assert "Top/none" in str(e)
+        finally:
+            setup.TAR = real
+
+test_cmake_opens_what_the_tar_of_an_older_windows_cannot.skip = setup.cmake() is None
+
+
 def test_a_folder_in_use_is_left_as_it_was():
     with place() as base:
         assert quietly([packages(base, wheel(base / "shop", "alpha", "1.0"))], True, False)[0] == 0
