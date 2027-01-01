@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import alerts, bound
 from .doc import Design
+from .mech.apart import boxes_of
 from .rules import Context, Finding, Report, check
 
 
@@ -19,7 +20,7 @@ class Checker:
         self.process: subprocess.Popen | None = None
 
     def run(self, python: str, data: dict, apart, root=None, watch=False) -> Report:
-        """The report. apart is told early how far each part goes when the design is exploded, since the checks take longer.
+        """The report. apart is told early how the design comes apart, as mech.apart.exploded takes it, since the checks take longer.
         watch: this is the design as it is now, so remember what was found, to tell later which change brought something new."""
         for last in (False, True):
             if self.process is None or self.process.poll() is not None:
@@ -56,10 +57,10 @@ def _start(python: str) -> subprocess.Popen:
 def answers(data: dict, root=None, watch=False):
     design = Design.from_data(data)
     design.root = Path(root) if root else None
-    ctx, apart = Context(design), {}
+    ctx, apart = Context(design), {"boxes": {}, "steps": []}
     try:
         ctx.model.order = ctx.model.removal_order()
-        apart = {k: [float(x) for x in v] for k, v in ctx.model.exploded(ctx.model.order).items()}
+        apart = {"boxes": boxes_of(ctx.model), "steps": ctx.model.order}
     except Exception:
         traceback.print_exc()
     yield {"apart": apart}

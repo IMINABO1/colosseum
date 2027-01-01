@@ -252,6 +252,7 @@ def _size(got, k) -> float:
 
 def spread(self, context):
     """Exploded it needs more room."""
+    scene.moved_slider("play_explode")
     _closer(_play["near"])
 
 
@@ -376,15 +377,15 @@ def _apart(got, where, middle, now) -> dict:
     lead = name if where.get(name) is not None else max((k for k, p in got["pieces"].items() if p["of"] == name and where.get(k) is not None), key=lambda k: got["pieces"][k]["mm3"], default=None)
     if lead is None:
         return where
-    parts, ways = scene.model().components, scene.ways()
+    parts, ways, only = scene.model().components, scene.ways("play_explode"), scene.taken("play_explode")
     home = scene.matrix(parts[name].loc)
     turn = (where[lead].to_quaternion() @ home.to_quaternion().inverted())
     out = {}
     for k, at in where.items():
-        if at is None:
-            out[k] = None
-            continue
         c = got["pieces"][k]["of"] if k in got["pieces"] else k
+        if at is None or only and not {k, c} & only:
+            out[k] = at
+            continue
         way = turn @ Vector(map(float, ways.get(c, (0, 0, 0))))
         if k != c:
             way += turn @ (scene.matrix(parts[c].loc).to_quaternion() @ (_play["middles"][k] - _play["middles"][c])) * .7

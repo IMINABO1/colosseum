@@ -61,6 +61,22 @@ def test_good_box_passes_and_comes_apart():
     assert m.freedom()["dof"] == 0
 
 
+def test_only_the_chosen_parts_come_out():
+    m = Model.of(box_design())
+    whole = m.exploded()
+    for only in ({"s1"}, {"lid"}, {"s1", "s2", "lid"}, {"lid", "base"}):
+        off = m.exploded(only=only)
+        assert {k for k, v in off.items() if v.any()} == only - {"base"}, (only, off)
+    # The lid goes past the heads of the screws that stay, and a screw doesn't have to make room for a lid that stays.
+    boxes = apart.boxes_of(m)
+    assert boxes["lid"][2] + m.exploded(only={"lid"})["lid"][2] > boxes["s1"][5]
+    assert 0 < m.exploded(only={"s1"})["s1"][2] < whole["s1"][2]
+    both = m.exploded(only={"s1", "lid"})
+    assert boxes["s1"][2] + both["s1"][2] > boxes["lid"][5] + both["lid"][2]
+    assert not any(v.any() for v in m.exploded(only={"base"}).values()), "the others come off the base"
+    assert all((a == b).all() for a, b in zip(m.exploded(only=set(m.components)).values(), whole.values()))
+
+
 def test_one_part_and_no_parts():
     d = make({"do": "add_part", "name": "base", "features": [f("body", "box", size=[60, 40, 20])]}, {"do": "add_component", "part": "base", "ground": True})
     assert Model.of(d).freedom()["dof"] == 0
@@ -160,6 +176,8 @@ def test_parts_that_only_come_out_together():
     assert set(steps[0][0]) == {"motor", "wheel"} and steps[0][1] == (0, 0, 1) and len(steps) == 2 and abs(steps[1][1][2]) < 1e-9, steps
     off = m.exploded(steps)
     assert min(off["motor"][2], off["wheel"][2]) > 10 and abs(off["motor"] - off["wheel"]).max() > 5, off
+    off = m.exploded(steps, {"wheel"})
+    assert off["wheel"][2] > 10 and not off["motor"].any() and not off["tray"].any(), off
     d._one({"do": "add_feature", "part": "tray", "feature": f("roof", "box", size=[24, 20, 2], at=[0, 0, 20])}, 0)
     hit = next(x for x in check(d, ["mech"]).errors if x.rule == "M09")
     assert set(hit.where["parts"]) == {"motor", "wheel"}

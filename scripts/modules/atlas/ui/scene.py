@@ -34,6 +34,8 @@ CRUMBS = "Atlas pieces"
 _glow: dict = {"ids": (), "pinned": (), "mouse": (0, 0), "at": (0, 0), "wide": 0, "fills": {}}
 _chosen: set = set()
 _trial: dict = {}        # part to how it would look, while one of its faces is dragged
+_only: dict[str, tuple] = {}     # by slider: the design's folder, and the parts that were selected when it began to be pulled apart
+_ways: dict = {"of": None, "ways": {}}
 _glide = {"name": "", "to": None, "begun": None, "start": 0.0, "each": None}
 
 
@@ -370,12 +372,51 @@ def offsets() -> dict:
     amount = S.opts.explode
     if amount <= 0 or _moved or model() is None or not model().components:
         return {}
-    return {k: Vector(map(float, v)) * amount for k, v in ways().items()}
+    return {k: Vector(map(float, v)) * amount for k, v in ways("explode").items()}
 
 
-def ways() -> dict:
-    """How far each part goes when it is fully exploded, as the checks last found it: working it out here would freeze the window."""
-    return S.apart[1] if _known() else {}
+def ways(name: str) -> dict:
+    """How far each part goes when this slider is at its end. The checks find the way out, because that would freeze the window here."""
+    if not _known():
+        return {}
+    only = taken(name)
+    if _ways["of"] is None or _ways["of"][0] is not S.apart or _ways["of"][1] != only:
+        from ..mech.apart import exploded
+        _ways.update(of=(S.apart, only), ways=exploded(**S.apart[1], only=only and {k.partition("~")[0] for k in only}))
+    return _ways["ways"]
+
+
+def picked() -> frozenset:
+    """The parts and broken pieces that are selected."""
+    return frozenset(t.partition(":")[2] for t in S.selected if t.startswith(("component:", "fragment:")))
+
+
+def taken(name: str) -> frozenset | None:
+    """The parts that this slider pulls out, or None for all of them."""
+    root, ids = _only.get(name, (None, None))
+    return ids if ids and S.design is not None and root == S.design.root else None
+
+
+def moved_slider(name: str):
+    """What is selected as it leaves 0 is what comes out. Selecting something else afterwards changes nothing until all is back."""
+    if getattr(S.opts, name) <= 0:
+        _only.pop(name, None)
+    elif name not in _only:
+        _only[name] = S.design and S.design.root, picked()
+        if said := _stays(taken(name)):
+            S.say(said, True)
+
+
+def _stays(only) -> str:
+    """Why nothing comes out, when only these parts are to."""
+    if not only or not _known():
+        return ""
+    from ..mech.apart import exploded
+    ids = {k.partition("~")[0] for k in only}
+    if any(k not in ids for k in only) or any(np.any(v) for v in exploded(**S.apart[1], only=ids).values()):
+        return ""
+    one = len(ids) == 1
+    return f"{next(iter(ids)) if one else 'These parts'} can't be pulled out: the others come off {'it' if one else 'them'}, or hold {'it' if one else 'them'} in. Select the parts around {'it' if one else 'them'}, or nothing to pull everything apart."
 
 
 def _known() -> bool:
@@ -400,6 +441,9 @@ def _gliding():
     if g["to"] and not _known():
         return .1
     if g["begun"] is None:
+        if g["to"] and g["name"] not in _only and (said := _stays(picked())):
+            g["to"] = None
+            return S.say(said, True)
         g.update(begun=time.time(), start=getattr(S.opts, g["name"]))
     part = min((time.time() - g["begun"]) / .35, 1)
     setattr(S.opts, g["name"], g["start"] + (g["to"] - g["start"]) * part * part * (3 - 2 * part))
@@ -447,7 +491,7 @@ def sync():
 
 
 def wires():
-    """Show the wires off the board where they lie with the parts at rest. They are away while parts are moved or pulled apart."""
+    """Show the wires off the board where they lie with the parts at rest. They are away while the parts they are fixed to are moved or pulled apart."""
     from ..harness import tubes
     kept, col = S.data["wiring"].get("harness"), bpy.data.collections.get(WIRES)
     if not kept and col is None:
@@ -466,11 +510,12 @@ def wires():
             me.polygons.foreach_set("use_smooth", [True] * len(t["f"]))
             me.materials.append(material(t["color"], "rubber"))
             ob = bpy.data.objects.new(f"atlas wire:{t['wire']}", me)
-            ob.color, ob.hide_select = (*t["color"], 1), True
+            ob.color, ob.hide_select, ob["atlas_on"] = (*t["color"], 1), True, t["on"]
             col.objects.link(ob)
         _wires["of"] = model()
-    away = bool(_moved) or S.opts.explode > 0
+    out = {k for k, v in offsets().items() if v.length}
     for ob in col.objects:
+        away = bool(_moved) or not out.isdisjoint(ob["atlas_on"])
         if ob.hide_viewport != away:
             ob.hide_viewport = away
 

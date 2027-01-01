@@ -571,10 +571,10 @@ class Model:
         self.stuck, self.turned = list(stuck), dict(turned)
         return list(steps)
 
-    def exploded(self, order=None) -> dict[str, np.ndarray]:
-        """Offset for each component at full explosion, following the way it comes apart."""
-        from .apart import exploded
-        return exploded(self, self.removal_order() if order is None else order)
+    def exploded(self, order=None, only=None) -> dict[str, np.ndarray]:
+        """Offset for each component at full explosion, following the way it comes apart. only: the components that come out, while the rest stays."""
+        from .apart import boxes_of, exploded
+        return exploded(boxes_of(self), self.removal_order() if order is None else order, only)
 
 
 def _mat(loc: Location) -> np.ndarray:

@@ -275,11 +275,18 @@ def _across(d: tuple) -> np.ndarray:
     return np.array([u, np.cross(d, u), d])
 
 
-def exploded(m, steps) -> dict[str, np.ndarray]:
-    """How far each component goes at full explosion, following the way it comes apart."""
-    names = list(m.components)
+def boxes_of(m) -> dict[str, list[float]]:
+    """The space each component takes where it is, as its lowest and highest corner."""
+    return {k: [float(x) for x in c.mesh.transform(_mat(c.loc)).bounding_box()] for k, c in m.components.items()}
+
+
+def exploded(boxes: dict, steps, only=None) -> dict[str, np.ndarray]:
+    """How far each component goes at full explosion, following the way it comes apart.
+    only: the components that come out. The rest stays where it is, and they go past all of it."""
+    names = list(boxes)
     row = {k: i for i, k in enumerate(names)}
-    boxes = np.array([m.components[k].mesh.transform(_mat(m.components[k].loc)).bounding_box() for k in names], float).reshape(-1, 6)
+    goes = np.array([only is None or k in only for k in names], bool)
+    boxes = np.array([boxes[k] for k in names], float).reshape(-1, 6)
     off = np.zeros((len(names), 3))
     todo, levels = [], [np.ones(len(names), bool)]
     for parts, way in steps:
@@ -287,13 +294,13 @@ def exploded(m, steps) -> dict[str, np.ndarray]:
         while not levels[-1][rows].all():
             levels.pop()
         levels[-1][rows] = False
-        todo.append((rows, np.array(way), np.flatnonzero(levels[-1])))
+        todo.append(([r for r in rows if goes[r]], np.array(way), np.flatnonzero(levels[-1] | ~goes)))
         if len(rows) > 1:
             inside = np.zeros(len(names), bool)
             inside[rows] = True
             levels.append(inside)
     for rows, way, stay in reversed(todo):
-        if not len(stay):
+        if not len(stay) or not rows:
             continue
         own, its = boxes[rows] + np.tile(off[rows], 2), boxes[stay] + np.tile(off[stay], 2)
         low, high, ax = own[:, :3].min(0), own[:, 3:].max(0), int(np.argmax(np.abs(way)))

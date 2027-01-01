@@ -1121,7 +1121,7 @@ def _spots(H: Harness, name: str) -> dict[str, np.ndarray]:
 
 
 def tubes(design: Design, model=None, where: dict | None = None, sides=10) -> list[dict]:
-    """Every wire that has a way, as triangles: [{"wire", "v", "f", "color"}], in mm in the assembly. where: the component poses to follow while something moves, as Model.posed gives them."""
+    """Every wire that has a way, as triangles: [{"wire", "v", "f", "on", "color"}], in mm in the assembly. on: the components it is fixed to. where: the component poses to follow while something moves, as Model.posed gives them."""
     from .draw.display import rgb
     from .draw.wiring import WIRES
     H = Harness(design, model)
@@ -1146,7 +1146,7 @@ def tubes(design: Design, model=None, where: dict | None = None, sides=10) -> li
             share[[0, -1]] = 0
             pts = pts + share[:, None] * (U[k] * spot[0] + W[k] * spot[1])
         v, f = hr.tube(pts, H.od(l) / 2, sides)
-        out.append({"wire": l.id, "v": v, "f": f, "color": rgb(WIRES.get(l.color, l.color if str(l.color).startswith("#") else "#8b919b"))[:3]})
+        out.append({"wire": l.id, "v": v, "f": f, "on": sorted(set(map(str, r.cids))), "color": rgb(WIRES.get(l.color, l.color if str(l.color).startswith("#") else "#8b919b"))[:3]})
     return out
 
 

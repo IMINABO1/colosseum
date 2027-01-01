@@ -53,7 +53,7 @@ class State:
         self._result = None
         self._checker = Checker()
         atexit.register(self._checker.stop)
-        self.apart: tuple | None = None     # the design's folder, and how far each part goes when it is exploded
+        self.apart: tuple | None = None     # the design's folder, and how it comes apart: what mech.apart.exploded takes
         self._apart = None
         self.scope: dict | None = None  # the last simulation, whoever ran it
         self._scope_at = 0

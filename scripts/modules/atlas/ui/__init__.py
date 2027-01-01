@@ -6,7 +6,7 @@ import traceback
 import bpy
 
 from . import allow, bench, changes, chat, chips, code, edit2d, edit3d, far, forms, groups, history, kits, look, loom, motion, notes, pad, panels, parts, push, release, scene, script, tests, training, trials
-from .state import S, redraw, start_project, view_of  # noqa: F401
+from .state import S, redraw, remember, settings, start_project, view_of  # noqa: F401
 
 _last = [0.0]
 _failed: dict[str, str] = {}
@@ -60,11 +60,22 @@ def view_of_area(a):
     return VIEW_OF.get(a.spaces.active.tree_type) if a.type == "NODE_EDITOR" else None
 
 
+def _zoom_to_mouse():
+    """Blender comes with this off, so turn it on. Once a start finds it on, it is the person's own choice and is left alone."""
+    if settings().get("zoom_to_mouse"):
+        return
+    if bpy.context.preferences.inputs.use_zoom_to_mouse:
+        remember(zoom_to_mouse=True)
+    else:
+        bpy.context.preferences.inputs.use_zoom_to_mouse = True
+
+
 def begin():
     """Open the last design once the window exists."""
     if S.design is None and not bpy.app.background:
         try:
             bpy.context.preferences.view.show_navigate_ui = False  # ATLAS_GGT_view draws these buttons
+            _zoom_to_mouse()
             bpy.context.scene.tool_settings.use_keyframe_insert_auto = False    # a drag changes the design; Blender's own animation isn't used
             panels.open_design(start_project())
             scene.apply_style()

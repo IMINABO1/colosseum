@@ -46,6 +46,7 @@ def _style(self, context):
 
 
 def _explode(self, context):
+    scene.moved_slider("explode")
     scene.sync()
 
 
@@ -67,14 +68,14 @@ class AtlasSettings(bpy.types.PropertyGroup):
     layer_view: EnumProperty(name="Copper", update=_touch, items=[("both", "All", ""), ("top", "Top", ""), *((f"in{k}", f"Inner {k}", "") for k in range(1, 5)), ("bottom", "Bottom", "")])
     track_width: FloatProperty(name="Track", default=.3, min=.1, max=10, precision=2)
     style3d: EnumProperty(name="Look", items=scene.STYLES, update=_style)
-    explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=_explode, description="Pull the assembly apart the way it really comes apart")
+    explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=_explode, description="Pull the assembly apart the way it really comes apart, or only the parts that are selected")
     play_speed: FloatProperty(name="Speed", description="1 is real speed, 0.1 is ten times slower, 4 is four times faster", default=1, min=.0005, max=1000, soft_min=.001, soft_max=100, precision=3, step=10)
     play_time: FloatProperty(name="Time", description="Drag to any moment. It pauses there", unit="NONE", precision=4, step=.1, get=motion.get_time, set=motion.set_time)
     show_room: BoolProperty(name="Show the room", description="Show the scanned room on this tab. Hidden, it is still there for the simulation", default=True, update=motion.touched)
     play_bends: FloatProperty(name="Bends ×", description="Draw lasting bends this many times larger than they are, because most are too small to see", default=1, min=1, max=200, soft_max=50, precision=0, step=100, update=motion.touched)
     fragment_name: StringProperty(name="Name", description="What this piece is called, here and for the assistant", get=motion.get_name, set=motion.set_name)
     play_view: EnumProperty(name="View", items=motion.VIEWS, update=motion.review)
-    play_explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=motion.spread, description="Pull this moment of the simulation apart, pieces and all")
+    play_explode: FloatProperty(name="Explode", min=0, max=1, subtype="FACTOR", update=motion.spread, description="Pull this moment of the simulation apart, pieces and all, or only the parts that are selected")
     show_connectors: BoolProperty(name="Connectors", description="Show where parts can be joined", update=_touch)
     joint_type: EnumProperty(name="Joint", items=[(k, k.capitalize(), d) for k, d in (("rigid", "Fixed"), ("revolute", "Turns about its axis"), ("slider", "Slides along its axis"),
                                                                                      ("cylindrical", "Turns and slides"), ("planar", "Slides on a plane"), ("ball", "Swivels"))])
@@ -912,7 +913,7 @@ def show_tab(name):
 
 
 class ATLAS_OT_explode(bpy.types.Operator):
-    """Pull the assembly apart the way it really comes apart, or put it back together"""
+    """Pull the assembly apart the way it really comes apart, or put it back together. Select parts first to pull out only those"""
     bl_idname, bl_label, bl_options = "atlas.explode", "Explode", {"INTERNAL"}
     name: StringProperty(default="explode", options={"SKIP_SAVE"})
 
@@ -1304,7 +1305,8 @@ def view3d_header(self, context):
 
 def _explode_buttons(layout, name):
     r = layout.row(align=True)
-    r.operator("atlas.explode", depress=scene.is_apart(name)).name = name
+    apart = scene.is_apart(name)
+    r.operator("atlas.explode", text="Explode selected" if scene.picked() and not apart else "Explode", depress=apart).name = name
     r = r.row(align=True)
     r.ui_units_x = 3
     r.prop(S.opts, name, text="", slider=True)

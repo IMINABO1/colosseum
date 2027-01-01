@@ -290,6 +290,7 @@ def test_wires_between_the_same_two_parts_go_together():
     tubes = harness.tubes(d)
     solid = [m3.Manifold(m3.Mesh(t["v"].astype(np.float32), t["f"].astype(np.uint32))) for t in tubes]
     assert all(s.volume() > 0 for s in solid)
+    assert all(t["on"] == ["a", "b"] for t in tubes)
     assert (solid[0] ^ solid[1]).volume() < 1.0
     for t, s, w in zip(tubes, solid, got["wires"]):
         area = 10 / 2 * math.sin(2 * math.pi / 10) * (OD / 2) ** 2
