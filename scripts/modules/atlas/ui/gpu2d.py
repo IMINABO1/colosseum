@@ -217,6 +217,11 @@ class View:
         self.cy += ay - by
 
 
+def pinched(event) -> float:
+    """How much larger a pinch makes things: as much as the fingers spread. Blender sends a spread of twice as far as 125 pixels to the left."""
+    return 2 ** ((event.mouse_prev_x - event.mouse_x) / 125)
+
+
 def _overlap(region):
     """Width the sidebar covers, since it floats over the drawing."""
     import bpy

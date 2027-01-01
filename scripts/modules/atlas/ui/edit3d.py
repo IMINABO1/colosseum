@@ -10,7 +10,7 @@ from bpy_extras import view3d_utils as vu
 from mathutils import Matrix, Vector
 
 from .. import view
-from . import scene
+from . import gpu2d, scene
 from .state import S, on_canvas, redraw, while_shown
 
 
@@ -658,7 +658,7 @@ def framing(area, pts, turn) -> tuple[Vector, float]:
 def _pixel(area):
     """Millimetres per pixel at the point the view turns around."""
     sp, region = area.spaces.active, next(r for r in area.regions if r.type == "WINDOW")
-    return sp.region_3d.view_distance * 36 / sp.lens / max(region.width, region.height)
+    return sp.region_3d.view_distance * 72 / sp.lens / max(region.width, region.height)     # a 3D view shows twice what a 36 mm camera would
 
 
 def see_far(area):
@@ -676,6 +676,25 @@ def zoom(area, factor):
     rv.view_distance = min(max(rv.view_distance * factor, .5), 1e5)
     rv.view_location += rv.view_rotation @ Vector((side / 2 * (_pixel(area) - before), 0, 0))
     area.tag_redraw()
+
+
+class ATLAS_OT_pinch3d(In3D, bpy.types.Operator):
+    """Zoom to the mouse, as far as the fingers spread. Blender's own is many times faster at the top of the window than at the bottom"""
+    bl_idname, bl_label, bl_options = "atlas.pinch3d", "Pinch", {"INTERNAL"}
+
+    def invoke(self, context, event):
+        rv, inputs = context.region_data, context.preferences.inputs
+        if rv is None or rv.view_perspective == "CAMERA" or context.space_data.region_quadviews:
+            return {"PASS_THROUGH"}
+        larger = gpu2d.pinched(event)
+        far = min(max(rv.view_distance * (larger if inputs.invert_mouse_zoom else 1 / larger), .5), 1e5)
+        if inputs.use_zoom_to_mouse:
+            # Blender's own matrices lag behind: several pinches can come before it draws again.
+            mouse = Vector((event.mouse_region_x - context.region.width / 2, event.mouse_region_y - context.region.height / 2, 0)) * _pixel(context.area)
+            rv.view_location += rv.view_rotation @ mouse * (1 - far / rv.view_distance)
+        rv.view_distance = far
+        context.area.tag_redraw()
+        return {"FINISHED"}
 
 
 class DragView(In3D):
@@ -797,7 +816,7 @@ class ATLAS_GGT_view(bpy.types.GizmoGroup):
             g.alpha = .55 if S.opts.style3d == "drawing" else 0     # the icons are white, and so is that paper
 
 
-CLASSES = (ATLAS_OT_zoom3d, ATLAS_OT_pan3d, ATLAS_GGT_view, ATLAS_OT_pick, ATLAS_OT_hole, ATLAS_OT_boss, ATLAS_OT_edge, ATLAS_OT_shell, ATLAS_OT_connector, ATLAS_OT_sketch, ATLAS_OT_extrude, ATLAS_OT_new_part,
+CLASSES = (ATLAS_OT_pinch3d, ATLAS_OT_zoom3d, ATLAS_OT_pan3d, ATLAS_GGT_view, ATLAS_OT_pick, ATLAS_OT_hole, ATLAS_OT_boss, ATLAS_OT_edge, ATLAS_OT_shell, ATLAS_OT_connector, ATLAS_OT_sketch, ATLAS_OT_extrude, ATLAS_OT_new_part,
            ATLAS_OT_bought_part, ATLAS_OT_join, ATLAS_OT_delete3d, ATLAS_OT_hide, ATLAS_OT_menu3d, ATLAS_OT_frame)
 _keys: list = []
 _had: dict = {}
@@ -833,7 +852,7 @@ def register():
     km2 = kc.keymaps.new(name="Object Mode", space_type="EMPTY")
     for m, op, typ, val, mods, props in (
             (km, "atlas.pick", "LEFTMOUSE", "CLICK", {}, {}), (km, "atlas.pick", "LEFTMOUSE", "CLICK", {"shift": True}, {"extend": True}),
-            (km2, "atlas.delete3d", "X", "PRESS", {}, {}), (km2, "atlas.delete3d", "DEL", "PRESS", {}, {}), (km, "atlas.frame", "HOME", "PRESS", {}, {}), (km2, "atlas.menu3d", "RIGHTMOUSE", "PRESS", {}, {}),
+            (km2, "atlas.delete3d", "X", "PRESS", {}, {}), (km2, "atlas.delete3d", "DEL", "PRESS", {}, {}), (km, "atlas.frame", "HOME", "PRESS", {}, {}), (km, "atlas.pinch3d", "TRACKPADZOOM", "ANY", {}, {}), (km2, "atlas.menu3d", "RIGHTMOUSE", "PRESS", {}, {}),
             (km2, "atlas.hide", "H", "PRESS", {}, {"what": "hide"}), (km2, "atlas.hide", "H", "PRESS", {"shift": True}, {"what": "only"}), (km2, "atlas.hide", "H", "PRESS", {"alt": True}, {"what": "all"}),
             (km2, "atlas.group", "G", "PRESS", {"ctrl": True}, {}),
             (km2, "wm.call_menu", "A", "PRESS", {"shift": True}, {"name": "ATLAS_MT_add"})):

@@ -253,10 +253,10 @@ class ATLAS_OT_view_zoom(bpy.types.Operator):
             dy = event.mouse_y - event.mouse_prev_y
             chat.scroll(-dy / 40 if event.type == "TRACKPADPAN" else 1 if self.factor > 1 else -1)
         elif view_of(context) == "loom":
-            loom.zoom(context, view_for(context.area), event.mouse_region_x, 1.01 ** (event.mouse_x - event.mouse_prev_x) if event.type == "TRACKPADZOOM" else self.factor)
+            loom.zoom(context, view_for(context.area), event.mouse_region_x, gpu2d.pinched(event) if event.type == "TRACKPADZOOM" else self.factor)
         else:
             v, pinch = view_for(context.area), event.type == "TRACKPADZOOM"
-            f = 1.01 ** (event.mouse_x - event.mouse_prev_x) if pinch else self.factor
+            f = gpu2d.pinched(event) if pinch else self.factor
             if (ax := _graphs(context)) is None:
                 v.zoom(context.region, event.mouse_region_x, event.mouse_region_y, f)
             elif v.k:
