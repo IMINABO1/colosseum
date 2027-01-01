@@ -19,10 +19,10 @@ git clone --depth 1 --filter=blob:none --no-checkout https://github.com/IMINABO1
 cd colosseum
 git sparse-checkout set --no-cone /atlas_deps/ /build_files/colosseum_headless/ /build_files/utils/make_colosseum_zip.py /doc/closed-loop-robot/ /extern/bullet2/ /intern/atlas_mcu/ /intern/atlas_physics/ /scripts/modules/atlas/ /tests/atlas/ /quickstart.bat /ATLAS.md
 git checkout
-quickstart.bat
+.\quickstart.bat
 ```
 
-It says what it downloads (up to 370 MB) and asks first. The results are in `build\rover-demo`: the numbers in `result.json`, the graphs as `.csv`, and the release in `releases\A`. No real robot has driven yet, and the release says so. [What the rover is made of](doc/closed-loop-robot/rover.py), with its assumptions.
+It says what it downloads (up to 370 MB) and asks first. The results are in `build\rover-demo`: the numbers in `result.json`, the graphs as `.csv`, and the release in `releases\A`. How far from the wall the rover stops differs a little between computers: 52 to 57 mm with the first program and 271 to 285 mm with the corrected one on those we tried, where the goal is at least 200 mm. No real robot has driven yet, and the release says so. [What the rover is made of](doc/closed-loop-robot/rover.py), with its assumptions.
 
 ## Get the app
 

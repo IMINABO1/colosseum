@@ -29,7 +29,7 @@ It was tried here: 158 MB to upload, no file above 30 MB, and no Git LFS. GitHub
 2. In the settings: turn on Actions and private reports of security problems, and make the check *Rover and short tests* a condition for pull requests.
 3. To bring it up to date later, make a new copy and push it. The same commits always get the same numbers, so it goes on top of the old ones.
 
-Not tried, because it needs a push: both workflows.
+The workflow *Tests* passes there. *App* hasn't been tried yet.
 
 ## The app as a .zip
 
@@ -59,5 +59,7 @@ The .zip is about 300 MB. Whoever unpacks it gets 550 MB more with `setup_coloss
 |---|---|---|---|---|
 | The program that reacts too late | 1068 mm | 52 mm | 7 of 8 | refused |
 | The corrected one | 849 mm | 271 mm | 8 of 8 | released, 13 checks, none accepted by hand |
+
+These are the numbers of the app on one computer. With the packages that `quickstart.bat` gets, the same computer leaves 57 and 273 mm, and one of GitHub's left 55 and 285 mm. Run again, this computer gave the same numbers, and the verdicts were always the same. The likely reason is rounding in the packages for arithmetic, which moves the moment when the program sees the wall; that hasn't been proven.
 
 The shaft's size and three other things are assumed; `doc/closed-loop-robot/rover.py` names them. **No real rover has driven yet**, and the release says so.
