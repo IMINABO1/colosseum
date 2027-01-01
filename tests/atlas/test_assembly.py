@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "modules"))
+import numpy as np  # noqa: E402
 from atlas.doc import EMPTY, Design  # noqa: E402
 from atlas.mech import apart, commands  # noqa: E402,F401
 from atlas.mech.model import Model  # noqa: E402
@@ -75,6 +76,23 @@ def test_only_the_chosen_parts_come_out():
     assert boxes["s1"][2] + both["s1"][2] > boxes["lid"][5] + both["lid"][2]
     assert not any(v.any() for v in m.exploded(only={"base"}).values()), "the others come off the base"
     assert all((a == b).all() for a, b in zip(m.exploded(only=set(m.components)).values(), whole.values()))
+
+
+def test_chosen_parts_stay_near_where_they_were():
+    """A row of ten boxes on a mat, each with a pin that leaves sideways through all the others."""
+    boxes, steps = {"mat": [-100, -100, -2, 600, 100, 0]}, []
+    for i in range(10):
+        x = 40 * i
+        boxes |= {f"box{i}": [x, 0, 0, x + 40, 40, 20], f"lid{i}": [x, 0, 20, x + 40, 40, 22], f"pin{i}": [x + 10, 15, 5, x + 40, 20, 10]}
+        steps += [(f"lid{i}", (0, 0, 1)), (f"pin{i}", (1, 0, 0)), (f"box{i}", (0, 0, 1))]
+    clear = lambda a, b: any(a[q] >= b[q + 3] or b[q] >= a[q + 3] for q in range(3))
+    for only in ({"box2", "lid2", "pin2"}, {"box2", "lid2", "pin2", "mat"}, {"pin2"}, {"lid2", "pin7"}):
+        off = apart.exploded(boxes, steps, only)
+        assert {k for k, v in off.items() if v.any()} == only - {"mat"}, off
+        assert all(np.linalg.norm(off[k]) < 160 for k in only), {k: off[k] for k in only}
+        at = {k: np.array(b) + np.tile(off[k], 2) for k, b in boxes.items()}
+        assert all(clear(at[a], at[b]) for a in only - {"mat"} for b in at if a != b), at
+    assert apart.exploded(boxes, steps)["pin2"][0] > 300, "all of it at once still clears the whole row"
 
 
 def test_one_part_and_no_parts():

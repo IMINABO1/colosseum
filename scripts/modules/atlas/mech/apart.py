@@ -282,21 +282,71 @@ def boxes_of(m) -> dict[str, list[float]]:
 
 def exploded(boxes: dict, steps, only=None) -> dict[str, np.ndarray]:
     """How far each component goes at full explosion, following the way it comes apart.
-    only: the components that come out. The rest stays where it is, and they go past all of it."""
+    only: the components that come out. Those next to each other come apart together, in the nearest free place beside the rest, which stays where it is."""
     names = list(boxes)
     row = {k: i for i, k in enumerate(names)}
-    goes = np.array([only is None or k in only for k in names], bool)
     boxes = np.array([boxes[k] for k in names], float).reshape(-1, 6)
-    off = np.zeros((len(names), 3))
-    todo, levels = [], [np.ones(len(names), bool)]
+    if only is None or set(names) <= set(only):
+        return dict(zip(names, _spread(boxes, row, steps, np.ones(len(names), bool))))
+    out = {}        # the way each one really leaves the whole
+    for parts, way in steps:
+        for k in [parts] if isinstance(parts, str) else parts:
+            if k in only:
+                out.setdefault(row[k], tuple(way))
+    off, rest = np.zeros((len(names), 3)), np.array([i not in out for i in range(len(names))], bool)
+    for some in _beside(boxes, sorted(out)):
+        goes = np.zeros(len(names), bool)
+        goes[some] = True
+        off[some] = _spread(boxes, row, steps, goes)[some]
+        off[some] += _free(boxes[some] + np.tile(off[some], 2), boxes[rest] + np.tile(off[rest], 2), boxes[some], {out[i] for i in some})
+        rest[some] = True
+    return dict(zip(names, off))
+
+
+def _beside(boxes, rows) -> list[list[int]]:
+    """These rows, sorted into bunches that touch."""
+    left, bunches = list(rows), []
+    while left:
+        bunch, new = [], [left.pop(0)]
+        while new:
+            bunch += new
+            at = boxes[new]
+            new = [i for i in left if ((boxes[i, :3] < at[:, 3:] + 1) & (boxes[i, 3:] > at[:, :3] - 1)).all(1).any()]
+            left = [i for i in left if i not in new]
+        bunches.append(sorted(bunch))
+    return bunches
+
+
+def _free(own, others, home, ways) -> np.ndarray:
+    """The shortest move that takes these boxes clear of the others. ways: how they really come out, so another way has to be three times as short."""
+    room = min(float((home[:, 3:].max(0) - home[:, :3].min(0)).max()), 60) * .25 + 6
+    best, least = np.zeros(3), np.inf
+    for way in [*ways, *(w for w in AXES if w not in ways)]:
+        ax, worth = int(np.argmax(np.abs(way))), 1 if way in ways else 3
+        step, far = np.array(way) / abs(way[ax]), 0.0
+        while far * worth < least:
+            at = own + np.tile(step * far, 2)
+            hit = ((at[:, None, :3] < others[None, :, 3:] + 1) & (at[:, None, 3:] > others[None, :, :3] - 1)).all(2)
+            if not hit.any():
+                best, least = step * far, far * worth
+                break
+            i, j = np.nonzero(hit)
+            far += float((others[j, ax + 3] - at[i, ax] if step[ax] > 0 else at[i, ax + 3] - others[j, ax]).max()) + room
+    return best
+
+
+def _spread(boxes, row, steps, goes) -> np.ndarray:
+    """How far each row goes to come clear of those that are still together. goes: the rows that count, as if the others weren't there."""
+    off = np.zeros((len(boxes), 3))
+    todo, levels = [], [np.ones(len(boxes), bool)]
     for parts, way in steps:
         rows = [row[k] for k in ([parts] if isinstance(parts, str) else parts)]
         while not levels[-1][rows].all():
             levels.pop()
         levels[-1][rows] = False
-        todo.append(([r for r in rows if goes[r]], np.array(way), np.flatnonzero(levels[-1] | ~goes)))
+        todo.append(([r for r in rows if goes[r]], np.array(way), np.flatnonzero(levels[-1] & goes)))
         if len(rows) > 1:
-            inside = np.zeros(len(names), bool)
+            inside = np.zeros(len(boxes), bool)
             inside[rows] = True
             levels.append(inside)
     for rows, way, stay in reversed(todo):
@@ -310,4 +360,4 @@ def exploded(boxes: dict, steps, only=None) -> dict[str, np.ndarray]:
             size = min(float((high - low).max()), 60) * .25 + 6
             gap = near[:, ax + 3].max() - low[ax] if way[ax] > 0 else high[ax] - near[:, ax].min()
             off[rows] += way / abs(way[ax]) * max(0.0, float(gap + size))
-    return dict(zip(names, off))
+    return off
