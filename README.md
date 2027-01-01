@@ -1,6 +1,6 @@
 # Colosseum
 
-![Colosseum, based on Blender](release/datafiles/splash.png)
+![A simulated rover stops 52 mm before a wall, and Colosseum refuses to release it. One number in its program changes, it stops in time, and it can be released.](doc/launch/rover.gif)
 
 An app for designing real hardware, built from [Blender](https://www.blender.org) 5.2, the free 3D suite, whose authors wrote most of the code here. The parts, the circuit, the circuit board and the program on it are one design, checked by one set of rules and simulated together. You and an AI assistant change it through the same commands.
 
