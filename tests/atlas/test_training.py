@@ -21,6 +21,7 @@ from test_solve import sym, wire
 
 from atlas import episodes, parquet, robot, runs, second, training, trials
 from atlas.doc import CommandError
+from atlas.kit import learn
 from atlas.mech import motion
 from atlas.mech.motion import _meet
 from atlas.mech.room import Room
@@ -32,7 +33,7 @@ def refused(words, fn, *a, **k):
         fn(*a, **k)
     except CommandError as e:
         assert words in str(e), e
-        return
+        return str(e)
     raise AssertionError(f"not refused: {words}")
 
 
@@ -564,6 +565,98 @@ def test_what_is_held_out_is_nowhere_in_what_is_learned_from():
         assert not beside.exists(), "episodes that are learned from now were still there as held out"
 
 
+def moved(t, d, turn, seconds=.4):
+    d.root = Path(t)
+    return kept(d, t, seconds, release=False, drive={"lift": [[0, 0], [.4, turn]]})[1]
+
+
+def lifting(**joint):
+    return design(*arm(**joint), around(medium="vacuum", floor=False))
+
+
+def test_a_dataset_never_takes_the_place_of_another():
+    """One called x_held_out that stands by itself, when x is saved, and the one that was held out from x, when x_held_out is."""
+    about = lambda f: json.loads((Path(f) / "meta" / "atlas.json").read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory() as t:
+        d = lifting()
+        a, b = moved(t, d, 20), moved(t, d, 30)
+        own = Path(episodes.save(t, d, "x_held_out", [a], task="Mine")["folder"])
+        was = {p: p.read_bytes() for p in own.rglob("*") if p.is_file()}
+        folder = Path(episodes.save(t, d, "x", [a, b])["folder"])
+        refused("wasn't held out from dataset_x", episodes.save, t, d, "x", [a, b], held_out=1)
+        assert {p: p.read_bytes() for p in own.rglob("*") if p.is_file()} == was and learn.held_out(folder) == []
+        r = episodes.save(t, d, "y", [a, b], held_out=1)
+        assert about(r["beside"])["held_out_from"] == "dataset_y" and about(r["beside"])["saved"] == about(r["folder"])["saved"]
+        refused("holds what was held out from dataset_y", episodes.save, t, d, "y_held_out", [a])
+        Path(r["folder"]).rename(Path(r["folder"]).with_name("dataset_older"))
+        episodes.save(t, d, "y", [a])
+        assert Path(r["beside"]).is_dir(), "it was held out from the one that has another name now"
+        r = episodes.save(t, d, "z", [a, b], held_out=1)
+        mine = Path(r["beside"]) / "notes.txt"
+        mine.write_text("mine")
+        episodes.save(t, d, "z", [a, b])
+        assert mine.read_text() == "mine" and [p for p in mine.parent.rglob("*")] == [mine]
+
+
+def test_a_dataset_held_out_by_an_older_version_is_known():
+    with tempfile.TemporaryDirectory() as t:
+        d = lifting()
+        r = episodes.save(t, d, "x", [moved(t, d, 20), moved(t, d, 30)], held_out=1)
+        for f in (r["folder"], r["beside"]):
+            file = Path(f) / "meta" / "atlas.json"
+            file.write_text(json.dumps({k: v for k, v in json.loads(file.read_text(encoding="utf-8")).items() if k not in ("saved", "held_out_from")}), encoding="utf-8")
+        refused("holds what was held out", episodes.save, t, d, "x_held_out")
+        episodes.save(t, d, "x")
+        assert not Path(r["beside"]).exists()
+
+
+def test_a_dataset_that_cannot_be_written_leaves_the_last_one_whole():
+    with tempfile.TemporaryDirectory() as t:
+        d = lifting()
+        a, b = moved(t, d, 20), moved(t, d, 30)
+        episodes.save(t, d, "x", [a, b], held_out=1)
+        export = Path(t) / "export"
+        was, replace = {p: p.read_bytes() for p in export.rglob("*") if p.is_file()}, os.replace
+
+        def held(x, y):
+            if Path(y) == export / "dataset_x" / "meta" / "info.json" and "new" in Path(x).parts:
+                raise PermissionError(13, "in use")
+            replace(x, y)
+        os.replace = held
+        try:
+            refused("couldn't be written", episodes.save, t, d, "x", [a])
+        finally:
+            os.replace = replace
+        assert {p: p.read_bytes() for p in export.rglob("*") if p.is_file()} == was
+
+
+def test_the_same_movement_is_never_on_both_sides():
+    with tempfile.TemporaryDirectory() as t:
+        d = lifting()
+        a, b, other, short = moved(t, d, 20), moved(t, d, 20.0), moved(t, d, 21), moved(t, d, 20, .3)
+        refused("is the same movement", episodes.save, t, d, "x", [a, b], held_out=1)
+        refused("or a part of it", episodes.save, t, d, "x", [a, other, short], held_out=1)
+        refused("or a part of it", episodes.save, t, d, "x", [short, other, a], held_out=1)
+        assert episodes.save(t, d, "x", [a, short, other], held_out=1)["episodes"] == 2
+
+
+def test_numbers_of_a_dataset_mean_the_same_in_every_episode():
+    with tempfile.TemporaryDirectory() as t:
+        d = lifting()
+        a, b = moved(t, d, 20), moved(t, lifting(type="slider"), 20)
+        said = refused("would mean something else", episodes.save, t, d, "x", [a, b])
+        assert "lift.target in m instead of rad" in said and not (Path(t) / "export").exists(), said
+
+
+def test_an_episode_works_only_if_it_would_pass_the_test():
+    with tempfile.TemporaryDirectory() as t:
+        d = lifting()
+        a, b = moved(t, d, 20), moved(t, d, 30)
+        r = episodes.save(t, d, "x", [a, b], fps=20, worked=lambda rows: rows[0]["t"] == 0 and len(rows) == 9 and rows[-1]["lift.pos"] > math.radians(25))
+        about = json.loads((Path(r["folder"]) / "meta" / "atlas.json").read_text(encoding="utf-8"))["episodes"]
+        assert [e["works"] for e in about] == [False, True] and "the task" in about[0]["wrong"] and r["success"] == 1
+
+
 @needs_mujoco
 def test_pictures_show_things_where_their_calibration_says():
     """The outline of the crate in a picture, against its corners seen through K, position_m and rotation of meta/atlas.json, from the room and from the moving robot. And the files hold the pictures that the world gives."""
@@ -648,7 +741,7 @@ def test_a_policy_that_learned_from_tries_drives_the_held_out_ones():
     if not python("MUJOCO"):
         return
     d = design(*arm(friction=.001), around(medium="vacuum", floor=False))
-    d.data["assembly"]["joints"]["lift"]["torque_nm"] = .3
+    d.data["assembly"]["joints"]["lift"]["torque_nm"] = .022       # a stronger motor does exactly the same in every try
     with tempfile.TemporaryDirectory() as t:
         d.root = Path(t)
         trials.run(t, d, {"seconds": .6, "drive": {"lift": [[0, 0], [.4, -30]]}}, 5, ["end('lift') < 0"])

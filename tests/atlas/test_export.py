@@ -14,7 +14,7 @@ from test_solve import build, sym, supply, wire
 from atlas import etch, export
 from atlas.draw.views import draw_view
 from atlas.doc import CommandError, Design
-from atlas.rules import Context
+from atlas.rules import Context, check
 
 
 def rows(d, folder):
@@ -133,6 +133,19 @@ def test_a_board_with_a_short_is_only_exported_as_a_draft():
         assert files(Path(t) / "export") == before
         made = export.everything(d, draft=True)
         assert made and all(p.is_file() and p.parent.name == "export-draft" for p in made) and files(Path(t) / "export") == before
+
+
+def test_a_board_that_lacks_a_part_is_exported_once_that_is_accepted():
+    with tempfile.TemporaryDirectory() as t:
+        d = board(t)
+        export.everything(d)
+        before = files(Path(t) / "export")
+        d.apply({"do": "unplace_part", "ref": "J2"})
+        d.apply({"do": "autoroute"})
+        assert "Left off the board" in refused(d) and files(Path(t) / "export") == before
+        assert "board-F_Cu.gtl" in {p.name for p in export.everything(d, draft=True)}
+        d.apply({"do": "waive", "finding": next(f.key for f in check(d, ["board"]).findings if f.rule == "P07"), "reason": "soldered to the wires by hand"})
+        assert "board-F_Cu.gtl" in {p.name for p in export.everything(d)}
 
 
 def test_a_board_whose_copper_is_far_apart_exports():

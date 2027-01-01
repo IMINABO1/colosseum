@@ -34,6 +34,7 @@ class Op:
     rot: float = 0.0
     bold: bool = False
     pulse: bool = False
+    name: bool = False              # text that says what something is. Where there are many it is left out until there is room, and it never gets large
 
 
 @dataclass
@@ -63,6 +64,18 @@ class Tag:
     fill: tuple = (1, 1, 1, 1)
 
 
+def with_room(boxes: list[tuple[float, float, float, float]]) -> list[int]:
+    """Which of these boxes don't lie over an earlier one that is shown."""
+    high, rows, out = max((y1 - y0 for _, y0, _, y1 in boxes), default=1) or 1, {}, []
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        mine = range(math.floor(y0 / high), math.floor(y1 / high) + 1)
+        if not any(x0 < b and a < x1 and y0 < d and c < y1 for r in mine for a, c, b, d in rows.get(r, ())):
+            out.append(i)
+            for r in mine:
+                rows.setdefault(r, []).append((x0, y0, x1, y1))
+    return out
+
+
 @dataclass
 class Drawing:
     bg: tuple = (1, 1, 1, 1)
@@ -88,9 +101,9 @@ class Drawing:
     def circle(self, x, y, r, fill=None, edge=None, w=.1):
         self.ops.append(Op("circle", [(float(x), float(y))], fill, w, edge, float(r), pulse=self.pulse))
 
-    def text(self, x, y, text, size, color, ax="l", ay="c", rot=0.0, bold=False):
+    def text(self, x, y, text, size, color, ax="l", ay="c", rot=0.0, bold=False, name=False):
         if text:
-            self.ops.append(Op("text", [(float(x), float(y))], color, text=str(text), size=size, ax=ax, ay=ay, rot=rot, bold=bold, pulse=self.pulse))
+            self.ops.append(Op("text", [(float(x), float(y))], color, text=str(text), size=size, ax=ax, ay=ay, rot=rot, bold=bold, pulse=self.pulse, name=name))
 
     def hit(self, tag, kind, pts, rank=0):
         self.hits.append(Hit(tag, kind, [tuple(map(float, p)) for p in pts], rank))

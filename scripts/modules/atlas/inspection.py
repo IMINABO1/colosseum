@@ -471,7 +471,8 @@ def plans(design, folder: Path) -> list[Path]:
 
 def filled(file: Path) -> bool:
     try:
-        return any(any(v.values()) for v in _table(file)[1].values())
+        _, got, _, _, beyond = _table(file)
+        return bool(beyond) or any(any(v.values()) for v in got.values())
     except (OSError, ValueError):
         return False
 
@@ -491,8 +492,8 @@ def keep(design, old: Path, new: bytes) -> bytes:
 
 # ---- what was measured
 
-def _table(path: Path) -> tuple[dict, dict, list[str], list[str]]:
-    """A filled list: what it says of each number, what was written for each, by piece, the pieces, and what is in it twice. Of a number or piece that is there twice, everything that was written is kept."""
+def _table(path: Path) -> tuple[dict, dict, list[str], list[str], list[str]]:
+    """A filled list: what it says of each number, what was written for each, by piece, the pieces, what is in it twice, and what stands to the right of the last column. Of a number or piece that is there twice, everything that was written is kept."""
     raw = Path(path).read_bytes()
     text = raw.decode("utf-8-sig") if not raw.startswith((b"\xff\xfe", b"\xfe\xff")) else raw.decode("utf-16")
     first = text.splitlines()[0] if text.strip() else ""
@@ -503,17 +504,18 @@ def _table(path: Path) -> tuple[dict, dict, list[str], list[str]]:
         raise CommandError(f"{Path(path).name} has no column called number; fill in the list that came with the plan")
     pieces = {i: lines[0][i].strip() or f"column {i + 1}" for i, h in enumerate(head) if h not in COLUMNS}
     names = [pieces.get(i, h) for i, h in enumerate(head)]
-    twice, known, got = [f"the column {x!r}" for x in dict.fromkeys(names) if names.count(x) > 1], {}, {}
+    twice, known, got, beyond = [f"the column {x!r}" for x in dict.fromkeys(names) if names.count(x) > 1], {}, {}, []
     for r in lines[1:]:
         r = [*map(str.strip, r), *[""] * (len(head) - len(r))]
         key = r[head.index("number")]
         if key and key in known:
             twice.append(f"number {key}")
+        beyond += [f"{x!r} in the row of {key or 'no number'}" for x in r[len(head):] if x]
         known.setdefault(key, {c: r[head.index(c)] for c in COLUMNS if c in head})
         cells = got.setdefault(key, {})
         for i, name in pieces.items():
             cells[name] = " / ".join(filter(None, [cells.get(name, ""), r[i]]))
-    return known, got, list(dict.fromkeys(pieces.values())), list(dict.fromkeys(twice))
+    return known, got, list(dict.fromkeys(pieces.values())), list(dict.fromkeys(twice)), beyond
 
 
 @dataclass
@@ -531,8 +533,13 @@ class Verdict:
         return "fails" if self.out else "not finished" if self.missing or self.unread or not self.good else "too close to call" if self.close else "passes"
 
 
-def _value(text: str) -> float | bool | None:
-    t = text.strip().lower().removesuffix("mm").removesuffix("°").strip().replace("−", "-")
+def _value(text: str, unit: str | None = None) -> float | bool | None:
+    """The number or the yes or no that was written. None if it is neither, or names another unit than this one."""
+    t = text.strip().lower()
+    its = _unit(t)
+    if unit is not None and its not in ("", unit):
+        return None
+    t = t.removesuffix(its).strip().replace("−", "-")
     if t.count(",") == 1 and "." not in t:
         t = t.replace(",", ".")
     try:
@@ -540,6 +547,10 @@ def _value(text: str) -> float | bool | None:
         return v if math.isfinite(v) else None
     except ValueError:
         return True if t in YES else False if t in NO else None
+
+
+def _unit(text: str) -> str:
+    return next((u for u in ("mm", "°") if text.strip().lower().endswith(u)), "")
 
 
 def judge(p: Plan, got: dict[str, dict[str, str]], pieces: list[str], stale=frozenset()) -> list[Verdict]:
@@ -559,8 +570,10 @@ def judge(p: Plan, got: dict[str, dict[str, str]], pieces: list[str], stale=froz
                     else:
                         v.others += 1
                     continue
-                x = _value(text)
-                if x is None or isinstance(x, bool) != (r.low is None and r.high is None):
+                x = _value(text, r.unit)
+                if x is None and r.unit and _unit(text) not in ("", r.unit):
+                    v.unread.append(f"{name}: {text!r} is in {_unit(text)}, but this is measured in {r.unit}")
+                elif x is None or isinstance(x, bool) != (r.low is None and r.high is None):
                     v.unread.append(f"{name}: {text!r} isn't {'ok or not ok' if r.high is None else 'a measured number'}")
                 elif isinstance(x, bool):
                     v.good += x
@@ -609,7 +622,7 @@ def _bonus(p, r, i, got, piece, stale) -> float | None:
         for j, x in enumerate(q.at):
             if x is not h:
                 continue
-            size = _value(got.get(q.keys()[j], {}).get(piece, "")) if q.keys()[j] not in stale else None
+            size = _value(got.get(q.keys()[j], {}).get(piece, ""), q.unit) if q.keys()[j] not in stale else None
             if size is None or isinstance(size, bool):
                 return None
             hole = q.kind == "hole"
@@ -628,19 +641,25 @@ def results(design, part: str, file) -> tuple[Plan, list[Verdict], list[str]]:
     if path.suffix.lower() not in (".csv", ".txt", ".tsv"):
         raise CommandError("save the filled list as CSV")
     try:
-        known, got, pieces, twice = _table(path)
+        known, got, pieces, twice, beyond = _table(path)
     except UnicodeDecodeError:
         raise CommandError(f"{path.name} isn't text; save the filled list as CSV UTF-8") from None
     if twice:
         raise CommandError(f"{path.name} has {', '.join(twice[:6])}{f' and {len(twice) - 6} more' if len(twice) > 6 else ''} more than once, so nobody can tell which measurement counts. Keep one row for each number and one column for each piece. What was measured again goes in a column of its own, such as \"piece 1 again\", and is judged too")
+    if beyond:
+        raise CommandError(f"{path.name} has {', '.join(beyond[:6])}{f' and {len(beyond) - 6} more' if len(beyond) > 6 else ''}, to the right of the last column with a name, so nobody can tell which piece it is of. Give that column a name in the first row. If a number was split at its decimal comma, write it with a point")
     paper, _, projection = known.get("plan", {}).get("where", "").partition(" ")
     p = plan(design, part, *((paper, projection) if paper in sheet.PAPER and projection in ("first", "third") else ()))
+    units = {k: r.unit or "ok or not ok" for r in p.rows for k in r.keys()}
+    other = [f"{k} in {known[k]['unit']!r} instead of {u!r}" for k, u in units.items() if k in known and known[k].get("unit", "").lower() not in ("", u)]
+    if other and known.get("plan", {}).get("what") == p.mark:
+        raise CommandError(f"{path.name} says it has {', '.join(other[:6])}{f' and {len(other) - 6} more' if len(other) > 6 else ''}. Measure in the units of the plan, and leave its column of units as it was")
     notes, stale = [], set()
     if known.get("plan", {}).get("what") != p.mark:
         now = {r[0]: dict(zip(COLUMNS, r)) for r in list(csv.reader(io.StringIO(table(p))))[1:]}
-        alike = lambda a, b: a == b or _value(a) is not None and _value(a) == _value(b)
-        same = lambda k: all(alike(now[k][c], known[k].get(c, "")) for c in ("what", "where", "drawing says", "from", "to"))
-        stale = {k for k in now if k in known and not same(k)}
+        alike = lambda a, b: a == b or _value(a) is not None and (_value(a), _unit(a)) == (_value(b), _unit(b))
+        same = lambda k: known[k].get("unit", "").lower() in ("", units[k]) and all(alike(now[k][c], known[k].get(c, "")) for c in ("what", "where", "drawing says", "from", "to"))
+        stale = {k for k in units if k in known and not same(k)}
         gone = [k for k in known if k not in now and k != "plan"]
         if stale or gone:
             notes.append(f"The part or its tolerances changed since this list was made. {len(stale) + len(gone)} numbers mean something else now and don't count: {', '.join(sorted(stale | set(gone), key=_order)[:12])}. Measure them again with a new list.")

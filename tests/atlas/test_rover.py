@@ -6,11 +6,12 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[2] / "doc" / "closed-loop-robot"
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent / "robot-learning")]
 
 import rover  # noqa: E402
+import task  # noqa: E402
 
-from atlas import release  # noqa: E402
+from atlas import episodes, release  # noqa: E402
 from atlas.doc import Design  # noqa: E402
 
 
@@ -28,6 +29,10 @@ def test_the_demo_goes_from_a_missed_goal_to_a_release():
         # The motors' data and the floor's grip are assumptions, so these are only the numbers of this design, a little widened.
         assert abs(late["travel_mm"] - 1068) < 30 and abs(good["travel_mm"] - 849) < 30, got
         assert [w["id"] for w in got["warnings"]] == ["drives:proven"], "that no real robot has driven must be said"
+        d = Design(Path(t, "rover"))
+        r = episodes.save(d.root, d, "both", [late["run"], good["run"]], fps=20, worked=task.worked)
+        about = json.loads((Path(r["folder"]) / "meta" / "atlas.json").read_text(encoding="utf-8"))["episodes"]
+        assert [e["works"] for e in about] == [False, True], "a policy would learn from the drive that came too close to the wall"
         again = demo(Path(t, "rover"))
         assert again.returncode and "isn't empty" in again.stderr, "it must not write over results"
 

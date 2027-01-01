@@ -1471,22 +1471,21 @@ def export(design, folder: Path, apart: bool = False, **settings) -> tuple[Robot
         out.append(own / name)
         out[-1].parent.mkdir(parents=True, exist_ok=True)
         out[-1].write_text(text, encoding="utf-8", newline="\n")
-    _tidy(own, out)
+    now = {p.relative_to(own).as_posix(): p.stat().st_mtime_ns for p in out}
+    for name in stale(own, now):
+        (own / name).unlink()
+    (own / MANIFEST).write_text(json.dumps(now), encoding="utf-8")
     return r, out
 
 
-def _tidy(own: Path, out: list[Path]):
-    kept, name_of = own / MANIFEST, lambda p: p.relative_to(own).as_posix()
+def stale(own: Path, now) -> list[str]:
+    """Files of an earlier export into this folder that are not among those of now, and that nobody changed since."""
     try:
-        before = json.loads(kept.read_text(encoding="utf-8"))
+        before = json.loads((own / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        before = {}
-    now = {name_of(p): p.stat().st_mtime_ns for p in out}
-    for name, stamp in before.items():
-        old = own / name
-        if name not in now and ".." not in Path(name).parts and not Path(name).is_absolute() and old.is_file() and old.stat().st_mtime_ns == stamp:
-            old.unlink()
-    kept.write_text(json.dumps(now), encoding="utf-8")
+        return []
+    return [name for name, stamp in before.items()
+            if name not in now and ".." not in Path(name).parts and not Path(name).is_absolute() and (own / name).is_file() and (own / name).stat().st_mtime_ns == stamp]
 
 
 def _kept(root) -> dict:

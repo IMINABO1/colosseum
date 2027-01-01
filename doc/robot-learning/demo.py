@@ -18,6 +18,7 @@ sys.path[:0] = [str(HERE.parent / "closed-loop-robot"), str(HERE.parents[1] / "s
 
 import demo as lane  # noqa: E402  (first, because it finds atlas and numpy)
 import rover  # noqa: E402
+import task  # noqa: E402
 
 from atlas import episodes, second, trials  # noqa: E402
 
@@ -48,7 +49,7 @@ def main() -> int:
     exe, d = second.python(a.python), made(root)
     trials.run(root, d, ASK, a.episodes, ["hits() == 0", "end('speed(base)') < 0.02"], only_goals=True)
     print(f"1. {a.episodes} drives simulated with the circuit and the program, {time.time() - began:.0f} s", flush=True)
-    r = episodes.save(root, d, "stop_at_the_wall", tries=a.episodes, held_out=a.held_out, task="Drive to the wall and stop before it", fps=FPS, cameras=CAMERA, world=True, python=exe)
+    r = episodes.save(root, d, "stop_at_the_wall", tries=a.episodes, held_out=a.held_out, task="Drive to the wall and stop before it", fps=FPS, cameras=CAMERA, world=True, python=exe, worked=task.worked)
     print("2. " + " ".join(episodes.words(r)), flush=True)
     done = subprocess.run([exe, "-B", str(HERE / "try_it.py"), r["world"], r["folder"], str(root / "result.json")], stdout=subprocess.PIPE, text=True, encoding="utf-8")
     print(done.stdout, end="")

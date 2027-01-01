@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import random
 import shutil
 import sys
 import tempfile
@@ -13,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "modules"))
 from atlas import view  # noqa: E402
 from atlas.doc import CommandError, Design  # noqa: E402
-from atlas.draw.display import Drawing  # noqa: E402
+from atlas.draw.display import Drawing, with_room  # noqa: E402
 from atlas.mech import moves  # noqa: E402
 
 
@@ -21,6 +22,18 @@ def project() -> Path:
     root = Path(tempfile.mkdtemp(prefix="atlas_test_"))
     shutil.copy2(ROOT / "scripts/modules/atlas/examples/solar_monitor/design.atlas.json", root)
     return root
+
+
+def test_names_that_lie_over_each_other_give_way():
+    assert with_room([(0, 0, 10, 2), (5, 1, 15, 3), (11, 0, 20, 2), (0, 2, 10, 4), (-9, -3, -1, -1)]) == [0, 2, 3, 4] and with_room([]) == []
+    rng = random.Random(1)
+    boxes = [(x, y, x + rng.uniform(1, 9), y + rng.uniform(.5, 2)) for x, y in ((rng.uniform(-50, 50), rng.uniform(-50, 50)) for _ in range(600))]
+    over = lambda a, b: a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+    kept = []
+    for i, box in enumerate(boxes):
+        if not any(over(box, boxes[k]) for k in kept):
+            kept.append(i)
+    assert with_room(boxes) == kept and len(kept) < 600
 
 
 def test_hide_and_show_leave_the_design_alone():

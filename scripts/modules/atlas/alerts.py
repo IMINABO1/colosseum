@@ -47,6 +47,13 @@ class Alert:
         return f"[{f.key}] {f.title}: {f.message} {f.fix}" if n == 1 else f"[{f.key} and {n - 1} more like it] {self.head}. For example: {f.message} {f.fix}"
 
 
+def counted(some: list[Alert], severity: str) -> str:
+    """How many problems or warnings there are, and in how many places if one of them is in several."""
+    mine = [a for a in some if (a.worst.severity == ERROR) == (severity == ERROR)]
+    n, places = len(mine), sum(len(a.findings) for a in mine)
+    return f"{n} {'problem' if severity == ERROR else 'warning'}{'s' * (n != 1)}" + (f" in {places} places" if places > n else "")
+
+
 def gather(findings: list[Finding], data: dict) -> list[Alert]:
     """The findings that nobody accepted, as few alerts: errors first, and the newest first."""
     comps, piles = data["assembly"]["components"], {}

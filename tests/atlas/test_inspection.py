@@ -297,6 +297,44 @@ def test_two_measurements_under_one_number_are_never_taken_for_one():
         assert got["piece 1"] == "passes" and got["piece 1 again"] == "fails", got
 
 
+def test_what_cannot_be_told_apart_is_refused():
+    with tempfile.TemporaryDirectory() as t:
+        d = saved(held(), t)
+        folder = Path(t) / "export"
+        folder.mkdir(exist_ok=True)
+        p, (_, table) = inspection.save(d, "plate", folder)
+        rows, good = list(csv.reader(io.StringIO(table.read_text(encoding="utf-8-sig")))), right(p)
+        for r in rows[1:-1]:
+            r[-3] = good[r[0]]["piece 1"]
+
+        def write(change):
+            lines = [list(r) for r in rows]
+            change(lines)
+            with table.open("w", encoding="utf-8-sig", newline="") as f:
+                csv.writer(f).writerows(lines)
+
+        size = next(i for i, r in enumerate(rows) if r[6] == "mm" and r[0] != "plan")
+        write(lambda x: x[size].__setitem__(-3, x[size][-3] + "°"))
+        _, (v,), _ = inspection.results(d, "plate", table)
+        assert v.state == "not finished" and "is in °, but this is measured in mm" in v.unread[0] and rows[size][0] in v.unread[0], v
+        write(lambda x: x[size].__setitem__(-3, x[size][-3] + " mm"))
+        assert inspection.results(d, "plate", table)[1][0].state == "passes"
+        write(lambda x: x[size].append("999"))
+        fails(f"'999' in the row of {rows[size][0]}, to the right of the last column", inspection.results, d, "plate", table)
+        write(lambda x: (x[size].__setitem__(-3, ""), [r.__setitem__(-3, "") for r in x[1:-1]], x[size].append("999")))
+        was = table.read_bytes()
+        assert inspection.filled(table), "it is still something that somebody measured"
+        inspection.save(d, "plate", folder)
+        assert table.read_bytes() == was
+        write(lambda x: x[size].__setitem__(6, "in"))
+        fails(f"{rows[size][0]} in 'in' instead of 'mm'", inspection.results, d, "plate", table)
+
+
+def test_an_angle_takes_degrees_and_no_millimetres():
+    assert inspection._value("90°", "°") == inspection._value("90", "°") == 90 and inspection._value("90 mm", "°") is None
+    assert inspection._value("2,5 mm", "mm") == 2.5 and inspection._value("2.5°", "mm") is None and inspection._value("ok", "") is True
+
+
 def test_an_export_has_plans_for_parts_with_tolerances_and_never_loses_a_filled_list():
     with tempfile.TemporaryDirectory() as t:
         d = saved(plate(), t)

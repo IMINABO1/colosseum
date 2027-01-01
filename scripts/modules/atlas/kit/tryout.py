@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-from learn import read
+from learn import held_out, read
 from world import World
 
 
@@ -61,7 +61,9 @@ def likely(good: int, of: int) -> list[float]:
 def compare(policy, dataset, worked, world=None, name="policy", keep=None) -> dict:
     """How many held-out cases each one gets right. keep: called with who drove, the case, its rows and whether it worked."""
     dataset = Path(dataset)
-    cases, learned = read(dataset.with_name(dataset.name + "_held_out"), failed=True), read(dataset)
+    cases, learned = held_out(dataset), read(dataset)
+    if not cases:
+        raise SystemExit(f"nothing was held out from {dataset.name}, so there is nothing to try a policy on that it hasn't learned from")
     world = world or World(pictures=False)
     out, left = {}, set()
     for who, one in {name: policy, "by_heart": ByHeart(learned[0]), "copies": Copies(world)}.items():

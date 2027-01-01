@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 
 from .doc import CommandError
-from .rules import Context, check
+from .rules import NOT_AS_MEANT, Context, check
 
 
 def step(design, folder: Path) -> list[Path]:
@@ -314,28 +314,30 @@ def robots(design, folder: Path) -> list[Path]:
 
 
 def _fit_to_make(design):
-    """Refuse a board that is known to be wrong."""
+    """Refuse a board that is known to be wrong, or to lack something that nobody accepted. A release stops at the same."""
     ctx = Context(design)
     if not ctx.board.exists:
         return
-    if errors := check(design, ("elec", "board"), ctx).errors:
-        many = Counter(f.title for f in errors)
+    report = check(design, ("elec", "board"), ctx)
+    if stops := [*report.errors, *(f for f in report.warnings if f.rule in NOT_AS_MEANT)]:
+        many = Counter(f.title for f in stops)
         what = "; ".join(f"{title} ({n} times)" if n > 1 else title for title, n in list(many.items())[:4]) + (f"; and {len(many) - 4} more" if len(many) > 4 else "")
         raise CommandError(f"the board isn't ready to be made: {what}. Fix or accept what Checks lists, or export a draft")
 
 
-def _publish(staged: Path, before: Path, names: list[str], folder: Path):
-    """Move finished files into place, all of them or none."""
+def publish(staged: Path, before: Path, names: list[str], folder: Path, gone=()):
+    """Move finished files into place, and the ones that are gone out of it, all of them or none."""
     done = []
     try:
-        for name in names:
+        for name in [*gone, *names]:
             to, was = folder / name, before / name
             to.parent.mkdir(parents=True, exist_ok=True)
             if to.exists():
                 was.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(to, was)
             done.append((to, was))
-            os.replace(staged / name, to)
+            if name not in gone:
+                os.replace(staged / name, to)
     except OSError as e:
         for to, was in reversed(done):
             to.unlink(missing_ok=True)
@@ -368,7 +370,7 @@ def everything(design, draft: bool = False) -> list[Path]:
         for name in names:
             if name.endswith("-inspection.csv") and (folder / name).is_file():
                 (new / name).write_bytes(inspection.keep(design, folder / name, (new / name).read_bytes()))
-        _publish(new, before, names, folder)
+        publish(new, before, names, folder)
     out = [*(folder / name for name in names), *packages]
     kept = folder / ".atlas_export.json"
     try:

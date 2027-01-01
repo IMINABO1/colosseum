@@ -83,6 +83,7 @@ def test_the_same_pair_again_and_again():
     assert sum(len(a.findings) for a in got) == len(found) - 1, "nothing is lost"
     assert got[0].as_dict()["alike"] == 30 and "and 29 more like it" in got[0].brief() and got[2].as_dict() == found[-1].as_dict()
     assert len({a.key for a in got}) == 3
+    assert alerts.counted(got, "error") == "3 problems in 35 places" and alerts.counted(got[2:], "error") == "1 problem" and alerts.counted(got, "warning") == "0 warnings"
 
 
 def test_many_parts_are_told_by_their_groups():

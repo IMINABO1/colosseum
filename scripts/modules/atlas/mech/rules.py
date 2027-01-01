@@ -182,6 +182,9 @@ def mobility(ctx):
                     "Remove a joint, or replace one rigid joint with a looser type.", severity=WARNING, title="Over-constrained", measured=f["dof"], limit=meant)
 
 
+SHORT = 1.5         # mm to stay before a collision, which is found up to half a mm too late, so that about 1 is left
+
+
 @rule("M05", "Hits something as it moves", "mech")
 def sweep(ctx):
     """Moves each joint through its limits, or as far as it can go if it has none, and looks for collisions."""
@@ -204,13 +207,16 @@ def sweep(ctx):
         hits = _collisions(m, j, carried, rest, lim, still)
         if not hits:
             continue
-        ends = sorted(h[0] for h in hits)
+        ends = sorted(hits)
         hits.sort(key=lambda h: abs(h[0] - j.value))
-        if not lim and hits[0][1:] == hits[-1][1:]:     # it goes all the way round to the same thing
+        if not lim and hits[0][1:3] == hits[-1][1:3]:     # it goes all the way round to the same thing
             del hits[1:]
-        for v, a, b in hits:        # each way by itself, so that accepting one never hides the other
-            room = f"between {ends[0]:.0f} and {ends[1]:.0f}{unit}" if len(ends) > 1 else f"{'above' if v < j.value else 'below'} {v:.0f}{unit}"
-            yield found(f"{a} hits {b} when {j.id} reaches {v:.0f}{unit}." + ("" if lim else " The joint has no limits, so nothing stops it."), f"Keep {j.id} {room}, or clear the space.",
+        for v, a, b, short, per_mm in hits:        # each way by itself, so that accepting one never hides the other
+            low, high = (math.ceil(ends[0][3] * 10 - 1e-6) / 10, math.floor(ends[-1][3] * 10 + 1e-6) / 10) if len(ends) > 1 else 2 * [(math.ceil(short * 10 - 1e-6) if v < j.value else math.floor(short * 10 + 1e-6)) / 10]
+            room = f"between {low:g} and {high:g}{unit}" if len(ends) > 1 else f"{'above' if v < j.value else 'below'} {low:g}{unit}"
+            left = min(abs(h[0] - h[3]) / h[4] for h in ends)
+            yield found(f"{a} hits {b} when {j.id} reaches {v:.1f}{unit}." + ("" if lim else " The joint has no limits, so nothing stops it."),
+                        f"Keep {j.id} {room}, {'about' if left > SHORT - .01 else 'less than'} 1 mm short of where they touch, or clear the space.",
                         measured=round(v, 1), unit=unit.strip(), joints=[j.id], parts=[a, b])
 
 
@@ -256,8 +262,8 @@ def _distance(a, box_a, b, box_b) -> float:
     return 20.0
 
 
-def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str]]:
-    """The first collision each way from where the joint is now: (joint value, moving part, what it hits).
+def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str, float, float]]:
+    """The first collision each way from where the joint is now: (joint value, moving part, what it hits, a joint value a little before that, and how far the joint goes for each mm of the part).
 
     Two parts a distance g apart can't meet before one of them has moved g, so each step can be that long and nothing
     thin is jumped over. Parts already in contact are followed in steps of half a millimetre."""
@@ -308,9 +314,10 @@ def _collisions(m, j, carried, rest, lim, still) -> list[tuple[float, str, str]]
                 v = known(key, lambda: None if (x := _first_touch(still, a, b, at, j.value, start, end, way, per_mm)) is None else x - j.value)
                 v = None if v is None else v + j.value
             if v is not None:
-                best = (v, a, b)
+                best = (v, a, b, per_mm)
         if best and best[0] not in [h[0] for h in out]:
-            out.append(best)
+            v, a, b, per_mm = best
+            out.append((v, a, b, v - way * min(SHORT * per_mm, abs(v - start)), per_mm))
     return out
 
 

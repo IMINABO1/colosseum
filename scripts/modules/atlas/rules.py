@@ -14,6 +14,9 @@ from typing import Callable, Iterable
 from .expr import ExprError, evaluate
 
 ERROR, WARNING, OFF = "error", "warning", "off"
+UNSEEN = ("E16", "E24", "P17", "P18", "P20")       # warnings about what no other rule can know, so a release waits for them
+UNBUILT = ("P07",)         # warnings while a board is being laid out, but it can't be made like that
+NOT_AS_MEANT = (*UNBUILT, "E24", "P17", "P18")         # of both, the ones that leave open whether the copper is that of the circuit. Nothing goes to a factory until they are solved or accepted
 
 
 @dataclass

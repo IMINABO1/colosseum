@@ -46,6 +46,7 @@ def draw(board, report=None, layers=None, selected=(), title="", refs=True) -> D
     for h in board.holes:
         d.circle(*h["at"], h["d"] / 2, HOLE, EDGE, .12)
     shown = [r for r in board.parts if board.side(r) == "bottom" and "bottom" in layers] + [r for r in board.parts if board.side(r) == "top"]
+    names = []
     for ref in shown:
         fp, sel = board.parts[ref], f"part:{ref}" in selected
         c = rgb("#ffffff") if sel else SILK if board.side(ref) == "top" else UNDER
@@ -61,7 +62,9 @@ def draw(board, report=None, layers=None, selected=(), title="", refs=True) -> D
             d.rect(cx0, cy0, cx1 - cx0, cy1 - cy0, fade(rgb("#2f7cf6"), .2), rgb("#6aa2ff"), .1)
         d.hit(f"part:{ref}", "box", [(cx0, cy0), (cx1, cy1)], 1)
         if refs:
-            d.text((cx0 + cx1) / 2, cy1 + .25, ref, 1.0, c, "c", "b")
+            names.append((sel, (cx0 + cx1) / 2, cy1 + .25, ref, c))
+    for _, x, y, ref, c in sorted(names, key=lambda n: not n[0]):       # where they are in each other's way, the first one stays
+        d.text(x, y, ref, 1.0, c, "c", "b", name=True)
     d.line([*board.outline, board.outline[0]], EDGE, .15)
     for _, a, b in board.missing():
         d.line([a.center, b.center], fade(rgb("#ffffff"), .75), .06)

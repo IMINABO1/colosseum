@@ -13,7 +13,7 @@ python demo.py FOLDER --episodes 48 --held-out 12
 
 It needs a Python with `mujoco`, `numpy` and `pyarrow`; name it with `--python` if Colosseum doesn't find it. It ends with 0 only if the network does better than both others.
 
-A drive is good if the rover comes to rest 200 to 400 mm before the wall and was never closer (`task.py`).
+A drive is good if the rover comes to rest 200 to 400 mm before the wall and was never closer (`task.py`). The same test says which drives the network learns from.
 
 ## What came out
 

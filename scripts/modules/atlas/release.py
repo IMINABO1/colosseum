@@ -22,15 +22,13 @@ from pathlib import Path
 
 from . import code_tests, goals, outside, runs, toolchain
 from .doc import FILE, SOLIDS, CommandError, Design, OldVersion, command
-from .rules import DOMAINS, END, ERROR, OFF, WARNING, _covers, all_rules, check, stem
+from .rules import DOMAINS, END, ERROR, OFF, UNBUILT, UNSEEN, WARNING, _covers, all_rules, check, stem
 from .versions import Versions, _text, _write
 
 FOLDER, ABOUT, SHEET, DECISIONS = "releases", "release.json", "release.md", "decisions.json"
 PASS, WAIVED, FAIL, STALE, UNMEASURED, BLOCKED = "pass", "waived", "fail", "stale", "unmeasured", "blocked"
 WORDS = {PASS: "holds", WAIVED: "accepted", FAIL: "FAILS", STALE: "OUT OF DATE", UNMEASURED: "NOT CHECKED", BLOCKED: "CAN'T BE CHECKED"}
 GOOD = (PASS, WAIVED)
-UNSEEN = ("E16", "E24", "P17", "P18", "P20")       # warnings about what no other rule can know, so a release waits for them
-UNBUILT = ("P07",)         # warnings while a board is being laid out, but it can't be made like that
 NEEDS = {"approvals": 1, "independent": False, "bench": False, "accepted_days": 0, "changes": False}
 AREAS = {"elec": "circuit", "board": "board", "mech": "parts and assembly", "chip": "chips", "code": "programs"}
 MADE_OF = {"goal": {"met": PASS, "missed": FAIL, "old": STALE, "unrun": UNMEASURED, "unclear": BLOCKED}, "code_test": {"passed": PASS, "failed": FAIL, "old": STALE, "unrun": UNMEASURED, "wrong": BLOCKED},

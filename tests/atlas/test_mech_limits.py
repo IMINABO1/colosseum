@@ -1,5 +1,6 @@
 """Motion, support, weight and nonsense: what the mechanical rules must not let through."""
 import math
+import re
 import sys
 import time
 
@@ -40,6 +41,14 @@ def test_a_joint_without_limits_is_swept():
     assert hit and "no limits" in hit[0].message and "between" in hit[0].fix, [h.message for h in hit]
     assert not found(turntable(posts=()), "M05")
     assert found(turntable([0, 40], value=300, posts=()), "M05")[0].title == "Posed outside its limits"
+
+
+def test_the_limits_it_advises_are_free():
+    for posts, lim in (((100, 200), None), ((93,), [0, 180]), ((-93, 50), [-180, 180])):
+        fix = found(turntable(lim, posts=posts), "M05")[0].fix
+        ends = [float(x) for x in re.findall(r"-?[\d.]+(?= and |°)", fix)]
+        assert "about 1 mm short" in fix and len(ends) == (1 if lim == [0, 180] else 2), fix
+        assert not found(turntable([min(0, *ends), max(ends)], posts=posts), "M05"), fix
 
 
 def carriage(limits):

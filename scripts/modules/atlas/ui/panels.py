@@ -450,7 +450,7 @@ def list_checks(la, context, wide=None):
         return
     n, w = (sum(a.worst.severity == s for a in S.alerts) for s in ("error", "warning"))
     top = la.row()
-    top.label(text=f"{n} problem{'s' * (n != 1)}, {w} warning{'s' * (w != 1)}" if n or w else "Every rule passes", icon="CANCEL" if n else "ERROR" if w else "CHECKMARK")
+    top.label(text=f"{alerts.counted(S.alerts, 'error')}, {alerts.counted(S.alerts, 'warning')}" if n or w else "Every rule passes", icon="CANCEL" if n else "ERROR" if w else "CHECKMARK")
     if wide:
         shut = top.row()
         shut.alignment = "RIGHT"
@@ -1107,7 +1107,7 @@ class ATLAS_OT_export(bpy.types.Operator):
             S.say(f"Not exported: {e}.", True)
             return {"CANCELLED"}
         if S.report.errors:
-            S.say(f"Exported {'a draft ' * self.draft}with {sum(a.worst.severity == 'error' for a in S.alerts)} open problems. Look at Checks before you make it.", True)
+            S.say(f"Exported {'a draft ' * self.draft}with {alerts.counted(S.alerts, 'error')} open. Look at Checks before you make it.", True)
         else:
             S.say(f"Wrote {len(files)} files to {files[0].parent}")
         return {"FINISHED"}
@@ -1348,11 +1348,11 @@ def topbar(self, context):
             chat.topbar(la)
             history.topbar(la, loom.shown(context.window))
         if S.design and S.report:
-            n = sum(a.worst.severity == "error" for a in S.alerts)
+            n = any(a.worst.severity == "error" for a in S.alerts)
             r = la.row()
-            r.alert = bool(n)
-            r.operator("atlas.open_checks", text=f"{n} problem{'s' * (n != 1)}" if n else "Checking…" if S.stale else "All rules pass",
-                       icon="CANCEL" if n else "SORTTIME" if S.stale else "CHECKMARK", emboss=bool(n))
+            r.alert = n
+            r.operator("atlas.open_checks", text=alerts.counted(S.alerts, "error") if n else "Checking…" if S.stale else "All rules pass",
+                       icon="CANCEL" if n else "SORTTIME" if S.stale else "CHECKMARK", emboss=n)
         return
     la.operator("wm.splash_about", text="", icon=LOGO, emboss=False)
     la.menu("ATLAS_MT_file")

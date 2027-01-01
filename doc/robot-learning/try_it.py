@@ -7,11 +7,11 @@ WORLD, DATASET, OUT = map(Path, sys.argv[1:4])
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(WORLD / "train")]
 
 import numpy as np  # noqa: E402
-from learn import errors, learn, read  # noqa: E402
+from learn import errors, held_out, learn, read  # noqa: E402
 from task import left, worked  # noqa: E402
 from tryout import compare  # noqa: E402
 
-train, held = read(DATASET), read(DATASET.with_name(DATASET.name + "_held_out"), failed=True)
+train, held = read(DATASET), held_out(DATASET)
 policy, usual = learn(train), np.concatenate([e["action"] for e in train]).mean(0)
 np.savez(OUT.with_name("policy.npz"), **policy.p)
 off = {"learned_from": errors(policy, train, usual), "held_out": errors(policy, held, usual)}

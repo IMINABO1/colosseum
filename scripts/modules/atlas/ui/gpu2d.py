@@ -10,7 +10,7 @@ import gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 
-from ..draw.display import Drawing, flow_dots, rgb
+from ..draw.display import Drawing, flow_dots, rgb, with_room
 
 _shader = None
 _cache: dict[int, tuple] = {}
@@ -284,7 +284,12 @@ def paint(region, view: View, d: Drawing, t: float, over: Drawing | None = None)
     gpu.state.blend_set("NONE")
 
 
+NAMES = 9, 13       # px: the least and the most that names are drawn with, before the scale of the interface
+
+
 def texts(region, view, ops):
+    import bpy
+    s, names, spots = bpy.context.preferences.system.ui_scale, [], []
     for o in ops:
         px = o.size * view.k * 1.35
         if px < 5:
@@ -292,6 +297,16 @@ def texts(region, view, ops):
         x, y = view.to_px(region, o.pts[0])
         if not (-600 < x < region.width + 600 and -100 < y < region.height + 100):
             continue
+        if o.name:
+            px = min(max(px, NAMES[0] * s), NAMES[1] * s)
+            blf.size(0, round(px))
+            wide = blf.dimensions(0, o.text)[0] + 4 * s
+            left = x - {"l": 0, "c": wide / 2, "r": wide}[o.ax]
+            names.append((x, y, px, o))
+            spots.append((left, y, left + wide, y + px))
+            continue
+        draw_text(x, y, o.text, px, o.color, o.ax, o.ay, o.rot, o.bold)
+    for x, y, px, o in (names[i] for i in with_room(spots)):
         draw_text(x, y, o.text, px, o.color, o.ax, o.ay, o.rot, o.bold)
 
 

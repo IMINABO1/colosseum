@@ -78,7 +78,7 @@ def draw():
     if kind == "scope" and hasattr(d, "axis"):
         _edges(region, v, d)
     _way_back(region, v, d if kind != "scope" else None)
-    _status(region, kind, reading)
+    _status(region, kind, d.bg, reading)
 
 
 def _way_back(region, v, d):
@@ -157,7 +157,7 @@ def _hover(d):
     return o
 
 
-def _status(region, kind, reading=None):
+def _status(region, kind, paper, reading=None):
     dark = kind in ("board", "scope") or S.opts.sheet_style == "dark" and kind == "schematic"
     ink = rgb("#c9ced6") if dark else rgb("#4b5260")
     if kind == "sketch":
@@ -169,7 +169,11 @@ def _status(region, kind, reading=None):
         "board": "Drag a part to move it. T draws a track, R rotates, X deletes.",
         "scope": "Move the mouse over a graph to read it. Wheel zooms in on it, middle button drags, Home shows all."}[kind]
     y, size = gpu2d.floor(region, 12), 13 * bpy.context.preferences.system.ui_scale
-    for row in reversed(gpu2d.beside(region, line, size)):
+    rows = gpu2d.beside(region, line, size)
+    blf.size(0, round(size))
+    if line:        # the drawing may reach down here
+        gpu2d.box(region, 6, y - size * .5, max(blf.dimensions(0, r)[0] for r in rows) + 16, len(rows) * size * 1.4 + size * .5, fade(paper, .9), None, 4)
+    for row in reversed(rows):
         gpu2d.draw_text(14, y, row, size, ink)
         y += size * 1.4
     if not (kind == "scope" and bpy.context.workspace.name == "Simulation"):      # the 3D view above says it

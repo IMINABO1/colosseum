@@ -830,7 +830,7 @@ def atlas_dataset(name: str = "", runs: list[int] = [], tries: int = 0, task: st
     """Save simulated movements as a LeRobot dataset (v3.0), in export/dataset_NAME: for every moment where the joints are and how fast, where the robot and loose things are, and what the motors were told until the next one. It is simulated, not measured, and says so.
     runs: kept movements from atlas_runs, an episode each; empty takes the last. tries: instead, so many runs of the last atlas_trials set, each with other values and marked with whether it worked. That simulates most of them again, so use atlas_start for many.
     task: what the robot does, in a few words. fps: moments a second.
-    held_out: so many of the last episodes go into a dataset of their own, dataset_NAME_held_out, for testing what was learned from the others. Hold some out whenever a policy is to be trained.
+    held_out: so many of the last episodes go into a dataset of their own, dataset_NAME_held_out, for testing what was learned from the others. Hold some out whenever a policy is to be trained. A try that comes out the same as a held-out one is left out, and the answer says so.
     cameras: pictures for policies that see, such as {"front": {"on": "base", "at": [80, 0, 40], "looks": [1, 0, -0.15], "up": [0, 0, 1], "fov": 70, "size": [128, 96]}}. on: the part it is fixed to, whose axes the rest is in, in mm; without it the camera stands still in the room. MuJoCo draws them, cleaner than a real camera's. The calibration is in meta/atlas.json.
     world: also write dataset_NAME_world, the robot in MuJoCo with the same observations and actions, where train/tryout.py lets a policy drive in the held-out cases.
     python: as in atlas_second_opinion, for cameras."""

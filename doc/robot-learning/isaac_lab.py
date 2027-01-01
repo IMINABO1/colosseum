@@ -26,7 +26,7 @@ import mujoco  # noqa: E402
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 import warp as wp  # noqa: E402
-from learn import read  # noqa: E402
+from learn import held_out  # noqa: E402
 from world import World  # noqa: E402
 
 import isaaclab.sim as sim_utils  # noqa: E402
@@ -47,7 +47,7 @@ TURNS = {"spin": (4, -4), "bend": (6, 3), "back": (-5, -5), "one_wheel": (6, 0)}
 
 
 def drives(fps: int, seconds: float) -> list[dict]:
-    held = read(a.dataset.with_name(a.dataset.name + "_held_out"), failed=True)
+    held = held_out(a.dataset)
     out = [{"name": f"drive {e['run']}", "values": {k: e["values"][k] for k in START if k in e["values"]}, "volts": e["action"]} for e in held]
     n = round(seconds * fps)
     ramp = np.minimum(np.arange(n + 1) / 5, 1)[:, None]

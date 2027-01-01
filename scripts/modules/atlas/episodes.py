@@ -7,13 +7,15 @@ import json
 import re
 import shutil
 import tempfile
+import uuid
 from pathlib import Path
 
 import numpy as np
 
-from . import parquet, runs, trials
+from . import parquet, robot, runs, trials
 from .doc import CommandError, Design, real
 from .elec.library import in_words
+from .export import publish
 from .mech import wired
 from .mech.motion import _quat, _turn, simulate
 from .mech.motion import save as keep
@@ -25,6 +27,8 @@ VERSION = "v3.0"
 MARK = "atlas.json"     # says that a folder is one of these, so that it can be written anew
 QUARTERS = (.01, .1, .5, .9, .99)
 CHUNK = "chunk-000/file-000.parquet"
+FILES = (f"data/{CHUNK}", f"meta/episodes/{CHUNK}", "meta/tasks.parquet", "meta/info.json", "meta/stats.json", f"meta/{MARK}")
+ALIKE = 1e-5            # rad, m, V and so on that two movements may differ by and still be the same one
 SAMPLED = 100           # pictures that the statistics of an episode's colours are taken from
 AT_ONCE = 8         # tries whose films are on the disk together
 
@@ -34,7 +38,7 @@ class Commands:
 
     def __init__(self, read: runs.Reader):
         self.read, self.ask, self.data = read, read.facts["ask"], read.more["data"]
-        self.drive, self.unled = self.ask.get("drive") or {}, {}
+        self.drive, self.unled, self.pulsed = self.ask.get("drive") or {}, {}, set()
         self.wired = {j: (ref, wired.kind_of(read.ckt.devices.get(ref))) for j, ref, _ in wired.links(self.data) if j not in self.drive and wired.kind_of(read.ckt.devices.get(ref)) in ("MOTOR", "SERVO")} if self.ask.get("circuit", True) and read.more.get("signals") else {}
 
     def of(self, joint: str, slides: bool, times: np.ndarray) -> tuple[str, str, np.ndarray] | None:
@@ -52,6 +56,7 @@ class Commands:
         if kind == "MOTOR":
             return f"{joint}.volts", "V", self.volts(ref, times)
         if kind == "SERVO" and (goal := self.goal(ref, joint, times)) is not None:
+            self.pulsed.add(joint)
             return f"{joint}.target", unit, goal * size
         return None
 
@@ -187,10 +192,55 @@ def episode(read: runs.Reader, fps: int) -> dict:
     for k, (R, p) in _loose(read, world).items():
         seen += seven(k, R, p / 1000, at)
     out = {"observation.state": state, "action": [(name, y) for name, _, y in action]} | ({"observation.environment_state": seen} if seen else {})
-    return {"rows": {k: ([n for n, _ in v], np.array([y for _, y in v], np.float32).T) for k, v in out.items()}, "frames": len(times), "units": {name: unit for name, unit, _ in action}, "broke": float(broke) if broke < at[-1] else None, "unled": told.unled}
+    means = {**{f"{j}.pos": "m" if slides else "rad" for j, slides in joints.items()}, **{name: f"{unit} by a servo's pulses" if name.rpartition(".")[0] in told.pulsed else unit for name, unit, _ in action},
+             "places": f"the axes of the scanned room {more['data']['room']['scan'].removeprefix('room:')}" if more.get("room") else "the design's own axes"}
+    return {"rows": {k: ([n for n, _ in v], np.array([y for _, y in v], np.float32).T) for k, v in out.items()}, "frames": len(times), "units": {name: unit for name, unit, _ in action}, "means": means, "broke": float(broke) if broke < at[-1] else None, "unled": told.unled}
+
+
+def frames(e: dict, fps: int) -> list[dict]:
+    """What was seen in each frame of an episode, by name."""
+    seen = [(names, x.tolist()) for k, (names, x) in e["rows"].items() if k != "action"]
+    return [{"t": k / fps, **{n: v for names, x in seen for n, v in zip(names, x[k])}} for k in range(e["frames"])]
 
 
 # ---- all of them
+
+def _origin(folder: Path) -> tuple[str, str] | None:
+    """What a dataset says it was held out from: the name of that one, and the mark that both got when they were saved. None if it is one of its own."""
+    try:
+        about = json.loads((folder / "meta" / MARK).read_text(encoding="utf-8"))
+        if "held_out_from" in about:
+            return about["held_out_from"], about["saved"]
+        old = re.search(r"Held out from ([\w-]+), for testing", about["about"])       # from before there was a mark
+        return (old[1], "") if old else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _belongs(beside: Path, folder: Path) -> bool:
+    """Whether a dataset was held out from the one in this folder, and not from another that had its name."""
+    name, saved = _origin(beside) or ("", "")
+    if saved:
+        try:
+            return json.loads((folder / "meta" / MARK).read_text(encoding="utf-8")).get("saved") == saved
+        except (OSError, ValueError, AttributeError):
+            return False
+    return name.lower() == folder.name.lower()
+
+
+def _twins(got: list[dict], cut: int) -> list[tuple[int, int]]:
+    """Episodes before the cut that are the same movement as one after it, or a part of it, or the other way round: (before, after)."""
+    early = lambda e: np.concatenate([x[1] for _, x in e["rows"].values()])
+    after, out = np.array([early(e) for e in got[cut:]]), []
+    close = lambda x, y: np.isclose(x, y, rtol=ALIKE, atol=ALIKE)
+    for i, e in enumerate(got[:cut]):
+        for j in np.nonzero(close(after, early(e)).all(1))[0] + cut:
+            n = min(e["frames"], got[j]["frames"])
+            last = n - (e["frames"] != got[j]["frames"])      # what was told at the end of the shorter one is told until a frame that it doesn't have
+            if all(close(x[:m], got[j]["rows"][k][1][:m]).all() for k, (_, x) in e["rows"].items() for m in [last if k == "action" else n]):
+                out.append((i, int(j)))
+    return out
+
 
 def _stats(x: np.ndarray) -> dict[str, list]:
     x = np.asarray(x, float).reshape(len(x), -1)
@@ -206,9 +256,10 @@ def _colours(pictures: list[bytes]) -> dict[str, list]:
     return {**_stats(some.reshape(-1, 3) / 255), "count": [len(pictures)]}
 
 
-def save(root, design, name: str = "", runs_: list[int] = (), tries: int = 0, task: str = "", fps: int = 30, tell=None, held_out: int = 0, cameras: dict | None = None, world: bool = False, python: str = "") -> dict:
+def save(root, design, name: str = "", runs_: list[int] = (), tries: int = 0, task: str = "", fps: int = 30, tell=None, held_out: int = 0, cameras: dict | None = None, world: bool = False, python: str = "", worked=None) -> dict:
     """Writes the dataset into the design's export folder. runs_: kept simulations by number, or the last one. tries: so many runs of the last Will it work? set instead, each with other values.
-    held_out: so many of the last of them go into a dataset of their own next to it, NAME_held_out, for testing what was learned from the others. cameras: as practice.cameras takes them. world: also the robot in MuJoCo, NAME_world, where a policy can be tried. python: one that has MuJoCo, for both."""
+    held_out: so many of the last of them go into a dataset of their own next to it, NAME_held_out, for testing what was learned from the others. cameras: as practice.cameras takes them. world: also the robot in MuJoCo, NAME_world, where a policy can be tried. python: one that has MuJoCo, for both.
+    worked: says of the frames of an episode whether it did the task, in the form that kit/tryout.py gives them to the one that judges a policy. An episode works only if this says so too, so that nothing is learned from what would fail the test."""
     from . import practice, second
     fps, tell = int(real(fps, "fps", least=1, most=240)), tell or (lambda text: None)
     tries = int(real(tries, "tries", least=0, most=trials.MOST))
@@ -216,48 +267,88 @@ def save(root, design, name: str = "", runs_: list[int] = (), tries: int = 0, ta
     if tries and runs_:
         raise CommandError("give runs, or how many tries of the last set, not both")
     label = re.sub(r"[^A-Za-z0-9_-]+", "_", name or f"{design.data['name']}_moves").strip("_") or "moves"
-    folder = Path(root) / "export" / f"dataset_{label}"
-    beside = folder.with_name(f"{folder.name}_held_out")
-    for f in (folder, beside):
-        if f.exists() and any(f.iterdir()) and not (f / "meta" / MARK).exists():
-            raise CommandError(f"{f} is there already and isn't a dataset of Colosseum. Give another name")
+    root = Path(root).resolve()
+    folder = root / "export" / f"dataset_{label}"
+    beside, place = (folder.with_name(folder.name + end) for end in ("_held_out", "_world"))
+    there = lambda f: f.exists() and any(f.iterdir())
+    if there(folder) and not (folder / "meta" / MARK).exists():
+        raise CommandError(f"{folder} is there already and isn't a dataset of Colosseum. Give another name")
+    if of := _origin(folder):
+        raise CommandError(f"{folder} holds what was held out from {of[0]}, for testing what is learned there. Give another name")
+    ours = there(beside) and _belongs(beside, folder)
+    if held_out and there(beside) and not ours:
+        raise CommandError(f"what is held out would go to {beside}, which is there already and wasn't held out from {folder.name}. Give another name")
+    if world and there(place) and not (place / robot.MANIFEST).exists():
+        raise CommandError(f"the robot in MuJoCo would go to {place}, which is there already and is something else. Give another name")
     cams = practice.cameras(cameras, design.data)
     exe = second.python(python) if cams else ""
-    got, skipped, about, stage, whole = [], [], [], None, []
-    spare = None if world or not cams else tempfile.TemporaryDirectory()
-    stands = Path(spare.name) if spare else folder.parent
-    for n, read, extra, usual in _sources(root, runs_, tries, skipped, tell):
-        e = episode(read, fps)
-        if got and any(e["rows"].get(k, [None])[0] != v[0] for k, v in got[0]["rows"].items()):
-            raise CommandError(f"run {n} has other joints, motors or things than run {about[0]['run']}, and a dataset needs the same in every episode")
-        if stage is None and (cams or world):
-            stage = practice.make(*usual, stands, f"{folder.name}_world", fps, e["rows"], (e["frames"] - 1) / fps, cams)
-        if cams:
-            tell(f"Pictures of {'try' if tries else 'run'} {n}")
-            train = stands / stage[0].name / "train"
-            e["pictures"] = {f"observation.images.{k}": [practice.png(x) for x in v] for k, v in practice.pictures(stage[0], train, stage[1], read, times_of(read, fps), exe).items()}
-        got.append(e)
-        whole.append(json.dumps([read.facts["print"], read.facts["ask"]], sort_keys=True, default=str))
-        about.append({"run": n, "design": read.facts["tree"], "movement": runs.called(read.facts), **extra, **({"cut_at_s": round(e["broke"], 4)} if e["broke"] else {}), **({"no_command_frames": e["unled"]} if e["unled"] else {})})
-    if not got:
-        raise CommandError("there is no run to save" + (f": {skipped[0]}" if skipped else ""))
-    if held_out >= len(got):
-        raise CommandError(f"there {'is only 1 episode' if len(got) == 1 else f'are only {len(got)} episodes'}, so {held_out} can't be held out. At least one has to be left to learn from")
-    cut = len(got) - held_out
-    if held_out and not tries and (same := next(((i, j) for j in range(cut, len(got)) for i in range(cut) if whole[i] == whole[j]), None)):
-        raise CommandError(f"run {about[same[1]]['run']} is the same movement of the same design as run {about[same[0]]['run']}, so holding it out would test nothing. Leave one of them out")
-    task, room = task.strip() or about[0]["movement"], practice.calibrations(cams)
-    if held_out:
-        _write(beside, got[cut:], about[cut:], task, fps, design.data, cams, room, f"Held out from {folder.name}, for testing what was learned there. Don't train with it.")
-    elif beside.exists():
-        shutil.rmtree(beside)       # of an earlier time, and it may hold what is learned from now
-    info = _write(folder, got[:cut], about[:cut], task, fps, design.data, cams, room, f"{held_out} more episodes, held out for testing, are in {beside.name}." if held_out else "")
-    if world:
-        stage[1]["seconds"] = max((e["frames"] - 1) / fps for e in got)
-        practice.write(stage[0], folder.parent, stage[1])
+    work = root / ".atlas"
+    work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work, prefix="dataset-", ignore_cleanup_errors=True) as t:
+        new = Path(t, "new")
+        new.mkdir()
+        got, skipped, about, stage = [], [], [], None
+        for n, read, extra, usual in _sources(root, runs_, tries, skipped, tell):
+            e = episode(read, fps)
+            if got and any(e["rows"].get(k, [None])[0] != v[0] for k, v in got[0]["rows"].items()):
+                raise CommandError(f"run {n} has other joints, motors or things than run {about[0]['run']}, and a dataset needs the same in every episode")
+            now, first = e["means"], (got or [e])[0]["means"]
+            if other := [f"{k} in {now[k]} instead of {x}" for k, x in first.items() if now[k] != x]:
+                raise CommandError(f"run {n} can't be in one dataset with run {about[0]['run']}, because the same numbers would mean something else: it has {in_words(other[:3])}. Save them as two datasets")
+            if worked and not worked(frames(e, fps)):
+                extra = {**extra, "works": False, "wrong": extra.get("wrong") or "it doesn't do the task"}
+            elif worked:
+                extra = {"works": True, **extra}
+            if stage is None and (cams or world):
+                stage = practice.make(*usual, new, place.name, fps, e["rows"], (e["frames"] - 1) / fps, cams)
+            if cams:
+                tell(f"Pictures of {'try' if tries else 'run'} {n}")
+                e["pictures"] = {f"observation.images.{k}": [practice.png(x) for x in v] for k, v in practice.pictures(stage[0], new / place.name / "train", stage[1], read, times_of(read, fps), exe).items()}
+            got.append(e)
+            about.append({"run": n, "design": read.facts["tree"], "movement": runs.called(read.facts), **extra, **({"cut_at_s": round(e["broke"], 4)} if e["broke"] else {}), **({"no_command_frames": e["unled"]} if e["unled"] else {})})
+        if not got:
+            raise CommandError("there is no run to save" + (f": {skipped[0]}" if skipped else ""))
+        if held_out >= len(got):
+            raise CommandError(f"there {'is only 1 episode' if len(got) == 1 else f'are only {len(got)} episodes'}, so {held_out} can't be held out. At least one has to be left to learn from")
+        cut = len(got) - held_out
+        if held_out and (same := dict(_twins(got, cut))):
+            if not tries:
+                i, j = next(iter(same.items()))
+                raise CommandError(f"run {about[j]['run']} is the same movement as run {about[i]['run']}, or a part of it, so holding it out would test nothing. Leave one of them out")
+            if len(same) == cut:
+                raise CommandError("every try to learn from came out the same as one that is held out, so holding them out would test nothing. Let something vary that changes the movement")
+            skipped += [f"try {about[i]['run']} came out the same as try {about[j]['run']}, which is held out, so it was left out" for i, j in same.items()]
+            got, about = ([x for i, x in enumerate(some) if i not in same] for some in (got, about))
+            cut -= len(same)
+        task, room, saved = task.strip() or about[0]["movement"], practice.calibrations(cams), uuid.uuid4().hex
+        say = lambda f, part, more, **mark: _write(new / f.name, got[part], about[part], task, fps, design.data, cams, room, more, {"saved": saved, **mark})
+        names, gone = [f"{folder.name}/{x}" for x in FILES], []
+        if held_out:
+            say(beside, slice(cut, None), f"Held out from {folder.name}, for testing what was learned there. Don't train with it.", held_out_from=folder.name)
+            names += [f"{beside.name}/{x}" for x in FILES]
+        elif ours:
+            gone = [f"{beside.name}/{x}" for x in FILES if (beside / x).is_file()]      # of an earlier time, and it may hold what is learned from now
+        info = say(folder, slice(0, cut), f"{held_out} more episodes, held out for testing, are in {beside.name}." if held_out else "")
+        if world:
+            stage[1]["seconds"] = max((e["frames"] - 1) / fps for e in got)
+            practice.write(stage[0], new, stage[1])
+            made = [p.relative_to(new / place.name).as_posix() for p in (new / place.name).rglob("*") if p.is_file()]
+            names += [f"{place.name}/{x}" for x in made]
+            gone += [f"{place.name}/{x}" for x in robot.stale(place, made)]
+        publish(new, Path(t, "before"), names, folder.parent, gone)
+    if ours and not held_out:
+        for f in sorted((p for p in beside.rglob("*") if p.is_dir()), reverse=True):
+            _drop(f)
+        _drop(beside)
     return {"folder": str(folder), "episodes": cut, "frames": info["total_frames"], "fps": fps, "task": task, "features": {k: v["names"] for k, v in info["features"].items() if v["names"]}, "units": got[0]["units"],
             "success": sum(a["works"] for a in about) if all("works" in a for a in about) else None, "cut": [a["run"] for a in about if "cut_at_s" in a], "unled": sorted({j for e in got for j in e["unled"]}), "skipped": skipped,
-            "held_out": held_out, "beside": str(beside) if held_out else "", "cameras": cams, "world": str(folder.parent / stage[0].name) if world else "", "lost": stage[0].notes if world else []}
+            "held_out": held_out, "beside": str(beside) if held_out else "", "cameras": cams, "world": str(place) if world else "", "lost": stage[0].notes if world else []}
+
+
+def _drop(folder: Path):
+    """Remove a folder if nothing is left in it."""
+    if not any(folder.iterdir()):
+        folder.rmdir()
 
 
 def _sources(root, runs_, tries: int, skipped: list[str], tell):
@@ -291,7 +382,7 @@ def _sources(root, runs_, tries: int, skipped: list[str], tell):
             shutil.rmtree(where, ignore_errors=True)
 
 
-def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int, data: dict, cams: dict = {}, seen_by: dict = {}, more: str = "") -> dict:
+def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int, data: dict, cams: dict, seen_by: dict, more: str, mark: dict) -> dict:
     lengths = np.array([e["frames"] for e in got])
     ends = np.cumsum(lengths)
     total, starts = int(ends[-1]), ends - lengths
@@ -338,7 +429,7 @@ def _write(folder: Path, got: list[dict], about: list[dict], task: str, fps: int
     text = lambda name, value: (folder / "meta" / name).write_text(json.dumps(value, indent=1), encoding="utf-8")
     text("info.json", info)
     text("stats.json", stats)
-    text(MARK, {"about": "Simulated by Colosseum, not measured on a real robot." + f" {more}" * bool(more), "observations": "Each frame rests only on what had happened by then. A speed is the simulation's own at the last moment that the run kept.",
+    text(MARK, {"about": "Simulated by Colosseum, not measured on a real robot." + f" {more}" * bool(more), **mark, "observations": "Each frame rests only on what had happened by then. A speed is the simulation's own at the last moment that the run kept.",
                 "actions": "What the motors were told from each frame to the next. target: the place to be in by the next frame, except of a servo, where it is what its pulses said at the frame. speed, torque, force and volts: the average until the next frame. volts are what is across the motor, so while the circuit has it switched off they are what the turning motor makes itself. no_command_frames counts the frames in which a servo got no pulses; there its target is where it was.",
                 "units": "pos in rad or m, vel in rad/s or m/s, x y z in m, quaternions w x y z. " + "; ".join(f"{k} in {u}" for k, u in got[0]["units"].items()),
                 "places": "In the scanned room's axes. A part's x y z is its origin's, and a thing's is the middle of its weight. A thing's quaternion is how it has turned since the scan." if data.get("room") else "In the design's axes.", "guesses": _guesses(data),

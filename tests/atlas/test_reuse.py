@@ -95,6 +95,8 @@ def _proved(job):
         return name, values, [f"{r['says']}: {r['measured']}" for r in reuse.verify(name, values) if not r["ok"]], ""
     except CommandError as e:
         return name, values, [], str(e)
+    except MemoryError:
+        return name, values, None, ""
 
 
 def test_every_entry_does_what_it_says():
@@ -102,10 +104,13 @@ def test_every_entry_does_what_it_says():
     jobs = [(e.name, v) for e in reuse.entries().values() for v in cases(e)]
     refusals, bad = 0, []
     with ProcessPoolExecutor(4) as pool:
-        for name, values, failed, why in pool.map(_proved, jobs):
-            refusals += bool(why)
-            if failed or why and (f"{name} can't be made like that" not in why or not values or values in reuse.entry(name).tried):
-                bad.append((name, values, failed, why))
+        got = list(pool.map(_proved, jobs))
+    # One set can take 2 GB, so four at once may not fit next to other programs. What didn't fit is tried again by itself.
+    got = [_proved(g[:2]) if g[2] is None else g for g in got]
+    for name, values, failed, why in got:
+        refusals += bool(why)
+        if failed is None or failed or why and (f"{name} can't be made like that" not in why or not values or values in reuse.entry(name).tried):
+            bad.append((name, values, "there was not enough memory" if failed is None else failed, why))
     assert not bad, "\n".join(map(str, bad))
     print(f"   {len(jobs) - refusals} sets of values hold, {refusals} refused", flush=True)
 

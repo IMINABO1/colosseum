@@ -23,6 +23,17 @@ def read(folder, failed=False) -> list[dict]:
     return [{**about[n], **{k: v[which == n] for k, v in cols.items()}} for n in range(len(about)) if failed or about[n].get("works", True)]
 
 
+def held_out(folder) -> list[dict]:
+    """The episodes that were held out from this dataset. None if there are none, also if the dataset by their name was never a part of this one."""
+    folder = Path(folder).resolve()
+    other = folder.with_name(folder.name + "_held_out")
+    if not (other / "meta" / "atlas.json").is_file():
+        return []
+    mine, its = (json.loads((f / "meta" / "atlas.json").read_text(encoding="utf-8")) for f in (folder, other))
+    ours = its["saved"] == mine.get("saved") if "held_out_from" in its else f"Held out from {folder.name}," in its["about"]
+    return read(other, failed=True) if ours else []
+
+
 def together(e: dict) -> np.ndarray:
     return np.column_stack([e[k] for k in SEEN if k in e])
 
@@ -89,6 +100,6 @@ if __name__ == "__main__":
     policy, usual = learn(data), np.concatenate([e["action"] for e in data]).mean(0)
     np.savez(sys.argv[2], **policy.p)
     out = {"episodes": len(data), "learned_from": errors(policy, data, usual)}
-    if (other := folder.with_name(folder.name + "_held_out")).is_dir():
-        out["held_out"] = errors(policy, read(other, failed=True), usual)
+    if held := held_out(folder):
+        out["held_out"] = errors(policy, held, usual)
     print(json.dumps(out, indent=1))
