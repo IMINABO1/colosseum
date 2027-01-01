@@ -1,6 +1,6 @@
 # Giving Colosseum to others
 
-State of 31 December 2026. Nothing has been published.
+State of 1 January 2027. The source is on [GitHub](https://github.com/IMINABO1/colosseum). No app has been given out yet.
 
 ## Were there secrets in the code or its history?
 
@@ -36,7 +36,7 @@ Not tried, because it needs a push: both workflows.
 `.github/workflows/app.yml` builds it on GitHub when somebody starts it by hand, packs it, unpacks it elsewhere, sets it up and starts it. On your own computer, after `build_atlas.bat`:
 
 ```
-build\bin\5.2\python\bin\python.exe build_files\utils\make_colosseum_zip.py --source https://github.com/NAME/REPOSITORY
+build\bin\5.2\python\bin\python.exe build_files\utils\make_colosseum_zip.py --source https://github.com/IMINABO1/colosseum
 ```
 
 The .zip is about 300 MB. Whoever unpacks it gets 550 MB more with `setup_colosseum.bat`. [Licences](licences.md) says what else it takes. Before a first .zip goes out:
