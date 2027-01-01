@@ -35,6 +35,7 @@ FILE = "scope.json"
 KEEP = 700                                    # buckets kept of each trace; every one keeps its highest and lowest point
 FINE = 3000                                   # the same for what is kept to be read later
 PATIENCE = 4 * 3600.                          # s to wait for an answer; long simulations are normal
+KEPT_UP = 1.0                                 # s over which a battery's amps are judged. A choice, because Energizer's handbook of alkaline cells gives no limit for a peak
 RUNNING: set[subprocess.Popen] = set()
 ALWAYS = ("set filetype=binary", "set num_threads=1", "set no_mem_check")       # without the last, ngspice refuses a run that needs more than the memory free right now, though Windows makes room
 FULL = "the computer ran out of memory while ngspice worked the circuit out. Close other programs, or simulate a shorter time."
@@ -839,6 +840,8 @@ def _traces(probe: Probe, show, x, measure) -> list[dict]:
 def _over(probe: Probe, t) -> list[str]:
     worst: dict[tuple, tuple] = {}
     for ref, what, how, most in probe.net.limits:
+        if ref in probe.net.packs and what == "amps":
+            continue        # see _overdrawn
         y = probe.read(how)
         if what == "fuse amps":
             top = math.sqrt(float(np.trapezoid(y * y, t) / (t[-1] - t[0])))
@@ -854,9 +857,36 @@ def _over(probe: Probe, t) -> list[str]:
     return [text for _, text in worst.values()]
 
 
+def _hardest(t, y, seconds: float) -> tuple[float, float, float]:
+    """The most amps over any stretch this long, as the steady current that heats as much, when that stretch starts, and how long it is. A shorter run is one stretch."""
+    seconds = min(seconds, float(t[-1] - t[0]))
+    heat = np.concatenate([[0.0], np.cumsum(np.diff(t) * (y[1:] ** 2 + y[:-1] ** 2) / 2)])
+    starts = np.concatenate([t[t <= t[-1] - seconds], t[t >= t[0] + seconds] - seconds])
+    each = np.interp(starts + seconds, t, heat) - np.interp(starts, t, heat)
+    k = int(np.argmax(each))
+    return math.sqrt(max(float(each[k]), 0.0) / seconds), float(starts[k]), seconds
+
+
+def _overdrawn(probe: Probe, t, ref: str, how, most: float) -> tuple[list[str], list[str]]:
+    """A battery's amps are what it can keep up. A short peak costs volts, which the run already has, so it is told and not held against it."""
+    y = np.abs(probe.read(how))
+    k = int(np.argmax(y))
+    if y[k] <= most * 1.02:
+        return [], []
+    amps, since, took = _hardest(t, y, KEPT_UP)
+    peak = f"{fmt(float(y[k]), 'A')} at {fmt(float(t[k]), 's')}"
+    if amps > most * 1.02:
+        return [f"{ref} gives more than it can keep up: {fmt(amps, 'A')} over the {fmt(took, 's')} from {fmt(since, 's')}, with {peak}; its limit is {fmt(most, 'A')}."], []
+    return [], [f"{ref} reaches {peak}. That is above the {fmt(most, 'A')} it can keep up, but short: over its hardest {fmt(took, 's')} it gives {fmt(amps, 'A')}."]
+
+
 def batteries(probe: Probe, t) -> tuple[list[str], list[str]]:
     """What the run did to the batteries: what went too far, and what is good to know."""
     over, notes = [], []
+    for ref, what, how, most in probe.net.limits:
+        if ref in probe.net.packs and what == "amps":
+            a, b = _overdrawn(probe, t, ref, how, most)
+            over, notes = over + a, notes + b
     for ref, (pack, gave) in probe.net.packs.items():
         a, b = cells.story(ref, pack, t, probe.volts(gave))
         over, notes = over + a, notes + b

@@ -9,6 +9,7 @@ from test_spice import near
 from atlas.doc import CommandError
 from atlas.elec import analyses, cells, spice
 from atlas.elec.circuit import Circuit
+from atlas.elec.library import fmt
 from atlas.faults import broken
 
 LIPO = [3.27, 3.69, 3.73, 3.77, 3.80, 3.84, 3.87, 3.95, 4.02, 4.11, 4.20]
@@ -61,6 +62,20 @@ def test_empty_is_said_and_steady_running_has_no_jump():
     assert v[-1] < 1
     r, _ = over(loop("BATTERY", 8.5, capacity_mah=1000), 36, "BT1")
     assert any("gave 10 mAh" in n and "99 % left" in n for n in r["notes"]), r["notes"]
+
+
+def test_a_short_peak_is_told_and_only_what_it_cannot_keep_up_is_too_much():
+    """Filling a capacitor, the current falls as e^(-t/RC), so that its heat over 1 s is known. Full, 4 AA cells give 6.4 V through 0.6 ohm, and may give 1 A."""
+    for rc in (.1, .2):
+        d = build(sym("BATTERY_4AA", "BT1"), sym("R", "R1", ohms=1, watts=50), sym("C", "C1", farads=rc / 1.6), wire("BT1.+", "R1.1"), wire("R1.2", "C1.1"), wire("C1.2", "BT1.-"))
+        r, _ = over(d, 3, "C1", start="off")
+        amps = 4 * math.sqrt(rc / 2 * (1 - math.exp(-2 / rc)))
+        said = next(s for s in [*r["over"], *r["notes"]] if "keep up" in s)
+        assert (said in r["over"]) == (amps > 1) == (rc == .2), said
+        assert f" {fmt(amps, 'A')}" in said, said
+    for seconds in (.1, 3):
+        r, _ = over(loop("BATTERY_4AA", 3), seconds, "BT1")
+        assert len(r["over"]) == 1 and "keep up: 1.78 A" in r["over"][0], r["over"]
 
 
 def test_a_driven_battery_does_as_it_is_told():

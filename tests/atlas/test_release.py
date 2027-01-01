@@ -103,6 +103,19 @@ def test_changing_the_design_or_the_limit_opens_it_again():
         assert release.review(release.frozen(d))["ready"]
 
 
+def test_a_part_overloaded_while_every_goal_is_met_is_told():
+    with design(rc()) as d:
+        with_goal(d)
+        assert not release.review(release.frozen(d))["warnings"]
+        d.apply([{"do": "set_props", "ref": "R1", "props": {"ohms": 1}}, {"do": "set_props", "ref": "C1", "props": {"farads": 1e-3}}])
+        assert not release.review(release.frozen(d))["warnings"], "the run of the version before says nothing about this one"
+        release.refresh(d)
+        got = release.review(release.frozen(d))
+        assert got["ready"] and [w["said"].split(" at ")[0] for w in got["warnings"]] == ["PS1 reaches 4.97 A"], got["warnings"]
+        made(d)
+        assert "PS1 reaches 4.97 A" in (d.root / "releases" / "A" / "release.md").read_text(encoding="utf-8")
+
+
 def test_rules_that_are_all_off_or_break_are_not_a_pass():
     from atlas import rules
     with design(rc()) as d:

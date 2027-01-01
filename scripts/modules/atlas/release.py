@@ -163,6 +163,7 @@ def review(design: Design, since: dict | None = None, made: dict | None = None) 
     _programs(ctx, rows)
     _outside(design, rows, warnings)
     _drives(design, rows, warnings)
+    _overruns(design, rows, warnings)
     for all_, more in zip((rows, warnings), changes.judged(design, since or changes.basis(design), want["changes"])):
         all_ += more
     _still_accepted(design, want, rows, warnings, made)
@@ -285,6 +286,14 @@ def _drives(design, rows: list, warnings: list):
         rows.append(_row("drives:proven", what, PASS, got["said"]))
     elif got["state"] != "failed":
         warnings.append({"id": "drives:proven", "what": f"Not proven: {what[0].lower()}{what[1:]}", "said": got["said"]})
+
+
+def _overruns(design, rows: list, warnings: list):
+    """What went too far in the simulations that the checks rest on. A goal can be met while a part is overloaded, and its words don't say so."""
+    for n in sorted({r["run"] for r in rows if r.get("run") and r["state"] != STALE}):
+        r = runs.facts(design.root, n)
+        for k, said in enumerate(r["over"] or [] if r else []):
+            warnings.append({"id": f"over:{n}:{k}", "what": f"Too far in run {n}, {runs.called(r)}", "said": said})
 
 
 def open_ones(got: dict) -> list[dict]:

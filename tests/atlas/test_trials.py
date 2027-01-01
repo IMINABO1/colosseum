@@ -317,6 +317,7 @@ def test_hits_can_be_a_goal():
 def test_a_wheeled_robot_with_an_uno_many_times():
     with tempfile.TemporaryDirectory() as t:
         d = saved(robot(at=(600, 1950)), t)
+        d.apply({"do": "set_props", "ref": "BT1", "props": {"amps_max": .3}})
         s = trials.run(t, d, {"seconds": .8, "release": True}, 5, ["hits() == 0", "end('x(chassis)') > 0"])
         r = trials.standing(s["folder"])
         assert r["done"] == 5 and not r["lost"] and len(r["always"]) == 1 and "BT1" in r["always"][0] and r["apart"] == 5, (r["always"], r["first"], r["lost"])
