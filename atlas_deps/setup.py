@@ -28,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SPARE = 2e9             # bytes that have to stay free
 AVR = "1.8.8"
+SERVO = "1.3.0"
 TAR = Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/tar.exe")
 
 
@@ -168,22 +169,31 @@ class ArduinoTools(Archive):
 
 @dataclass
 class ArduinoBoards:
-    """The compiler for the Uno and the Nano, which the Arduino tools keep in their own folder."""
+    """The compiler for the Uno and the Nano, which the Arduino tools keep in their own folder, and the Servo library, which only the Arduino IDE brings."""
     name: str = "Arduino AVR Boards"
     down: float = 73e6
     disk: float = 350e6
     source: str = "arduino.cc"
 
     def missing(self) -> str:
-        from atlas.elec import kits
-        return "" if kits.here(kits.KITS["arduino:avr"]) else "not here"
+        from atlas.elec import kits, programs
+        if not kits.here(kits.KITS["arduino:avr"]):
+            return "not here"
+        spots = [programs._data(), Path.home() / "Documents" / "Arduino"]
+        return "" if any((p / "libraries" / "Servo").is_dir() for p in spots) else "the Servo library is missing"
 
     def get(self):
-        from atlas.elec import programs
+        from atlas.elec import kits, programs
         cli = programs.compiler()
-        call([cli, "core", "update-index", "--no-color"])
-        call([cli, "core", "install", f"arduino:avr@{AVR}", "--skip-post-install", "--no-color"])
-        programs._data.cache_clear()
+        if not kits.here(kits.KITS["arduino:avr"]):
+            call([cli, "core", "update-index", "--no-color"])
+            call([cli, "core", "install", f"arduino:avr@{AVR}", "--skip-post-install", "--no-color"])
+            programs._data.cache_clear()
+        if self.missing():
+            # Into the folder where the IDE keeps the libraries that it brings.
+            env = {**os.environ, "ARDUINO_DIRECTORIES_USER": str(programs._data())}
+            call([cli, "lib", "update-index", "--no-color"], env=env)
+            call([cli, "lib", "install", f"Servo@{SERVO}", "--no-color"], env=env)
 
 
 @dataclass

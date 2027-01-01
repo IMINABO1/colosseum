@@ -176,7 +176,7 @@ def test_an_export_that_stops_halfway_leaves_the_last_one_whole():
             export.parts_list = kept
 
             def held(a, b):
-                if Path(a) == Path(t) / "export" / "board.drl":
+                if Path(a).parts[-2:] == ("export", "board.drl"):
                     raise PermissionError(13, "in use")
                 replace(a, b)
             os.replace = held
